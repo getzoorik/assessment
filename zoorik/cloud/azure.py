@@ -118,7 +118,7 @@ RESOURCES_QUERY = """resources
     'microsoft.network/firewallpolicies', 'microsoft.web/serverfarms', 'microsoft.web/sites/slots',
     'microsoft.web/hostingenvironments', 'microsoft.compute/capacityreservationgroups',
     'microsoft.compute/capacityreservationgroups/capacityreservations',
-    'microsoft.compute/virtualmachinescalesets')
+    'microsoft.compute/virtualmachinescalesets', 'microsoft.containerservice/managedclusters')
 | join kind=leftouter (resourcecontainers
     | where type =~ 'microsoft.resources/subscriptions'
     | project subscriptionId, offer = tostring(properties.subscriptionPolicies.quotaId)) on subscriptionId
@@ -151,7 +151,8 @@ RESOURCES_QUERY = """resources
     sharing = properties.sharingProfile, reservation = properties.reservationType,
     schedule = properties.scheduleProfile,
     cards = properties.virtualMachineProfile.networkProfile.networkInterfaceConfigurations,
-    reservationGroup = properties.virtualMachineProfile.capacityReservation.capacityReservationGroup
+    reservationGroup = properties.virtualMachineProfile.capacityReservation.capacityReservationGroup,
+    restriction = properties.nodeResourceGroupProfile.restrictionLevel
 | order by id asc"""
 
 

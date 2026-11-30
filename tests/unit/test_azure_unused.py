@@ -35,6 +35,8 @@ RESERVATION = f"{GROUP}/capacityReservations/thing"
 # What is asked for a reservation's VMs.
 VMS = az("rest", "--method", "get", "--url", f"{RESERVATION}?api-version=2024-07-01")
 CONNECTED = HOME + "Microsoft.Network/virtualNetworkGateways/thing"
+# The id of a cluster, as the resource group of its nodes writes it.
+ONE = "/subscriptions/sub-1/resourcegroups/apps/providers/Microsoft.ContainerService/managedClusters/one"
 # Something else a resource refers to.
 OTHER = {"id": HOME + "Microsoft.Network/networkInterfaces/nic-1"}
 # The hourly list prices, all of westeurope.
@@ -191,6 +193,16 @@ def group(**changes: object) -> Row:
 def scale_set(**fields: object) -> Row:
     """Make a scale set of no machines, with fields."""
     return row("Microsoft.Compute/virtualMachineScaleSets", **fields)
+
+
+def cluster(restriction: object) -> Row:
+    """Make the cluster one, which locks the resource group of its nodes or not."""
+    return row("Microsoft.ContainerService/managedClusters", id=ONE, restriction=restriction)
+
+
+def managed(by: str) -> Row:
+    """Make group-1 a resource group that the resource of id by manages."""
+    return {"subscriptionId": "sub-1", "name": "Group-1", "managedBy": by}
 
 
 def cards(pools: str, pool: str) -> List[Row]:
@@ -606,13 +618,27 @@ class ReadTest(AzureUnusedTest):
 
     def test_a_resource_of_a_cluster_says_so(self) -> None:
         """The resource group a cluster's machines are in holds its balancers and addresses too."""
-        manager = "/subscriptions/sub-1/resourcegroups/apps/providers/Microsoft.ContainerService/managedClusters/one"
-        managed: Row = {"subscriptionId": "sub-1", "name": "Group-1", "managedBy": manager}
-        (item,) = self.found(address(resourceGroup="GROUP-1"), groups=[managed]).items
-        self.assertEqual(item.place, Place(AZURE, "sub-1", "westeurope", "one"))
-        other: Row = {**managed, "managedBy": "/subscriptions/sub-1/providers/Microsoft.Databricks/workspaces/one"}
-        (item,) = self.found(address(), groups=[other]).items
-        self.assertEqual(item.place, Place(AZURE, "sub-1", "westeurope"))
+        for lock in None, "Unrestricted":
+            with self.subTest(lock):
+                (item,) = self.found(address(resourceGroup="GROUP-1"), cluster(lock), groups=[managed(ONE)]).items
+                self.assertEqual(item.place, Place(AZURE, "sub-1", "westeurope", "one"))
+
+    def test_a_resource_that_azure_lets_nobody_delete_is_named(self) -> None:
+        """Azure denies changes in a group that another service runs, and in one that its cluster locks."""
+        databricks = managed("/subscriptions/sub-1/providers/Microsoft.Databricks/workspaces/one")
+        found = self.found(address(), groups=[databricks])
+        reason = "1 public IP not counted: another Azure service runs its resource group"
+        self.assertEqual(found, Found((), (reason,)))
+        found = self.found(address(), cluster("ReadOnly"), groups=[managed(ONE)])
+        self.assertEqual(found, Found((), ("1 public IP not counted: its cluster locks its resource group",)))
+
+    def test_a_resource_of_a_cluster_that_is_not_readable_is_named(self) -> None:
+        """The cluster may lock its resource group; what is in use there, and what is elsewhere, isn't named."""
+        used = address(ipConfiguration=OTHER)
+        for rows in [], [cluster(1)]:
+            found = self.found(address(), used, address(resourceGroup="other"), *rows, groups=[managed(ONE)])
+            self.assertEqual([item.dollars for item in found.items], [3.65])
+            self.assertEqual(found.unread, ("1 public IP not counted: its cluster is not readable",))
 
     def test_a_record_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """Two addresses don't give their SKU and one its location; the fourth, 0.005 x 730 = $3.65, counts."""

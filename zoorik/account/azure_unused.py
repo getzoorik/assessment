@@ -61,8 +61,12 @@ ENVIRONMENT = "microsoft.web/hostingenvironments"
 RESERVATION_GROUP = "microsoft.compute/capacityreservationgroups"
 RESERVATION = "microsoft.compute/capacityreservationgroups/capacityreservations"
 SCALE_SET = "microsoft.compute/virtualmachinescalesets"
-# The cluster that manages the resource group of its nodes.
-CLUSTER = re.compile(r"/providers/microsoft\.containerservice/managedclusters/([^/]+)$", re.IGNORECASE)
+CLUSTER = "microsoft.containerservice/managedclusters"
+# The id of a cluster, which manages the resource group of its nodes.
+CLUSTER_ID = re.compile(r"/providers/microsoft\.containerservice/managedclusters/([^/]+)$", re.IGNORECASE)
+
+# How a cluster says that nobody may change what that group holds. An older cluster says nothing.
+LOCKED = "ReadOnly"
 
 # What a public address may be attached to, or be part of.
 ADDRESS_USES = ("ipConfiguration", "natGateway", "linkedPublicIPAddress", "servicePublicIPAddress", "publicIPPrefix")
@@ -171,8 +175,10 @@ class Others:
     # The load balancers and application gateways a scale set is behind, and the reservation groups one uses: scaled to
     # no machines, it keeps them.
     scaled: Uses
-    # The AKS cluster of a resource group, by the group's subscription and lowercase name.
-    clusters: Mapping[Tuple[str, str], str]
+    # The id of what manages a resource group, by the group's subscription and lowercase name.
+    managers: Mapping[Tuple[str, str], str]
+    # Whether each AKS cluster locks the resource group of its nodes.
+    locked: Mapping[str, bool]
 
 
 class AzureUnused:
@@ -196,7 +202,7 @@ class AzureUnused:
         things: List[Unused[AzureMeter]] = []
         unreadable: Reasons = Counter()
         for rule in rules(others):
-            found = listed(of_type(rows, rule.kind), partial(rule.read, others.clusters))
+            found = listed(of_type(rows, rule.kind), partial(rule.read, others))
             things += [thing for thing in found.read if thing is not None]
             unreadable.update((rule.what, row.reason) for row in found.unreadable)
         result = priced(things, self._prices, progress)
@@ -227,7 +233,6 @@ def others_of(rows: Sequence[Record], groups: Sequence[ManagedGroup], vms: Vms) 
     """Give what the resources that aren't priced say of those that are."""
     slotted = uses(rows, SLOT, slot_plan, "a deployment slot that may run in it can't be read")
     networks = facts(rows, NETWORK, lambda row: row.optional_flag("ddosProtection"))
-    clusters = {(group.subscription, group.name.lower()): CLUSTER.search(group.managed_by) for group in groups}
     return Others(
         connected=uses(rows, CONNECTION, ends, "a connection that may be its own can't be read"),
         unprotected=frozenset(network for network, protected in networks.items() if protected is False),
@@ -238,7 +243,8 @@ def others_of(rows: Sequence[Record], groups: Sequence[ManagedGroup], vms: Vms) 
         groups=facts(rows, RESERVATION_GROUP, named_only),
         vms=vms,
         scaled=uses(rows, SCALE_SET, kept, "a scale set that may use it can't be read"),
-        clusters={key: match.group(1) for key, match in clusters.items() if match is not None},
+        managers={(group.subscription, group.name.lower()): group.managed_by for group in groups},
+        locked=facts(rows, CLUSTER, lambda row: row.optional_text("restriction") == LOCKED),
     )
 
 
@@ -475,6 +481,19 @@ def reservation(others: Others, row: Record) -> Optional[Spare]:
     return Spare(part_unused(free, machines, size), ((AzureMeter(MACHINES, "", size), free),))
 
 
+def cluster_of(others: Others, manager: str) -> str:
+    """Give the AKS cluster that manages a resource group, unless Azure denies changes to what the group holds."""
+    match = CLUSTER_ID.search(manager)
+    if match is None:
+        raise UnexpectedResponse("another Azure service runs its resource group")
+    locked = others.locked.get(manager.lower())
+    if locked is None:
+        raise UnexpectedResponse("its cluster is not readable")
+    if locked:
+        raise UnexpectedResponse("its cluster locks its resource group")
+    return match.group(1)
+
+
 @dataclass(frozen=True)
 class Rule:
     """A kind of resource: its type, what it is called, and the test that finds one that nothing uses."""
@@ -483,13 +502,14 @@ class Rule:
     what: str
     test: Callable[[Record], Optional[Spare]]
 
-    def read(self, clusters: Mapping[Tuple[str, str], str], row: Record) -> Optional[Unused[AzureMeter]]:
+    def read(self, others: Others, row: Record) -> Optional[Unused[AzureMeter]]:
         """Read one resource of the kind; None for one that isn't found unused."""
         spare = self.test(row)
         if spare is None:
             return None
         subscription = row.text("subscriptionId")
-        cluster = clusters.get((subscription, row.text("resourceGroup").lower()), "")
+        manager = others.managers.get((subscription, row.text("resourceGroup").lower()))
+        cluster = "" if manager is None else cluster_of(others, manager)
         place = Place(AZURE, subscription, region_of(row.text("location")), cluster)
         return Unused(self.what, row.text("name"), place, spare.why, spare.charges)
 

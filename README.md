@@ -108,7 +108,7 @@ The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubern
 What may be charged for though nothing uses it.
 
 **Azure:**
-- **Azure Resource Graph:** your public IPs, load balancers, NAT gateways, VPN gateways and their connections, application gateways, firewalls and their policies, App Service plans, deployment slots and App Service Environments, and reservations of machines (capacity reservations) and their groups; the load balancers, application gateways and reservation groups your scale sets use; whether each virtual network has DDoS protection; and each subscription's offer. Of each it keeps only what says whether something uses it, and what it is priced by.
+- **Azure Resource Graph:** your public IPs, load balancers, NAT gateways, VPN gateways and their connections, application gateways, firewalls and their policies, App Service plans, deployment slots and App Service Environments, and reservations of machines (capacity reservations) and their groups; the load balancers, application gateways and reservation groups your scale sets use; whether each virtual network has DDoS protection; which resource groups another Azure service runs, and whether an AKS cluster locks its own; and each subscription's offer. Of each it keeps only what says whether something uses it, and what it is priced by.
 - **Azure Compute:** which VMs are in each reservation of machines. Only their number is kept.
 - **prices.azure.com:** the public list price of each.
 
@@ -391,6 +391,8 @@ A resource that is charged for by the hour though nothing uses it saves its list
   - a running firewall with no rules, neither its own nor those of its policy and the policies that one inherits from, and no DNS proxy;
   - an App Service plan that runs no app and no deployment slot, at the Dev/Test price in a subscription that pays it, where the list has one. A plan in an App Service Environment on hosts of its own isn't charged for;
   - the machines of a reservation that no VM is in, at the machine's list price. A reservation shared with other subscriptions, paid for in advance, scheduled, or used by VMs that don't name it isn't counted, nor is one whose group a scale set uses.
+
+  Nothing counts in a resource group that another Azure service runs, such as Databricks, or that an AKS cluster locks (node resource group lockdown): Azure denies changes there.
 - **AWS:**
   - an Elastic IP address that is attached to nothing. The account's own addresses are free;
   - an Application, Network or Gateway Load Balancer that used no capacity and got no new connection or flow in any hour of 14 days;
@@ -422,7 +424,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
   - no group of mounts that can move: each one holds `/`, has a mount with no used space reported, or has a disk with no details, list price or metrics;
 - in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
 - each kind of unused resource that couldn't be listed in a region;
-- how many unused resources of each kind have no list price, or have a record, metrics or something that may use them that can't be read, and how many reservations of machines are in a group that a scale set uses.
+- how many unused resources of each kind have no list price, or have a record, metrics or something that may use them that can't be read; how many are in a resource group that another Azure service runs or an AKS cluster locks; and how many reservations of machines are in a group that a scale set uses.
 
 ## Where the figures come from
 
