@@ -76,9 +76,8 @@ SSM_COMMENT = "Zoorik disk assessment: reads disk usage"
 # How long the script may run on the instance, and how long Systems Manager may take to deliver it.
 SSM_EXECUTION_SECONDS = 120
 SSM_DELIVERY_SECONDS = 300
-# CloudWatch figures are read per hour, METRICS_A_CALL series in a call. On Windows a command line holds at most
-# 32,767 characters, and each quote of the queries' JSON takes two.
-CLOUDWATCH_PERIOD = 3600
+# CloudWatch figures are read METRICS_A_CALL series in a call. On Windows a command line holds at most 32,767
+# characters, and each quote of the queries' JSON takes two.
 METRICS_A_CALL = 100
 QUERIES_LENGTH = 24_000
 # How CloudWatch says it couldn't read a series.
@@ -265,14 +264,15 @@ class Invocation:
 
 @dataclass(frozen=True)
 class CloudWatchSeries:
-    """One series of a CloudWatch metric, by its dimensions."""
+    """One series of a CloudWatch metric, by its dimensions, and the seconds its figures are read by."""
 
     namespace: str
     metric: str
     dimensions: Tuple[Tuple[str, str], ...]
+    period: int = 3600
 
 
-# A series' Maximum of each hour that has data, by the hour's time stamp, or why CloudWatch couldn't read it.
+# A series' Maximum of each hour or other period that has data, by its time stamp, or why CloudWatch couldn't read it.
 Maxima = Union[Mapping[str, float], AssessmentError]
 
 
@@ -451,7 +451,7 @@ class AwsCli:
         )
 
     def maxima(self, region: str, series: Sequence[CloudWatchSeries], window: Window) -> List[Maxima]:
-        """Read the Maximum of each hour of the window of each CloudWatch series, METRICS_A_CALL series at a time."""
+        """Read the Maximum of each period of the window of each CloudWatch series, METRICS_A_CALL series at a time."""
         found: List[Maxima] = []
         for queries in _query_parts(series):
             argv = ["aws", "cloudwatch", "get-metric-data", "--start-time", utc_text(window.start)]
@@ -592,18 +592,18 @@ def _query_parts(series: Sequence[CloudWatchSeries]) -> List[List[str]]:
 
 
 def _query(index: int, series: CloudWatchSeries) -> str:
-    """Write the query of one series' Maximum of each hour, with its id in the call."""
+    """Write the query of one series' Maximum of each period, with its id in the call."""
     metric = {
         "Namespace": series.namespace,
         "MetricName": series.metric,
         "Dimensions": [{"Name": name, "Value": value} for name, value in series.dimensions],
     }
-    stat = {"Metric": metric, "Period": CLOUDWATCH_PERIOD, "Stat": "Maximum"}
+    stat = {"Metric": metric, "Period": series.period, "Stat": "Maximum"}
     return json.dumps({"Id": f"m{index}", "MetricStat": stat}, separators=(",", ":"))
 
 
 def _maxima(results: Sequence[Record]) -> Maxima:
-    """Read one series' results, one for each page that holds some of its hours; with no result, it wasn't read."""
+    """Read one series' results, one for each page that holds some of its periods; with no result, it wasn't read."""
     hours: Dict[str, float] = {}
     for result in results:
         status = result.text("StatusCode")

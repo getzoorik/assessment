@@ -54,8 +54,8 @@ class Average:
 class MachineUse:
     """What a VM did in the metric window, its disks apart; a figure is None where the metrics give none."""
 
-    # The hours it ran: those it has CPU figures for.
-    hours: int
+    # The hours it ran, or a little less where it was started and stopped.
+    hours: float
     # Its busiest minute, in % of all its vCPUs (on AWS without detailed monitoring, its busiest 5 minutes).
     cpu: Optional[float]
     # The bytes of memory it had left in its tightest minute.

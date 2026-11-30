@@ -6,7 +6,7 @@ leaves out only what can't be known without it, and is named once, by its region
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.account.model import (
@@ -33,7 +33,7 @@ from zoorik.cloud.aws import (
     InstanceType,
     VolumeHolder,
 )
-from zoorik.cloud.cli import Window, utc_text
+from zoorik.cloud.cli import Window, utc_text, utc_time
 from zoorik.cloud.fields import Listed
 from zoorik.cloud.keys import AWS
 from zoorik.console import Progress
@@ -332,16 +332,8 @@ def is_new(instance: Ec2Instance, known: Known) -> bool:
 def started_again(instance: Ec2Instance) -> bool:
     """Tell whether a VM was stopped and started after it was made, or may have been."""
     root = root_of(instance)
-    launched, attached = time_of(instance.facts.launched), time_of("" if root is None else root.attached)
+    launched, attached = utc_time(instance.facts.launched), utc_time("" if root is None else root.attached)
     return launched is None or attached is None or launched - attached > FIRST_START
-
-
-def time_of(text: str) -> Optional[datetime]:
-    """Give a time of AWS's, to the second; None for a text that isn't one. All of them are in UTC."""
-    try:
-        return datetime.fromisoformat(text[: len("2026-01-05T09:00:00")])
-    except ValueError:
-        return None
 
 
 def disks_of(instance: Ec2Instance) -> Tuple[MachineDisk, ...]:

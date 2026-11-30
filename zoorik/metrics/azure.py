@@ -29,6 +29,8 @@ VMS_A_MINUTES_CALL = 10
 HOUR = "PT1H"
 MINUTE = "PT1M"
 MINUTES_PER_HOUR = 60
+# Azure Monitor takes two samples of a VM's CPU a minute, so an hour with fewer is one the VM ran in part.
+CPU_SAMPLES = 120
 VIRTUAL_MACHINES = "Microsoft.Compute/virtualMachines"
 SET_VIRTUAL_MACHINES = "Microsoft.Compute/virtualMachineScaleSets/virtualMachines"
 CPU = "Percentage CPU"
@@ -199,14 +201,14 @@ def started(series: Series) -> bool:
 
 def machine_use(series: Series, memory: Series) -> MachineUse:
     """Work out what a VM did from its hours, and the memory it had left from the hours or minutes of memory."""
-    cpu = [point.maximum for point in points_of(series, CPU) if point.maximum is not None]
+    cpu = points_of(series, CPU)
     left = [point.minimum for point in points_of(memory, MEMORY) if point.minimum]
     os_disk = [found for found in series if found.metric in OS_DISK_METRICS]
     local = loads([found for found in series if found.metric in LOCAL_METRICS], busiest).get("", {})
     averages = loads(os_disk, average).get("", {})
     return MachineUse(
-        hours=len(cpu),
-        cpu=max(cpu, default=None),
+        hours=sum(min(1.0, (point.count or 0.0) / CPU_SAMPLES) for point in cpu),
+        cpu=max((point.maximum for point in cpu if point.maximum is not None), default=None),
         memory_left=min(left, default=None),
         memory_note="",
         sent=sent(points_of(series, SENT)),

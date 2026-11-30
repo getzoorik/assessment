@@ -8,7 +8,7 @@ from these answers.
 import json
 import urllib.parse
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.recording import Body, Call, Fetch
 from tests.replay.scenarios import (
@@ -500,13 +500,18 @@ def ssm_read(instance_id: str, printed: str) -> List[Call]:
     ]
 
 
-def metric_data_args(asked: Sequence[Tuple[str, str, Mapping[str, str]]]) -> List[str]:
-    """Give the aws arguments of one get-metric-data call: each series' namespace, metric and dimensions."""
+def metric_data_args(
+    asked: Sequence[Tuple[str, str, Mapping[str, str]]], short: AbstractSet[str] = frozenset()
+) -> List[str]:
+    """Give the aws arguments of one get-metric-data call: each series' namespace, metric and dimensions.
+
+    The metrics named in short are read every 5 minutes, and the others every hour.
+    """
     queries = []
     for index, (namespace, metric, dimensions) in enumerate(asked):
         named = [{"Name": name, "Value": value} for name, value in dimensions.items()]
         found = {"Namespace": namespace, "MetricName": metric, "Dimensions": named}
-        stat = {"Metric": found, "Period": 3600, "Stat": "Maximum"}
+        stat = {"Metric": found, "Period": 300 if metric in short else 3600, "Stat": "Maximum"}
         queries.append({"Id": f"m{index}", "MetricStat": stat})
     args = ["cloudwatch", "get-metric-data", "--start-time", START, "--end-time", END]
     return [*args, "--metric-data-queries", json.dumps(queries, separators=(",", ":")), "--region", EU]

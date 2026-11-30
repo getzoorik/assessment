@@ -230,20 +230,28 @@ class MachineTest(AzureUseCase):
         return [*listing("vm-one"), AZURE_CLOUD, machines({"vm-one": metrics}), data_metrics({"vm-one": {}})]
 
     def test_a_machine_is_its_busiest_and_tightest_minutes_and_the_hours_it_ran(self) -> None:
-        """Two hours with CPU figures of three: 2 hours, 55% at most, and 4 GiB left at least.
+        """120 CPU samples are an hour and 30 a quarter of one, 55% at most; 4 GiB left at least.
 
         The network's largest sample is 6,000,000 bytes, one a minute: 100,000 a second.
         """
         found = self.machine(
             *self.reads(
                 metric(
-                    "Percentage CPU", point(HOUR_ONE, maximum=55.0), point(HOUR_TWO, maximum=20.0), point("2026", sum=1)
+                    "Percentage CPU",
+                    point(HOUR_ONE, maximum=55.0, count=120),
+                    point(HOUR_TWO, maximum=20.0, count=30),
+                    point("2026", sum=1),
                 ),
                 metric(MEMORY, point(HOUR_ONE, minimum=4.0 * GIB), point(HOUR_TWO, minimum=6.0 * GIB)),
                 metric("Network Out Total", point(HOUR_ONE, maximum=6e6, count=60), point(HOUR_TWO, count=60)),
             )
         )
-        self.assertEqual(found, MachineUse(2, 55.0, 4.0 * GIB, "", 1e5, None, {}, {}, {}))
+        self.assertEqual(found, MachineUse(1.25, 55.0, 4.0 * GIB, "", 1e5, None, {}, {}, {}))
+
+    def test_an_hour_is_at_most_an_hour(self) -> None:
+        """It may hold a few samples more than 120."""
+        found = self.machine(*self.reads(metric("Percentage CPU", point(HOUR_ONE, maximum=5.0, count=129))))
+        self.assertEqual(found.hours, 1.0)
 
     def test_a_minute_with_several_network_samples_sent_at_most_their_number_times_the_largest(self) -> None:
         """The fullest hour has 110 samples, so 2 a minute at most: 2 x 6,000,000 / 60 = 200,000 a second."""

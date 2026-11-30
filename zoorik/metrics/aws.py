@@ -4,10 +4,11 @@ CloudWatch keeps the figures of each minute, so an hour's Maximum is its busiest
 Nitro instance: AWS gives no busiest minute of the others, so they aren't measured.
 """
 
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
+from datetime import timedelta
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
 from zoorik.cloud.aws import AwsCli, CloudWatchSeries, Maxima
-from zoorik.cloud.cli import Window
+from zoorik.cloud.cli import Window, utc_text, utc_time
 from zoorik.errors import AssessmentError, NotMeasured
 from zoorik.format import SECONDS_PER_MINUTE
 from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey, add_hour, parts
@@ -23,6 +24,9 @@ NETWORK = ("NetworkIn", "NetworkOut")
 AGENT_METRICS = "CWAgent"
 MEMORY_USED = "mem_used_percent"
 INSTANCE_ID = "InstanceId"
+HOUR = 3600
+# The shortest time that CloudWatch has figures of for an instance without detailed monitoring.
+SHORT = 300
 VOLUME_ID = "VolumeId"
 # Each metric of a volume says whether it counts operations (else bytes) and whether it counts writes.
 EBS_METRICS = (
@@ -91,16 +95,26 @@ class AwsUse:
         """Read what a batch's instances did, and the memory of those whose agent reports it."""
         (region, ids), window = key
         agents, note = self._memory_series(region)
+        periods = self._periods(region, window)
         asked = {
-            instance: [
-                *(CloudWatchSeries(INSTANCE_METRICS, name, ((INSTANCE_ID, instance),)) for name in (CPU, *NETWORK)),
-                *agents.get(instance, ()),
-            ]
-            for instance in ids
+            instance: [*machine_series(instance, periods[instance]), *agents.get(instance, ())] for instance in ids
         }
         memory = self._memory(region)
-        found = self._maxima(region, asked, window)
-        return {instance: machine_use(maxima, memory.get(instance), note) for instance, maxima in found.items()}
+        return {
+            instance: machine_use(maxima, periods[instance], memory.get(instance), note)
+            for instance, maxima in self._maxima(region, asked, window).items()
+        }
+
+    def _periods(self, region: str, window: Window) -> Dict[str, int]:
+        """Give the seconds each of a region's instances has its CPU read by.
+
+        One that was started in the window, or may have been, has it read by short times, which tell how long it ran.
+        """
+        start = utc_text(window.start)
+        return {
+            instance.id: HOUR if "" < instance.facts.launched < start else SHORT
+            for instance in self._cli.instances(region).read
+        }
 
     def _memory_series(self, region: str) -> Tuple[Mapping[str, List[CloudWatchSeries]], str]:
         """Give the agents' memory series by instance, or none, and why they couldn't be read."""
@@ -148,7 +162,16 @@ def one(reads: Reads[Use], batch: Batch, name: str, window: Window) -> Use:
     return found
 
 
-def machine_use(maxima: Sequence[Maxima], memory: Optional[int], note: str) -> Union[MachineUse, AssessmentError]:
+def machine_series(instance: str, period: int) -> List[CloudWatchSeries]:
+    """Name the series of an instance's CPU, read by period seconds, and of its network in and out."""
+    dimensions = ((INSTANCE_ID, instance),)
+    network = (CloudWatchSeries(INSTANCE_METRICS, name, dimensions) for name in NETWORK)
+    return [CloudWatchSeries(INSTANCE_METRICS, CPU, dimensions, period), *network]
+
+
+def machine_use(
+    maxima: Sequence[Maxima], period: int, memory: Optional[int], note: str
+) -> Union[MachineUse, AssessmentError]:
     """Work out what an instance did from its CPU, its network in and out, and what its agent says of its memory.
 
     The agent's figures count only when they cover every hour the instance ran. Without detailed monitoring a point of
@@ -159,12 +182,12 @@ def machine_use(maxima: Sequence[Maxima], memory: Optional[int], note: str) -> U
         return hours
     cpu, received, sent, *agent = hours
     used = max((figure for series in agent for figure in series.values()), default=None)
-    reported = {stamp for series in agent for stamp in series}
+    reported = {hour_of(stamp) for series in agent for stamp in series}
     network = [*received.values(), *sent.values()]
     return MachineUse(
-        hours=len(cpu),
+        hours=len(cpu) if period == HOUR else whole(cpu) * SHORT / HOUR,
         cpu=max(cpu.values(), default=None),
-        memory_left=memory_left(used, memory) if cpu.keys() <= reported else None,
+        memory_left=memory_left(used, memory) if {hour_of(stamp) for stamp in cpu} <= reported else None,
         memory_note=note,
         sent=max(network) / SECONDS_PER_MINUTE if network else None,
         local_operations=None,
@@ -172,6 +195,18 @@ def machine_use(maxima: Sequence[Maxima], memory: Optional[int], note: str) -> U
         data={},
         average={},
     )
+
+
+def hour_of(stamp: str) -> str:
+    """Give the hour a time stamp is in."""
+    return stamp[: len("2026-01-05T09")]
+
+
+def whole(stamps: Iterable[str]) -> int:
+    """Count the short times an instance is sure to have run all of: those it ran before and after too."""
+    times = {time for time in map(utc_time, stamps) if time is not None}
+    step = timedelta(seconds=SHORT)
+    return sum(time - step in times and time + step in times for time in times)
 
 
 def memory_left(used: Optional[float], memory: Optional[int]) -> Optional[float]:

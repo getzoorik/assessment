@@ -1,6 +1,6 @@
 """AWS's metrics of EC2 instances and their EBS volumes, on made-up answers of CloudWatch."""
 
-from typing import List, Mapping, Sequence
+from typing import AbstractSet, List, Mapping, Sequence
 
 from tests.replay.disks import (
     CLOUDWATCH_HOUR,
@@ -20,6 +20,9 @@ from zoorik.metrics.model import Load, MachineUse, MetricKey, metric_window
 
 GIB = 2**30
 LATER = "2026-01-04T11:00:00+00:00"
+# An instance's start before the metric window, and in it.
+BEFORE = "2025-12-22T08:59:59+00:00"
+WITHIN = "2025-12-22T09:00:01+00:00"
 ONE = MetricKey("i-01", ACCOUNT, EU)
 AGENTS = ["cloudwatch", "list-metrics", "--namespace", "CWAgent", "--metric-name", "mem_used_percent", "--region", EU]
 # The agent's series of one instance, as it reports it.
@@ -47,11 +50,16 @@ def agents(*dimensions: Mapping[str, str]) -> Call:
     return aws_call(AGENTS, {"Metrics": metrics})
 
 
-def machine(cpu: Mapping[str, float], *figures: Mapping[str, float]) -> Call:
+def machine(cpu: Mapping[str, float], *figures: Mapping[str, float], short: AbstractSet[str] = frozenset()) -> Call:
     """Make CloudWatch's answer about i-01: its CPU, network in and out, and its agent's series for each figure more."""
     asked = [("AWS/EC2", name, {"InstanceId": "i-01"}) for name in ("CPUUtilization", "NetworkIn", "NetworkOut")]
     agent = [("CWAgent", "mem_used_percent", AGENT) for _ in figures[2:]]
-    return aws_call(metric_data_args([*asked, *agent]), metric_data([cpu, *figures]))
+    return aws_call(metric_data_args([*asked, *agent], short), metric_data([cpu, *figures]))
+
+
+def every_5_minutes(hour: int, *minutes: int) -> Mapping[str, float]:
+    """Make CPU figures of an hour's times, each of 5 minutes and 10%."""
+    return {f"2026-01-04T{hour}:{minute:02}:00+00:00": 10.0 for minute in minutes}
 
 
 class AwsUseCase(CloudTestCase):
@@ -64,9 +72,9 @@ class AwsUseCase(CloudTestCase):
         host, self.runner = self.host(calls)
         return AwsUse(AwsCli(host, StartedCommands()))
 
-    def machine(self, *calls: Call) -> MachineUse:
-        """Give what i-01, an m6i.2xlarge of 32 GiB, did on calls."""
-        listed = instances(instance(1, "m6i.2xlarge", []))
+    def machine(self, *calls: Call, launched: str = BEFORE) -> MachineUse:
+        """Give what i-01, an m6i.2xlarge of 32 GiB started at a time, did on calls."""
+        listed = instances({**instance(1, "m6i.2xlarge", []), "LaunchTime": launched})
         return self.use(*listed, *calls).machine(ONE, metric_window(self.clock))
 
 
@@ -122,6 +130,29 @@ class MachineTest(AwsUseCase):
         )
         self.assertEqual(found, MachineUse(2, 70.0, None, "", 2e5, None, {}, {}, {}))
 
+    def test_an_instance_that_started_in_the_window_ran_the_times_between_its_first_and_its_last(self) -> None:
+        """It ran some of the 5 minutes at 10:55 and at 11:20, and all of the 4 between: 20 minutes."""
+        figures = {**every_5_minutes(10, 55), **every_5_minutes(11, 0, 5, 10, 15, 20)}
+        call = machine(figures, {}, {}, short={"CPUUtilization"})
+        for launched in (WITHIN, ""):
+            with self.subTest(launched=launched):
+                found = self.machine(agents(), call, launched=launched)
+                self.assertEqual((found.hours, found.cpu), (1 / 3, 10.0))
+
+    def test_an_instance_that_starts_each_hour_for_minutes_did_not_run_all_day(self) -> None:
+        """In each of 14 hours it has the figures of two times, neither of which it is sure to have run all of."""
+        figures = {stamp: cpu for hour in range(10, 24) for stamp, cpu in every_5_minutes(hour, 0, 5).items()}
+        found = self.machine(agents(), machine(figures, {}, {}, short={"CPUUtilization"}), launched=WITHIN)
+        self.assertEqual(found.hours, 0)
+
+    def test_an_agent_covers_the_hours_of_an_instance_that_started_in_the_window(self) -> None:
+        """Its memory is read by hours, and its CPU every 5 minutes: 75% used in the only hour leaves 8 GiB."""
+        calls = (
+            agents(AGENT),
+            machine(every_5_minutes(11, 0, 5), {}, {}, {LATER: 75.0}, short={"CPUUtilization"}),
+        )
+        self.assertEqual(self.machine(*calls, launched=WITHIN).memory_left, 8.0 * GIB)
+
     def test_the_network_is_the_larger_of_what_came_in_and_went_out(self) -> None:
         """18,000,000 bytes in and 6,000,000 out: 300,000 a second."""
         self.assertEqual(self.machine(agents(), machine({}, {LATER: 18e6}, {LATER: 6e6})).sent, 3e5)
@@ -168,7 +199,8 @@ class MachineTest(AwsUseCase):
         def answered(part: Sequence[str]) -> Call:
             names = ("CPUUtilization", "NetworkIn", "NetworkOut")
             asked = [("AWS/EC2", name, {"InstanceId": item}) for item in part for name in names]
-            return aws_call(metric_data_args(asked), metric_data([{LATER: 1.0} for _ in asked]))
+            call = metric_data_args(asked, {"CPUUtilization"})
+            return aws_call(call, metric_data([{LATER: 1.0} for _ in asked]))
 
         listed = instances(*(instance(number, "m6i.2xlarge", []) for number in range(100, 126)))
         use = self.use(*listed, agents(), answered(ids[:25]), answered(ids[25:]))

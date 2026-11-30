@@ -71,6 +71,14 @@ def utc_text(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def utc_time(text: str) -> Optional[datetime]:
+    """Read a UTC time as the clouds' APIs give it, to the second; None for a text that isn't one."""
+    try:
+        return datetime.fromisoformat(text[: len("2026-01-05T09:00:00")])
+    except ValueError:
+        return None
+
+
 def kubeconfig_file(temp_root: str, identity: Sequence[str]) -> str:
     """Make the folder for the run's kubeconfigs and name one cluster's file from its identity.
 
