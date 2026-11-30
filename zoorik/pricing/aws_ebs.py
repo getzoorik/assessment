@@ -2,13 +2,14 @@
 
 Each volume type charges for its GB. gp3 also charges for the IOPS above 3,000 and the MB/s above 125; io1 and io2
 charge for every IOPS, io2 in bands whose tiers 2 and 3 start at 32,000 and 64,000. A type is priced only when the
-price list gives one price for every unit it charges for.
+price list gives one price for every unit it charges for, and every band of its IOPS. What magnetic (standard) volumes
+also charge for each I/O request isn't counted.
 """
 
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence
 
 from zoorik.cloud.aws import AwsCli, PriceProduct
 from zoorik.errors import PriceNotFound
@@ -17,22 +18,34 @@ from zoorik.pricing.disks import DiskSpec
 from zoorik.system.memo import Memo
 
 EBS_PRICE_FAMILIES = ("Storage", "System Operation", "Provisioned Throughput")
-# What each volume type charges for besides its GB.
-EBS_CHARGES: Mapping[str, Tuple[str, ...]] = {
-    "gp3": ("iops", "mbps"),
-    "gp2": (),
-    "io1": ("iops",),
-    "io2": ("iops",),
-    "st1": (),
-    "sc1": (),
-}
+# The Price List writes a GB for a month both ways: io2's unit is GB-month in most regions, and GB-Mo in the others.
+GB_MONTH_UNITS = frozenset(("gb-mo", "gb-month"))
 IO2_TIER_STARTS = {2: 32000, 3: 64000}
 IO2_TIER = re.compile(r"\.tier(\d+)$")
 # An io2 tier this table has no start for, which leaves its type unpriced.
 UNKNOWN_BAND = -1
 GP3_BASE_IOPS = 3000
 GP3_BASE_MBPS = 125
-MAGNETIC = "magnetic (standard) volumes are charged for each I/O request; not priced"
+
+
+@dataclass(frozen=True)
+class Charges:
+    """What a volume type charges for besides its GB: its IOPS, by the band each price starts at, and its MB/s."""
+
+    iops: FrozenSet[int] = frozenset()
+    mbps: bool = False
+
+
+ONE_BAND = frozenset((0,))
+EBS_CHARGES: Mapping[str, Charges] = {
+    "gp3": Charges(iops=ONE_BAND, mbps=True),
+    "gp2": Charges(),
+    "io1": Charges(iops=ONE_BAND),
+    "io2": Charges(iops=frozenset((0, *IO2_TIER_STARTS.values()))),
+    "st1": Charges(),
+    "sc1": Charges(),
+    "standard": Charges(),
+}
 
 
 @dataclass(frozen=True)
@@ -79,36 +92,31 @@ def add_product(served: Dict[str, Served], family: str, product: PriceProduct) -
         unit = dimension.unit.lower()
         if dimension.usd <= 0:
             continue
-        if family == "Storage" and unit == "gb-mo":
+        if family == "Storage" and unit in GB_MONTH_UNITS:
             found.gib.append(dimension.usd)
         elif family == "System Operation" and unit == "iops-mo":
-            found.iops.setdefault(iops_band(product.attribute("usagetype")), []).append(dimension.usd)
+            found.iops.setdefault(iops_band(product.attributes.get("usagetype", "")), []).append(dimension.usd)
         elif family == "Provisioned Throughput" and unit == "gibps-mo":
             found.mbps.append(dimension.usd / MIB_PER_GIB)
 
 
-def iops_bands(served: Dict[int, List[float]]) -> Optional[Dict[int, float]]:
-    """Give the price of each IOPS band; None when there are none, or a band is unknown or has no one price."""
-    bands: Dict[int, float] = {}
-    for start, prices in served.items():
-        price = single(prices)
-        if start < 0 or price is None:
-            return None
-        bands[start] = price
-    return bands or None
+def iops_bands(served: Mapping[int, Sequence[float]]) -> Dict[int, float]:
+    """Give the price of each IOPS band that has one."""
+    prices = {start: single(found) for start, found in served.items()}
+    return {start: price for start, price in prices.items() if price is not None}
 
 
-def ebs_rate(served: Optional[Served], charges: Tuple[str, ...]) -> Optional[EbsRate]:
+def ebs_rate(served: Optional[Served], charges: Charges) -> Optional[EbsRate]:
     """Give a volume type's rate when the price list has one price for every unit it charges for, else None."""
     gib = None if served is None else single(served.gib)
     if served is None or gib is None:
         return None
-    if "iops" not in charges:
+    if not charges.iops:
         return EbsRate(gib=gib)
     bands = iops_bands(served.iops)
-    if bands is None or min(bands) != 0:
+    if set(bands) != charges.iops:
         return None
-    if "mbps" not in charges:
+    if not charges.mbps:
         return EbsRate(gib=gib, iops=bands)
     mbps = single(served.mbps)
     if mbps is None:
@@ -143,8 +151,6 @@ class AwsEbsPrices:
         """Give the volume's list price per month from its type, size, IOPS and MB/s."""
         rate = self._regions.get(region).get(disk.sku.lower())
         if rate is None:
-            if disk.sku == "standard":
-                raise PriceNotFound(MAGNETIC)
             raise PriceNotFound(f"no {disk.sku or 'unknown'} list price in {region}")
         return ebs_monthly(rate, disk)
 

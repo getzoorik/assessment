@@ -351,8 +351,7 @@ The run estimates a saving for each Linux VM whose disk usage was read: the data
 - **AWS:** the AWS Price List API, using on-demand USD list prices for each volume's region, read at run time. EBS charges by the month:
   - **gp3:** its GB, the IOPS above 3,000 and the MB/s above 125;
   - **io1 and io2:** their GB and every provisioned IOPS (io2 in bands);
-  - **gp2, st1 and sc1:** their GB;
-  - **magnetic (standard):** not priced, because it is charged for each I/O request.
+  - **gp2, st1, sc1 and magnetic (standard):** their GB.
 
 btrfs is read from each VM's running kernel, not from its distribution. The stock kernels of Ubuntu, Amazon Linux 2023, Fedora and Oracle Linux's UEK carry it; those of RHEL, Rocky Linux and AlmaLinux 9, and Oracle Linux's Red Hat compatible kernel, do not.
 
