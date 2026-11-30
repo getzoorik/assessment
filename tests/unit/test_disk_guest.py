@@ -1,7 +1,10 @@
 """The read inside a VM: the command's output, the question that asks for it, and both clouds' ways to run it."""
 
+import os
+import subprocess
+import tempfile
 import unittest
-from typing import Sequence, Tuple
+from typing import List, Sequence, Tuple
 
 from tests.replay.disks import (
     AWS_KERNEL,
@@ -14,6 +17,7 @@ from tests.replay.disks import (
     ssm_send,
     vm_id,
 )
+from tests.replay.invoke_script import SHELL, SYSTEM_PATH, write
 from tests.replay.scenarios import ACCOUNT, aws_call, aws_failure
 from tests.unit.clis import CloudTestCase
 from zoorik.cloud.aws import AwsCli
@@ -21,6 +25,7 @@ from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.disks.guest import (
+    AZURE_DISKS,
     INCOMPLETE,
     UNREADABLE,
     Printed,
@@ -34,6 +39,11 @@ from zoorik.disks.guest import (
 from zoorik.disks.model import DataDisk, Disk, Guest, Vm
 from zoorik.errors import CommandFailed, CommandTimedOut, UnexpectedResponse
 
+# Prints one mount point for a disk's link, named after its LUN.
+STUB_LSBLK = """#!/bin/sh
+n=${3##*/}
+echo "/mnt/${n#lun}"
+"""
 NOT_DELIVERED = (
     "An error occurred (InvocationDoesNotExist) when calling the GetCommandInvocation operation: Command "
     "invocation does not exist.\n"
@@ -84,6 +94,37 @@ class ParseTest(unittest.TestCase):
     def test_a_kernel_gives_its_major_and_minor_version(self) -> None:
         """5.15.0-1057-azure is 5.15; a kernel that starts with no version has none."""
         self.assertEqual((kernel_version(AZURE_KERNEL), kernel_version("unknown")), ((5, 15), None))
+
+
+@unittest.skipIf(os.name != "posix", "the command runs on POSIX with sh")
+class AzureDisksTest(unittest.TestCase):
+    """The line of the command that finds an Azure VM's data disks, run here on made-up links."""
+
+    def printed(self, *links: str) -> List[str]:
+        """Give the lines printed when /dev/disk/azure holds links."""
+        with tempfile.TemporaryDirectory() as folder:
+            for link in ("azure/root", *(f"azure/{link}" for link in links)):
+                path = os.path.join(folder, link)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                write(path, "")
+            write(os.path.join(folder, "lsblk"), STUB_LSBLK, 0o755)
+            completed = subprocess.run(
+                [SHELL, "-c", AZURE_DISKS.replace("/dev/disk/azure", os.path.join(folder, "azure"))],
+                env={"PATH": f"{folder}:{SYSTEM_PATH}"},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        return completed.stdout.splitlines()
+
+    def test_a_data_disk_is_found_by_its_lun_on_a_scsi_and_on_an_nvme_controller(self) -> None:
+        """Each disk is printed once, also when both folders link it; partitions and an empty folder print nothing."""
+        scsi = ("scsi1/lun0", "scsi1/lun0-part1", "scsi1/lun12")
+        nvme = ("data/by-lun/0", "data/by-lun/0-part1", "data/by-lun/12")
+        disks = ["L 0 /mnt/0 ", "L 12 /mnt/12 "]
+        for links, lines in ((scsi, disks), (nvme, disks), ((*scsi, *nvme), disks), ((), [])):
+            with self.subTest(links):
+                self.assertEqual(self.printed(*links), lines)
 
 
 class QuestionTest(unittest.TestCase):

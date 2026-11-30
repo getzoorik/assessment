@@ -32,9 +32,12 @@ timeout 30 df -P -B1 -l | awk '$1 ~ /^\/dev\// && $1 !~ /^\/dev\/loop/ """
     r"""{m=$6; for (i=7; i<=NF; i++) m=m" "$i; print "D", $3, m}'
 echo E"""
 )
+# Azure links a data disk by its LUN in the first folder on a SCSI controller, and in the second on an NVMe one. A SCSI
+# disk can be in both, where its two lines are the same.
 AZURE_DISKS = (
-    r"""for l in /dev/disk/azure/scsi1/lun*; do n=${l##*/lun}; case $n in ''|*[!0-9]*) continue;; esac; """
-    r"""echo "L $n $(lsblk -nro MOUNTPOINT "$l" | tr '\n' ' ')"; done"""
+    r"""for l in /dev/disk/azure/scsi1/lun* /dev/disk/azure/data/by-lun/*; do n=${l##*/}; n=${n#lun}; """
+    r"""case $n in ''|*[!0-9]*) continue;; esac; """
+    r"""echo "L $n $(lsblk -nro MOUNTPOINT "$l" | tr '\n' ' ')"; done | sort -u"""
 )
 AWS_DISKS = (
     r"""for l in /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol*; do case $l in *-part*) continue;; esac; """
