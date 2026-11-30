@@ -1,19 +1,20 @@
 """Every AKS and EKS cluster the signed-in clouds hold, and how each one is read, decided from its settings.
 
-AKS, per enabled subscription: a stopped cluster is named. A cluster whose API server is private, or limited to
-authorized IP ranges, is read through az aks command invoke; it is named instead when command invoke is turned off for
-it, or under --no-invoke. Any other cluster is read with kubectl, through the kubeconfig az aks get-credentials writes
-in the run's temporary folder; with Entra ID sign-in, kubelogin converts it first. EKS, per enabled region: an ACTIVE
-cluster is read with kubectl through the kubeconfig aws eks update-kubeconfig writes; any other status is named, and so
-is a cluster whose node groups can't be read. An EKS API server that doesn't answer is named; when its endpoint is
-private only, the reason says to run this from inside its VPC.
+AKS, per enabled subscription: a stopped cluster is named, and so is one whose record can't be read. A cluster whose
+API server is private, or limited to authorized IP ranges, is read through az aks command invoke; it is named instead
+when command invoke is turned off for it, or under --no-invoke. Any other cluster is read with kubectl, through the
+kubeconfig az aks get-credentials writes in the run's temporary folder; with Entra ID sign-in, kubelogin converts it
+first. EKS, per enabled region: an ACTIVE cluster is read with kubectl through the kubeconfig aws eks update-kubeconfig
+writes; any other status is named, and so is a cluster whose node groups can't be read. An EKS API server that doesn't
+answer is named; when its endpoint is private only, the reason says to run this from inside its VPC.
 """
 
 from dataclasses import dataclass
 from typing import Callable, List, Mapping, Protocol, Tuple, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope, EksCluster, NodeGroup
-from zoorik.cloud.azure import AksCluster, AzureCli, AzureScope
+from zoorik.cloud.azure import AksCluster, AzureCli, AzureScope, region_of
+from zoorik.cloud.fields import Unreadable
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
 from zoorik.errors import ApiUnreachable, AssessmentError
@@ -27,6 +28,7 @@ from zoorik.system.workers import parallel
 STOPPED = "Stopped"
 ACTIVE = "ACTIVE"
 STOPPED_REASON = "the cluster is stopped"
+NO_NAME = "a cluster with no name"
 INVOKE_OFF = "command invoke is turned off for this cluster"
 NO_INVOKE = (
     "its API server is private (or limited to authorized IP ranges); run without --no-invoke to read it through "
@@ -77,6 +79,12 @@ class ClusterSource(Protocol):
 def aks_id(record: AksCluster) -> ClusterId:
     """Name an AKS cluster: its subscription, its region and its name."""
     return ClusterId(AZURE, record.subscription, record.location, record.name)
+
+
+def unreadable_aks(subscription: str, found: Unreadable) -> NotAssessed:
+    """Name an AKS cluster whose record can't be read, by what its record does give."""
+    region, name = region_of(found.record.known_text("location")), found.record.known_text("name") or NO_NAME
+    return NotAssessed(AZURE, subscription, region, name, found.reason)
 
 
 @dataclass(frozen=True)
@@ -137,13 +145,18 @@ class AksSource:
             if isinstance(result, AssessmentError):
                 unread.append(Unread(AZURE, sub.name, str(result)))
                 continue
-            for record in sorted(result, key=lambda each: each.name):
+            for record in sorted(result.read, key=lambda each: each.name):
                 way = self._way(record)
                 if isinstance(way, str):
                     named.append(NotAssessed(AZURE, record.subscription, record.location, record.name, way))
                 else:
                     targets.append(way)
-        empty = sum(1 for result in results if not isinstance(result, AssessmentError) and not result)
+            named.extend(unreadable_aks(sub.id, each) for each in result.unreadable)
+        empty = sum(
+            1
+            for result in results
+            if not isinstance(result, AssessmentError) and not (result.read or result.unreadable)
+        )
         names = {sub.id: sub.name for sub in subscriptions}
         return Found(tuple(targets), tuple(named), tuple(unread), empty, names)
 

@@ -424,6 +424,17 @@ def aks_stopped() -> KubernetesScenario:
     return azure_scenario("aks-stopped", [aks_list(record)])
 
 
+def aks_odd_records() -> KubernetesScenario:
+    """Name two clusters whose records can't be read, each by what its record does give.
+
+    cluster-odd gives no location, and the other gives no name and its location in another form. A subscription that
+    lists only these isn't one with no clusters.
+    """
+    odd = {**aks_record("cluster-odd"), "location": None}
+    nameless = {**aks_record(""), "name": None, "location": "West Europe"}
+    return azure_scenario("aks-odd-records", [aks_list(odd, nameless)])
+
+
 def aks_entra_without_kubelogin() -> KubernetesScenario:
     """Name a cluster that signs users in through Entra ID when kubelogin is not installed: no other way is tried."""
     name = "cluster-entra"
@@ -737,6 +748,7 @@ SCENARIOS = (
     aks_no_invoke(),
     aks_run_command_off(),
     aks_stopped(),
+    aks_odd_records(),
     aks_entra_without_kubelogin(),
     aks_list_refused(),
     eks_node_kinds(),

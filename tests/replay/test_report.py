@@ -7,10 +7,11 @@ from tests.replay.test_disks import result_of as disks_of
 from tests.replay.test_kubernetes import ACCESS_DENIED
 from tests.replay.test_kubernetes import result_of as clusters_of
 from zoorik.cloud.keys import AZURE
+from zoorik.kubernetes.discovery import NO_NAME
 from zoorik.kubernetes.model import WorkloadResult
 from zoorik.kubernetes.steps import SHARED_ROW, fewer_copies, spot
 from zoorik.report.blocks import Cell
-from zoorik.report.closing import cluster_issues
+from zoorik.report.closing import LeftOut, cluster_issues, left_out
 from zoorik.report.figures import saving_cell
 from zoorik.report.kubernetes_pages import NO_ROOM, RAISED, pool_row, workload_row
 from zoorik.report.names import Names
@@ -103,7 +104,18 @@ class KubernetesRowsTest(unittest.TestCase):
 
 
 class NotInTheSavingTest(unittest.TestCase):
-    """cluster_issues: why a cluster's steps weren't all counted, on its row of "Not in the saving yet"."""
+    """left_out and cluster_issues: what "Not in the saving yet" names, and why a cluster's steps weren't counted."""
+
+    def test_a_cluster_whose_record_gives_no_region_has_its_platform_alone_under_its_name(self) -> None:
+        """Two clusters whose records can't be read, one without its region and one without its name."""
+        rows = left_out(clusters_of("aks-odd-records"), disks_of("linux-vm"), [], [], NAMES)
+        self.assertEqual(
+            rows,
+            [
+                LeftOut("cluster-odd", "AKS", "its record can't be read: location is missing"),
+                LeftOut(NO_NAME, "AKS · westeurope", "its record can't be read: name is missing"),
+            ],
+        )
 
     def test_workloads_kept_at_todays_requests_are_counted_with_why(self) -> None:
         """Two workloads the machines have no room to raise keep today's requests, and the row says so."""

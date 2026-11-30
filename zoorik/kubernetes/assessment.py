@@ -107,8 +107,9 @@ class KubernetesAssessment:
         for target, result in zip(targets, results):
             cluster = target.cluster
             if isinstance(result, AssessmentError):
-                failed.append(NotAssessed(cluster.cloud, cluster.account, cluster.region, cluster.name, str(result)))
-                self._console.line(f"Cluster {cluster.name} ({cluster.region}): not assessed, {result}")
+                named = NotAssessed(cluster.cloud, cluster.account, cluster.region, cluster.name, str(result))
+                failed.append(named)
+                self._console.line(not_assessed_line(named))
             else:
                 assessed.append(Reading(cluster, result, collect(cluster.cloud, result)))
                 self._console.line(read_line(cluster, result))
@@ -130,7 +131,7 @@ class KubernetesAssessment:
         if found.empty:
             self._console.line(f"{count(found.empty, word.lower())} with no {PLATFORMS[cloud.key]} clusters.")
         for named in found.not_assessed:
-            self._console.line(f"Cluster {named.name} ({named.region}): not assessed, {named.reason}")
+            self._console.line(not_assessed_line(named))
         return found
 
     def _read(self, target: Target) -> ClusterRead:
@@ -216,6 +217,12 @@ def read_line(cluster: ClusterId, read: ClusterRead) -> str:
     reason = snapshot.usage.reason
     usage = "" if reason is None else f" (usage not read: {reason})"
     return f"Cluster {cluster.name} ({cluster.region}): {nodes}, {pods}{usage}"
+
+
+def not_assessed_line(named: NotAssessed) -> str:
+    """Say why a cluster is not assessed, with its region when its record gives one."""
+    where = f" ({named.region})" if named.region else ""
+    return f"Cluster {named.name}{where}: not assessed, {named.reason}"
 
 
 def price_key(cluster: ClusterId, line: Line) -> Optional[PriceKey]:

@@ -290,6 +290,7 @@ class NotAssessed:
 
     cloud: str
     account: str
+    # Empty when the cluster's record gives none.
     region: str
     name: str
     reason: str

@@ -67,18 +67,14 @@ def left_out(
     ]
     rows += [scope_row(scope.cloud, scope.name, f"VMs not listed: {scope.reason}", names) for scope in disks.unread]
     rows += [
-        LeftOut(
-            names.name(Kind.CLUSTER, cluster.name), DOT.join([PLATFORMS[cluster.cloud], cluster.region]), cluster.reason
-        )
+        cluster_row(cluster.cloud, cluster.region, cluster.name, cluster.reason, names)
         for cluster in kubernetes.not_assessed
     ]
     for cluster in kubernetes.clusters:
         issues = cluster_issues(cluster)
         if issues:
             where = cluster.cluster
-            rows.append(
-                LeftOut(names.name(Kind.CLUSTER, where.name), DOT.join([PLATFORMS[where.cloud], where.region]), issues)
-            )
+            rows.append(cluster_row(where.cloud, where.region, where.name, issues, names))
     unsaved = sorted(
         (result for result in disks.vms if result.saving is None), key=lambda result: vm_order(result, names)
     )
@@ -95,6 +91,11 @@ def scope_row(cloud: str, name: str, why: str, names: Names) -> LeftOut:
     if cloud == AZURE:
         return LeftOut(names.name(Kind.SUBSCRIPTION, name), "Azure subscription", why)
     return LeftOut(name, f"{CLOUD_NAMES[cloud]} region", why)
+
+
+def cluster_row(cloud: str, region: str, name: str, why: str, names: Names) -> LeftOut:
+    """Give a cluster's row, with its platform and its region, when its record gives one, under its name."""
+    return LeftOut(names.name(Kind.CLUSTER, name), DOT.join(filter(None, (PLATFORMS[cloud], region))), why)
 
 
 def cluster_issues(cluster: ClusterResult) -> str:

@@ -17,7 +17,7 @@ from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
 from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, aws_clusters, azure_clusters
-from zoorik.kubernetes.discovery import INVOKE_OFF, NO_INVOKE, PRIVATE_ENDPOINT, STOPPED_REASON, Readers
+from zoorik.kubernetes.discovery import INVOKE_OFF, NO_INVOKE, NO_NAME, PRIVATE_ENDPOINT, STOPPED_REASON, Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
 
@@ -187,11 +187,18 @@ class ReadMethodTest(unittest.TestCase):
                 self.assertIn("az aks command invoke had already started in 1 cluster", started)
 
     def test_each_aks_cluster_not_read_is_named_with_why(self) -> None:
-        """Stopped, command invoke off, --no-invoke and Entra ID without kubelogin each name the cluster, unread."""
+        """Each cluster that is not read is named, with the reason.
+
+        Stopped, command invoke off, --no-invoke, Entra ID without kubelogin, and a record that can't be read.
+        """
         cases = {
             "aks-stopped": {"cluster-stopped": STOPPED_REASON},
             "aks-run-command-off": {"cluster-private": INVOKE_OFF},
             "aks-no-invoke": {"cluster-private": NO_INVOKE, "cluster-ranges": NO_INVOKE},
+            "aks-odd-records": {
+                "cluster-odd": "its record can't be read: location is missing",
+                NO_NAME: "its record can't be read: name is missing",
+            },
             "aks-entra-without-kubelogin": {"cluster-entra": KUBELOGIN_MISSING},
         }
         for name, reasons in cases.items():

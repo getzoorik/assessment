@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from zoorik.cloud.cli import DEFAULT_TIMEOUT, CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
-from zoorik.cloud.fields import Record, records_of
+from zoorik.cloud.fields import Listed, Record, listed, records_of
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
     AccessDenied,
@@ -359,10 +359,10 @@ class AzureCli:
             elsewhere=tuple(OtherDirectory(other, tuple(subs)) for other, subs in sorted(others.items())),
         )
 
-    def clusters(self, subscription: str) -> List[AksCluster]:
-        """Read the AKS clusters of one subscription."""
+    def clusters(self, subscription: str) -> Listed[AksCluster]:
+        """Read the AKS clusters of one subscription, each record apart."""
         answer = self._cli.read(["az", "aks", "list", "--subscription", subscription], CLUSTERS_TIMEOUT)
-        return [_cluster(subscription, record) for record in records_of(answer, "az aks list")]
+        return listed(records_of(answer, "az aks list"), lambda record: _cluster(subscription, record))
 
     def write_kubeconfig(self, cluster: AksCluster) -> str:
         """Write the cluster's credentials to a kubeconfig in the run's temporary folder, and give its path."""
@@ -508,6 +508,11 @@ class AzureCli:
 _SKU_KINDS = ("virtualMachines", "disks")
 
 
+def region_of(location: str) -> str:
+    """Give a location as the prices, the Compute SKUs and the nodes' zone labels write it, such as westeurope."""
+    return location.replace(" ", "").lower()
+
+
 def _directory_label(tenant: str, accounts: Sequence[Record]) -> str:
     """Name the signed-in directory by its name and domain, as az account list gives them, else by its id."""
     for account in accounts:
@@ -536,7 +541,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         subscription=subscription,
         name=record.text("name"),
         resource_group=record.text("resourceGroup"),
-        location=record.text("location"),
+        location=region_of(record.text("location")),
         power=None if state is None else state.optional_text("code"),
         access=None if access is None else _access(access),
         entra_id=record.optional_record("aadProfile") is not None,

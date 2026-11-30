@@ -54,7 +54,7 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
 - **AKS,** from `az aks list` in each subscription:
   - a cluster whose API server is private, or limited to authorized IP ranges, is read through `az aks command invoke` (see [What it changes](#what-it-changes));
   - every other cluster is read with kubectl, through the credentials `az aks get-credentials` writes to a temporary kubeconfig. For a cluster that signs in with Entra ID, `kubelogin convert-kubeconfig -l azurecli` converts that kubeconfig first;
-  - a stopped cluster is named as not assessed.
+  - a stopped cluster, and one whose record can't be read, is named as not assessed.
 - **EKS,** from `aws eks list-clusters` in each region:
   - an active cluster is read with kubectl, through the kubeconfig `aws eks update-kubeconfig` writes to a temporary file;
   - a cluster in any other state, or whose node groups can't be read, is named as not assessed;
@@ -370,7 +370,7 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
-- each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, or one it has no access to;
+- each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
 - in an assessed cluster: machines with no list price, usage that couldn't be read, pods with no controller, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or a node the allocatable rules don't reproduce), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers or PodDisruptionBudgets the run couldn't read), and machines at quiet times with no spot price;
 - each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;

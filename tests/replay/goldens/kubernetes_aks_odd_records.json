@@ -1,0 +1,33 @@
+{
+ "console": [
+  "Cluster cluster-odd: not assessed, its record can't be read: location is missing",
+  "Cluster a cluster with no name (westeurope): not assessed, its record can't be read: name is missing"
+ ],
+ "result": {
+  "after": 0,
+  "clusters": [],
+  "not_assessed": [
+   {
+    "account": "sub-one",
+    "cloud": "azure",
+    "name": "cluster-odd",
+    "reason": "its record can't be read: location is missing",
+    "region": ""
+   },
+   {
+    "account": "sub-one",
+    "cloud": "azure",
+    "name": "a cluster with no name",
+    "reason": "its record can't be read: name is missing",
+    "region": "westeurope"
+   }
+  ],
+  "saving": 0,
+  "subscriptions": {
+   "sub-one": "subscription-one"
+  },
+  "today": 0,
+  "unread": []
+ },
+ "started": "Nothing in your cloud was changed."
+}

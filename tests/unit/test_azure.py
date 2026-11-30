@@ -28,6 +28,7 @@ from zoorik.cloud.azure import (
     VmRecord,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
+from zoorik.cloud.fields import Listed
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import CommandFailed, NotSignedIn, UnexpectedResponse
 
@@ -193,12 +194,18 @@ class ScopeTest(CloudTestCase):
 class ClusterTest(CloudTestCase):
     """AKS records, credentials and command invoke."""
 
-    def read(self, *records: Dict[str, object]) -> List[AksCluster]:
-        """Read the clusters of sub-one from records."""
+    def listed(self, *records: Dict[str, object]) -> Listed[AksCluster]:
+        """List the clusters of sub-one from records."""
         host, runner = self.host([answer(az("aks", "list", "--subscription", "sub-one"), list(records))])
         clusters = AzureCli(host, StartedCommands()).clusters("sub-one")
         self.assertEqual(runner.runs[0][1], CLUSTERS_TIMEOUT)
         return clusters
+
+    def read(self, *records: Dict[str, object]) -> List[AksCluster]:
+        """Read the clusters of sub-one from records, all of which must read."""
+        clusters = self.listed(*records)
+        self.assertEqual(clusters.unreadable, ())
+        return list(clusters.read)
 
     def test_a_cluster_record_is_read_in_full(self) -> None:
         """Every field the run uses comes from the record."""
@@ -258,12 +265,29 @@ class ClusterTest(CloudTestCase):
         )
         self.assertEqual([each.power for each in self.read(*records)], [None, None, None, "Starting"])
 
-    def test_a_malformed_record_is_unexpected(self) -> None:
-        """A required field left out, or of another type, raises UnexpectedResponse naming it."""
-        with self.assertRaisesRegex(UnexpectedResponse, r"az aks list\[0\]\.location is missing"):
-            self.read(without(cluster(), "location"))
-        with self.assertRaisesRegex(UnexpectedResponse, r"enablePrivateCluster is not true or false"):
-            self.read(cluster(apiServerAccessProfile={"enablePrivateCluster": "true"}))
+    def test_a_location_is_read_in_one_form(self) -> None:
+        """A location written with capitals and a space reads as prices, SKUs and zone labels write it."""
+        self.assertEqual(self.read(cluster(location="West Europe"))[0].location, "westeurope")
+
+    def test_a_record_that_cant_be_read_leaves_out_only_itself(self) -> None:
+        """A required field left out, or any field of another type, leaves out that cluster, with the field named."""
+        clusters = self.listed(
+            cluster(name="cluster-first"),
+            without(cluster(name="cluster-nowhere"), "location"),
+            cluster(name="cluster-odd", apiServerAccessProfile={"enablePrivateCluster": "true"}),
+            cluster(name="cluster-last"),
+        )
+        self.assertEqual([each.name for each in clusters.read], ["cluster-first", "cluster-last"])
+        self.assertEqual(
+            [(each.record.known_text("name"), each.reason) for each in clusters.unreadable],
+            [
+                ("cluster-nowhere", "its record can't be read: location is missing"),
+                (
+                    "cluster-odd",
+                    "its record can't be read: apiServerAccessProfile.enablePrivateCluster is not true or false",
+                ),
+            ],
+        )
 
     def test_credentials_go_to_the_clusters_own_kubeconfig(self) -> None:
         """get-credentials writes the cluster's kubeconfig in the temporary folder and answers with no JSON."""
