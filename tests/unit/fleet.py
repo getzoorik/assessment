@@ -63,12 +63,15 @@ def placed(
 
     It needs the kinds of disk its volumes are.
     """
+    requests = requests_of(source)
     pod = Pod(
         source=replace(source, node=node),
         workload=controller_of(source) if workload is None else workload,
         node=node,
         pool=pool,
-        request=pod_request(source, requests_of(source), source.requests),
+        request=pod_request(source, requests, source.requests),
+        requests=requests,
+        level=source.requests,
         volumes=(),
         needs=disk_needs(changes.get("volumes", ())),
         os="linux",

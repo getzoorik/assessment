@@ -112,6 +112,30 @@ def was_raised(pod: ApiPod, requests: Mapping[str, Resources], pod_level: Option
     return any(new.get(key, 0) > old.get(key, 0) for old, new in pairs for key in SIZED)
 
 
+def resized(pod: Pod, requests: Mapping[str, Resources], level: Optional[Resources], items: Sequence[LimitItem]) -> Pod:
+    """Give the pod with new requests, or as it is where Kubernetes would refuse them.
+
+    It refuses a pod-level request below what the containers come to, so that one is held up to them, and one above the
+    pod-level limit. items are its namespace's limits.
+    """
+    source = pod.source
+    asked = pod_total(source, requests, None)
+    whole = None if level is None else {key: max(amount, asked.get(key, 0)) for key, amount in level.items()}
+    most = {} if source.limits is None else source.limits
+    if whole is not None and any(amount > most[key] for key, amount in whole.items() if key in most):
+        return pod
+    limits = pod_total(source, limits_of(source), source.limits)
+    if breaks_pod_limits(pod_total(source, requests, whole), limits, [i for i in items if i.type == POD_LIMITS]):
+        return pod
+    return replace(
+        pod,
+        request=pod_request(source, requests, whole),
+        requests=requests,
+        level=level,
+        raised=was_raised(source, requests, whole),
+    )
+
+
 def loads(state: ClusterState) -> Dict[str, Dict[str, int]]:
     """Give what each machine holds as the steps count it: its pool's overhead and the requests of its other pods."""
     overhead = overheads(state)
@@ -127,7 +151,7 @@ def no_room(machine: Machine, load: Resources, today: Resources) -> bool:
     return any(amount > machine.allocatable.get(key, 0) and amount > today.get(key, 0) for key, amount in load.items())
 
 
-def held_workloads(today: ClusterState, resized: Sequence[Pod]) -> Set[Workload]:
+def held_workloads(today: ClusterState, new_pods: Sequence[Pod]) -> Set[Workload]:
     """Give the workloads whose raise a machine has no room for, which keep today's requests.
 
     A raised pod on such a machine, or a raised DaemonSet pod of its pool, holds its workload back. A held workload's
@@ -136,7 +160,7 @@ def held_workloads(today: ClusterState, resized: Sequence[Pod]) -> Set[Workload]
     held: Set[Workload] = set()
     before = loads(today)
     while True:
-        pods = tuple(old if old.workload in held else new for old, new in zip(today.pods, resized))
+        pods = tuple(old if old.workload in held else new for old, new in zip(today.pods, new_pods))
         after = loads(replace(today, pods=pods))
         full = [machine for machine in today.machines if no_room(machine, after[machine.name], before[machine.name])]
         names = {machine.name for machine in full}
@@ -175,9 +199,9 @@ class SmallerPods:
                 workload[name] = largest(workload.get(name, {}), size)
             if pod.source.requests is not None and len(readings) == len(running(pod.source)):
                 totals[pod.workload] = largest(totals.get(pod.workload, {}), self._summed(pod.source))
-        resized = [self._resized(pod, sizes[pod.workload], totals.get(pod.workload)) for pod in state.pods]
-        held = held_workloads(state, resized)
-        pods = tuple(replace(old, held=True) if old.workload in held else new for old, new in zip(state.pods, resized))
+        new_pods = [self._resized(pod, sizes[pod.workload], totals.get(pod.workload)) for pod in state.pods]
+        held = held_workloads(state, new_pods)
+        pods = tuple(replace(old, held=True) if old.workload in held else new for old, new in zip(state.pods, new_pods))
         return replace(state, pods=pods)
 
     def _readings(self, pod: ApiPod) -> Sizes:
@@ -200,13 +224,4 @@ class SmallerPods:
         if source.static or source.labels.get(ADDON_MODE) == RECONCILE:
             return pod
         items = self._ranges.get(source.namespace, [])
-        requests = container_requests(source, sizes, items)
-        pod_level = pod_level_requests(source, total)
-        limits = pod_total(source, limits_of(source), source.limits)
-        if breaks_pod_limits(
-            pod_total(source, requests, pod_level), limits, [i for i in items if i.type == POD_LIMITS]
-        ):
-            return pod
-        return replace(
-            pod, request=pod_request(source, requests, pod_level), raised=was_raised(source, requests, pod_level)
-        )
+        return resized(pod, container_requests(source, sizes, items), pod_level_requests(source, total), items)

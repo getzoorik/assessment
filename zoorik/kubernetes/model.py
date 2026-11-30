@@ -130,6 +130,10 @@ class Pod:
     pool: str
     # Its request with one pod slot, as the scheduler counts it.
     request: Resources
+    # What each of its containers and init containers asks, by name, and its pod-level requests before they are held
+    # up to what those come to; None when it sets none.
+    requests: Mapping[str, Resources]
+    level: Optional[Resources]
     # The volumes its claims are bound to, and the kinds of Azure disk a machine must take for them.
     volumes: Tuple[PersistentVolume, ...]
     needs: FrozenSet[str]

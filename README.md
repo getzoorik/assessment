@@ -260,7 +260,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - Every replica of a workload gets one request per container, which holds its busiest replica.
 - A raise has to fit the machines the pods run on today. Where the raised requests on a machine, with its DaemonSets', come to more than its allocatable, the workloads raised there keep today's requests. The workload table shows them as no room, and Not in the saving yet counts them.
 - A request stays within the container's limit and its namespace's Container LimitRanges (min, max and maxLimitRequestRatio). A pod whose new total would break a Pod LimitRange keeps today's requests.
-- Pod-level requests follow the pod's summed peaks, within its pod-level limits.
+- Pod-level requests follow the pod's summed peaks, within its pod-level limits, and never go below what its containers then ask in all, which Kubernetes refuses. A pod whose containers would come to more than its pod-level limit keeps today's requests.
 - Sidecars (init containers with `restartPolicy: Always`) are sized like the other containers. Other init containers keep their requests.
 - A container with no usage reading keeps its request, and so do static pods and pods the platform puts back as they were (`addonmanager.kubernetes.io/mode: Reconcile`).
 - The machines don't change in this step, so it saves nothing on its own: its saving shows in step 2.

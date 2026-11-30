@@ -362,13 +362,16 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
         if None in bound:
             unknown.add(machine.name)
         known = tuple(volume for volume in bound if volume is not None)
+        requests = requests_of(source)
         pods.append(
             Pod(
                 source=source,
                 workload=workload_of(source, owners),
                 node=machine.name,
                 pool=machine.pool,
-                request=pod_request(source, requests_of(source), source.requests),
+                request=pod_request(source, requests, source.requests),
+                requests=requests,
+                level=source.requests,
                 volumes=known,
                 needs=disk_needs(known),
                 os=machine.labels.get(OS_LABEL),

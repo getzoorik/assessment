@@ -147,6 +147,35 @@ class PodShapesTest(unittest.TestCase):
         after = resized([pod], found)
         self.assertEqual(after.pods[0].request, {"cpu": 550, "memory": 880 * MEBIBYTE, "pods": 1})
 
+    def test_a_pod_level_request_never_goes_below_its_containers(self) -> None:
+        """Five containers peak at 1m and 1 MiB, 5m and 5 MiB in all, for which the pod would ask 10m and 32 MiB.
+
+        Each container's floors are 10m and 32 MiB, 50m and 160 MiB in all, and Kubernetes refuses a pod-level request
+        below what the containers come to. So the pod asks those.
+        """
+        five = [Container(f"app-{n}", {"cpu": 200, "memory": 100 * MEBIBYTE}, {}, ()) for n in range(5)]
+        pod = with_containers("web-1", *five, requests={"cpu": 1000, "memory": 512 * MEBIBYTE})
+        found = {key: value for each in five for key, value in peak("web-1", each.name, 1, MEBIBYTE).items()}
+        after = resized([pod], found).pods[0]
+        self.assertEqual(after.request, {"cpu": 50, "memory": 160 * MEBIBYTE, "pods": 1})
+        self.assertEqual(after.requests, {each.name: {"cpu": 10, "memory": 32 * MEBIBYTE} for each in five})
+        self.assertEqual(after.level, {"cpu": 10, "memory": 32 * MEBIBYTE})
+
+    def test_a_pod_whose_containers_come_to_more_than_its_pod_level_limit_keeps_todays_requests(self) -> None:
+        """Five containers of 5m would ask 10m each, 50m in all, but the pod-level limit is 40m."""
+        five = [Container(f"app-{n}", {"cpu": 5}, {}, ()) for n in range(5)]
+        pod = with_containers("web-1", *five, requests={"cpu": 30}, limits={"cpu": 40})
+        found = {key: value for each in five for key, value in peak("web-1", each.name, 1, MEBIBYTE).items()}
+        self.assertEqual(resized([pod], found).pods, (pod,))
+
+    def test_a_container_limit_bounds_no_pod_level_request(self) -> None:
+        """Peaks of 40m and 200m ask 44m and 220m, so the pod asks 264m: app's limit of 50m is not the pod's."""
+        app = Container("app", {"cpu": 50}, {"cpu": 50}, ())
+        proxy = Container("proxy", {"cpu": 500}, {}, ())
+        pod = with_containers("web-1", app, proxy, requests={"cpu": 1000})
+        found = {**peak("web-1", "app", 40, MEBIBYTE), **peak("web-1", "proxy", 200, MEBIBYTE)}
+        self.assertEqual(resized([pod], found).pods[0].request["cpu"], 264)
+
     def test_sidecars_are_sized_and_other_init_containers_keep_their_requests(self) -> None:
         """The sidecar runs beside app, so both are sized; setup starts alone at 2000m, which stays the pod's CPU."""
         app = Container("app", {"cpu": 1000, "memory": 512 * MEBIBYTE}, {}, ())
