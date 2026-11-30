@@ -23,7 +23,7 @@ from typing import (
 )
 
 from zoorik.account.unused import Found, Reasons, Unused, not_counted, part_unused, priced
-from zoorik.cloud.azure import AzureCli, ManagedGroup, region_of
+from zoorik.cloud.azure import AzureCli, ManagedGroup, ReservedMachines, region_of
 from zoorik.cloud.fields import Record, listed
 from zoorik.cloud.keys import AZURE
 from zoorik.console import Progress
@@ -119,8 +119,8 @@ TARGETED = (None, "Targeted")
 
 Value = TypeVar("Value")
 
-# How many VMs are in each reservation of machines, or why that can't be read, by the reservation's id.
-Vms = Mapping[str, Union[int, AssessmentError]]
+# How much of each reservation of machines is used, or why that can't be read, by the reservation's id.
+Reserved = Mapping[str, Union[ReservedMachines, AssessmentError]]
 
 
 @dataclass(frozen=True)
@@ -171,7 +171,7 @@ class Others:
     slotted: Uses
     # Whether only VMs that name each reservation group, and are in its subscription, use it.
     groups: Mapping[str, bool]
-    vms: Vms
+    reserved: Reserved
     # The load balancers and application gateways a scale set is behind, and the reservation groups one uses: scaled to
     # no machines, it keeps them.
     scaled: Uses
@@ -195,8 +195,8 @@ class AzureUnused:
         try:
             rows = self._cli.resources(self._subscriptions)
             reservations = listed(of_type(rows, RESERVATION), lambda row: row.text("id")).read
-            vms = dict(zip(reservations, parallel(self._cli.reserved_vms, reservations, progress)))
-            others = others_of(rows, self._cli.managed_groups(self._subscriptions), vms)
+            reserved = dict(zip(reservations, parallel(self._cli.reserved_machines, reservations, progress)))
+            others = others_of(rows, self._cli.managed_groups(self._subscriptions), reserved)
         except AssessmentError as error:
             return Found((), (f"Azure's unused resources not read: Resource Graph: {error}",))
         things: List[Unused[AzureMeter]] = []
@@ -229,7 +229,7 @@ def records(record: Record, key: str) -> List[Record]:
     return record.optional_records(key) or []
 
 
-def others_of(rows: Sequence[Record], groups: Sequence[ManagedGroup], vms: Vms) -> Others:
+def others_of(rows: Sequence[Record], groups: Sequence[ManagedGroup], reserved: Reserved) -> Others:
     """Give what the resources that aren't priced say of those that are."""
     slotted = uses(rows, SLOT, slot_plan, "a deployment slot that may run in it can't be read")
     networks = facts(rows, NETWORK, lambda row: row.optional_flag("ddosProtection"))
@@ -241,7 +241,7 @@ def others_of(rows: Sequence[Record], groups: Sequence[ManagedGroup], vms: Vms) 
         busy=uses(rows, PLAN, partial(busy, slotted), "a plan that may run apps in its environment can't be read"),
         slotted=slotted,
         groups=facts(rows, RESERVATION_GROUP, named_only),
-        vms=vms,
+        reserved=reserved,
         scaled=uses(rows, SCALE_SET, kept, "a scale set that may use it can't be read"),
         managers={(group.subscription, group.name.lower()): group.managed_by for group in groups},
         locked=facts(rows, CLUSTER, lambda row: row.optional_text("restriction") == LOCKED),
@@ -467,18 +467,16 @@ def reservation(others: Others, row: Record) -> Optional[Spare]:
     if not others.groups[group] or row.optional_record("schedule") is not None:
         # Paid ahead, promised for a time, or used by VMs of another subscription or that don't name it.
         return None
-    vms = others.vms[row.text("id")]
-    if isinstance(vms, AssessmentError):
-        raise UnexpectedResponse(f"its VMs can't be read: {vms}")
-    sku = row.record("sku")
-    size, machines = sku.text("name"), sku.integer("capacity")
-    free = machines - vms
+    use = others.reserved[row.text("id")]
+    if isinstance(use, AssessmentError):
+        raise UnexpectedResponse(f"its VMs can't be read: {use}")
+    size, free = row.record("sku").text("name"), use.charged - use.vms
     if free <= 0:
         return None
     if others.scaled.use(group):
         # It may use them at other hours.
         raise UnexpectedResponse("a scale set uses its group")
-    return Spare(part_unused(free, machines, size), ((AzureMeter(MACHINES, "", size), free),))
+    return Spare(part_unused(free, use.charged, size), ((AzureMeter(MACHINES, "", size), free),))
 
 
 def cluster_of(others: Others, manager: str) -> str:

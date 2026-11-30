@@ -277,6 +277,15 @@ class ManagedGroup:
 
 
 @dataclass(frozen=True)
+class ReservedMachines:
+    """A reservation of machines: how many it is charged for, and how many VMs are in it, the stopped ones too."""
+
+    # The capacity asked for may be more: a raise that failed is asked for still.
+    charged: int
+    vms: int
+
+
+@dataclass(frozen=True)
 class MetricPoint:
     """One hour of one Azure Monitor metric: its busiest minute (Maximum), None for an hour with no data."""
 
@@ -503,10 +512,14 @@ class AzureCli:
         """Read what may be charged for though nothing uses it, as Resource Graph's rows."""
         return self._graph(RESOURCES_QUERY, subscriptions)
 
-    def reserved_vms(self, reservation: str) -> int:
-        """Count the VMs in a reservation of machines, named by its resource id, the stopped ones too."""
-        answer = Record(self._rest("get", f"{reservation}?api-version={RESERVATIONS_API}"), "Azure Compute")
-        return len(answer.record("properties").optional_records("virtualMachinesAssociated") or ())
+    def reserved_machines(self, reservation: str) -> ReservedMachines:
+        """Read how much of a reservation of machines, named by its resource id, is used."""
+        url = f"{reservation}?api-version={RESERVATIONS_API}&%24expand=instanceView"
+        properties = Record(self._rest("get", url), "Azure Compute").record("properties")
+        return ReservedMachines(
+            charged=properties.record("instanceView").record("utilizationInfo").integer("currentCapacity"),
+            vms=len(_records(properties, "virtualMachinesAssociated")),
+        )
 
     def run_shell_script(self, vm: str, script: str) -> str:
         """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""

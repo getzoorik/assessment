@@ -26,6 +26,7 @@ from zoorik.cloud.azure import (
     ManagedGroup,
     MetricPoint,
     OtherDirectory,
+    ReservedMachines,
     Subscription,
     VmRecord,
 )
@@ -572,14 +573,25 @@ class ResourceGraphTest(CloudTestCase):
         rows = AzureCli(host, StartedCommands()).resources(["sub-one"])
         self.assertEqual([row.text("name") for row in rows], ["ip-one", "ip-two"])
 
-    def test_a_reservations_vms_are_counted(self) -> None:
-        """Azure Compute lists the VMs that are in it, and leaves the list out when there are none."""
+    def test_the_machines_of_a_reservation_are_those_it_is_charged_for(self) -> None:
+        """Azure Compute lists the VMs that are in it, and leaves the list out when there are none.
+
+        A raise to ten machines that failed leaves it charged for the four it had.
+        """
         reservation = "/subscriptions/sub-one/providers/Microsoft.Compute/capacityReservationGroups/a/b"
-        url = f"{reservation}?api-version=2024-07-01"
-        for properties, vms in (({"virtualMachinesAssociated": [{"id": "a"}, {"id": "b"}]}, 2), ({}, 0)):
-            with self.subTest(vms):
-                host, _ = self.host([rest_get(url, {"properties": properties})])
-                self.assertEqual(AzureCli(host, StartedCommands()).reserved_vms(reservation), vms)
+        url = f"{reservation}?api-version=2024-07-01&%24expand=instanceView"
+        view = {"instanceView": {"utilizationInfo": {"currentCapacity": 4}}}
+        for vms, number in (({"virtualMachinesAssociated": [{"id": "a"}, {"id": "b"}]}, 2), ({}, 0)):
+            with self.subTest(number):
+                host, _ = self.host([rest_get(url, {"sku": {"capacity": 10}, "properties": {**view, **vms}})])
+                use = AzureCli(host, StartedCommands()).reserved_machines(reservation)
+                self.assertEqual(use, ReservedMachines(charged=4, vms=number))
+
+    def test_a_reservation_that_does_not_say_what_it_is_charged_for_is_not_read(self) -> None:
+        """Without what it is charged for, nothing is known of it."""
+        host, _ = self.host([rest_get("/one?api-version=2024-07-01&%24expand=instanceView", {"properties": {}})])
+        with self.assertRaisesRegex(UnexpectedResponse, "properties.instanceView is missing$"):
+            AzureCli(host, StartedCommands()).reserved_machines("/one")
 
 
 class RunCommandTest(CloudTestCase):

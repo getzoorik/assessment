@@ -3,6 +3,7 @@
 import json
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, az, failing
 from zoorik.account.azure_unused import AzureUnused
 from zoorik.account.unused import Found
@@ -32,8 +33,8 @@ POLICY = HOME + "Microsoft.Network/firewallPolicies/"
 ENVIRONMENT = HOME + "Microsoft.Web/hostingEnvironments/ase-1"
 GROUP = HOME + "Microsoft.Compute/capacityReservationGroups/group-1"
 RESERVATION = f"{GROUP}/capacityReservations/thing"
-# What is asked for a reservation's VMs.
-VMS = az("rest", "--method", "get", "--url", f"{RESERVATION}?api-version=2024-07-01")
+# What is asked of a reservation.
+VMS = az("rest", "--method", "get", "--url", f"{RESERVATION}?api-version=2024-07-01&%24expand=instanceView")
 CONNECTED = HOME + "Microsoft.Network/virtualNetworkGateways/thing"
 # The id of a cluster, as the resource group of its nodes writes it.
 ONE = "/subscriptions/sub-1/resourcegroups/apps/providers/Microsoft.ContainerService/managedClusters/one"
@@ -190,6 +191,12 @@ def group(**changes: object) -> Row:
     return row("Microsoft.Compute/capacityReservationGroups", **{"id": GROUP, "reservation": "Targeted", **changes})
 
 
+def reserved(charged: int, vms: int) -> Call:
+    """Make the answer that gives how many machines the reservation is charged for, and its VMs."""
+    view: Row = {"utilizationInfo": {"currentCapacity": charged}}
+    return answer(VMS, {"properties": {"instanceView": view, "virtualMachinesAssociated": [OTHER] * vms}})
+
+
 def scale_set(**fields: object) -> Row:
     """Make a scale set of no machines, with fields."""
     return row("Microsoft.Compute/virtualMachineScaleSets", **fields)
@@ -225,8 +232,8 @@ def still(done: int, total: int) -> None:
 class AzureUnusedTest(CloudTestCase):
     """Reads made-up resources through made-up az answers."""
 
-    # The answer that gives a reservation's VMs.
-    vms = answer(VMS, {"properties": {}})
+    # The answer that gives what a reservation is charged for, and its VMs.
+    vms = reserved(3, 0)
 
     def found(self, *rows: Row, groups: Sequence[Row] = ()) -> Found:
         """Find the unused resources among rows, with the resource groups something manages."""
@@ -568,13 +575,19 @@ class ReservationTest(AzureUnusedTest):
     def test_the_machines_that_no_vm_is_in_are_unused(self) -> None:
         """Three D4s v5 with one VM: 2 x 0.192 x 730 = 2 x 140.16 = $280.32. With none: 3 x 140.16 = $420.48."""
         self.assert_unused(420.48, self.WHY, reservation(), group())
-        self.vms = answer(VMS, {"properties": {"virtualMachinesAssociated": [OTHER]}})
+        self.vms = reserved(3, 1)
         self.assert_unused(280.32, "machine reservation, 2 of 3 Standard_D4s_v5 unused", reservation(), group())
+
+    def test_only_the_machines_it_is_charged_for_count(self) -> None:
+        """Ten were asked for and four are charged for: with two VMs, 2 x 0.192 x 730 = $280.32, not 8 x 140.16."""
+        self.vms = reserved(4, 2)
+        ten = reservation(sku={"name": "Standard_D4s_v5", "capacity": 10})
+        self.assert_unused(280.32, "machine reservation, 2 of 4 Standard_D4s_v5 unused", ten, group())
 
     def test_a_full_reservation_stays(self) -> None:
         """As many VMs as machines, or more: Azure takes more VMs than it reserves for."""
         for vms in 3, 4:
-            self.vms = answer(VMS, {"properties": {"virtualMachinesAssociated": [OTHER] * vms}})
+            self.vms = reserved(3, vms)
             with self.subTest(vms):
                 self.assert_used(reservation(), group())
 
@@ -597,7 +610,7 @@ class ReservationTest(AzureUnusedTest):
         reason = "1 machine reservation not counted: a scale set uses its group"
         self.assert_not_counted(reason, reservation(), group(), uses)
         self.assert_unused(420.48, self.WHY, reservation(), group(), scale_set(reservationGroup={"id": GROUP + "-2"}))
-        self.vms = answer(VMS, {"properties": {"virtualMachinesAssociated": [OTHER] * 3}})
+        self.vms = reserved(3, 3)
         self.assert_used(reservation(), group(), uses)
 
     def test_a_group_that_is_not_readable_leaves_its_reservations_out(self) -> None:

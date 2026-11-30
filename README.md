@@ -109,7 +109,7 @@ What may be charged for though nothing uses it.
 
 **Azure:**
 - **Azure Resource Graph:** your public IPs, load balancers, NAT gateways, VPN gateways and their connections, application gateways, firewalls and their policies, App Service plans, deployment slots and App Service Environments, and reservations of machines (capacity reservations) and their groups; the load balancers, application gateways and reservation groups your scale sets use; whether each virtual network has DDoS protection; which resource groups another Azure service runs, and whether an AKS cluster locks its own; and each subscription's offer. Of each it keeps only what says whether something uses it, and what it is priced by.
-- **Azure Compute:** which VMs are in each reservation of machines. Only their number is kept.
+- **Azure Compute:** how many machines each reservation is charged for, and which VMs are in it. Only their numbers are kept.
 - **prices.azure.com:** the public list price of each.
 
 **AWS, in each enabled region:**
@@ -390,7 +390,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
   - a running application gateway with no member in any backend pool, no scale set behind it and no redirect: its fixed price and, on v2, ten capacity units for each instance it keeps. WAF v2 costs less in a network with DDoS protection, and it counts at that price unless its network has none;
   - a running firewall with no rules, neither its own nor those of its policy and the policies that one inherits from, and no DNS proxy;
   - an App Service plan that runs no app and no deployment slot, at the Dev/Test price in a subscription that pays it, where the list has one. A plan in an App Service Environment on hosts of its own isn't charged for;
-  - the machines of a reservation that no VM is in, at the machine's list price. A reservation shared with other subscriptions, paid for in advance, scheduled, or used by VMs that don't name it isn't counted, nor is one whose group a scale set uses.
+  - the machines a reservation is charged for and no VM is in, at the machine's list price. A reservation shared with other subscriptions, paid for in advance, scheduled, or used by VMs that don't name it isn't counted, nor is one whose group a scale set uses.
 
   Nothing counts in a resource group that another Azure service runs, such as Databricks, or that an AKS cluster locks (node resource group lockdown): Azure denies changes there.
 - **AWS:**
