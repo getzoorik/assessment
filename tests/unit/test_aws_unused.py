@@ -365,6 +365,13 @@ class NatGatewayTest(AwsUnusedTest):
         self.assertEqual([item.dollars for item in found.items], [3.65])
         self.assertEqual(found.unread, ("NAT gateways not listed in eu-west-1: access denied",))
 
+    def test_a_route_table_that_cannot_be_read_names_only_what_no_other_leads_to(self) -> None:
+        """Of two gateways, a table leads to the first; the odd one may lead to the second."""
+        two = [gateway(), gateway(NatGatewayId="nat-2")]
+        reason = "1 NAT gateway not counted: a route table that may lead to it can't be read"
+        self.assert_not_counted(reason, gateways=two, tables=[table("nat-1"), {"Routes": [{"NatGatewayId": 2}]}])
+        self.assert_used(gateways=two, tables=[table("nat-1"), table("nat-2"), {"Routes": "none"}])
+
     def test_route_tables_are_read_only_where_there_are_gateways(self) -> None:
         """A region without gateways needs no answer to the call."""
         calls = lists(REGION, {}, without=("tables",))

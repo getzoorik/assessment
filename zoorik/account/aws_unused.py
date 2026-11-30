@@ -266,16 +266,23 @@ def classic_balancer(window: Window, row: Record) -> Optional[Candidate]:
 def nat_gateways(cli: AwsCli, region: str) -> Candidates:
     """Read a region's NAT gateways, with what its route tables send through them."""
     gateways = cli.nat_gateways(region)
-    tables = cli.route_tables(region) if gateways else []
-    routes = (route for table in tables for route in table.optional_records("Routes") or ())
-    return listed(gateways, partial(nat_gateway, frozenset(route.optional_text("NatGatewayId") for route in routes)))
+    tables = listed(cli.route_tables(region) if gateways else [], routed)
+    used = frozenset(name for table in tables.read for name in table)
+    return listed(gateways, partial(nat_gateway, used, bool(tables.unreadable)))
 
 
-def nat_gateway(routed: FrozenSet[Optional[str]], row: Record) -> Optional[Candidate]:
-    """Find a NAT gateway that no route leads to, and no appliance is attached to."""
+def routed(table: Record) -> List[Optional[str]]:
+    """Give the NAT gateways a table's routes lead to, with None for each route that leads to none."""
+    return [route.optional_text("NatGatewayId") for route in table.optional_records("Routes") or ()]
+
+
+def nat_gateway(used: FrozenSet[Optional[str]], doubt: bool, row: Record) -> Optional[Candidate]:
+    """Find a NAT gateway that no route leads to, and no appliance is attached to; with doubt, a table isn't known."""
     name = row.text("NatGatewayId")
-    if row.text("State") != "available" or name in routed or row.optional_records("AttachedAppliances"):
+    if row.text("State") != "available" or name in used or row.optional_records("AttachedAppliances"):
         return None
+    if doubt:
+        raise UnexpectedResponse("a route table that may lead to it can't be read")
     why = "NAT gateway with no route to it"
     if row.optional_text("AvailabilityMode") != "regional":
         return unmeasured(name, Spare(why, ZONAL_NAT))
