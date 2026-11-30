@@ -43,6 +43,42 @@ def account(sub: str, name: str, tenant: str, state: str = "Enabled") -> Dict[st
     return {"id": sub, "name": name, "tenantId": tenant, "state": state, "isDefault": False}
 
 
+def vm_row(name: str, **changes: object) -> Dict[str, object]:
+    """Make a VM's Resource Graph row: a running Linux VM in zone 2 with no data disks, with changes."""
+    row: Dict[str, object] = {
+        "id": f"/subscriptions/sub-one/{name}",
+        "name": name,
+        "resourceGroup": "group-one",
+        "subscriptionId": "sub-one",
+        "location": "westeurope",
+        "zones": ["2"],
+        "size": "Standard_D4s_v5",
+        "osType": "Linux",
+        "power": "PowerState/running",
+        "dataDisks": [],
+    }
+    row.update(changes)
+    return row
+
+
+def disk_row(disk: str, **changes: object) -> Dict[str, object]:
+    """Make a managed disk's Resource Graph row: a P10 with no performance figures, with changes."""
+    row: Dict[str, object] = {
+        "id": disk,
+        "subscriptionId": "sub-one",
+        "location": "westeurope",
+        "sku": "Premium_LRS",
+        "tier": "P10",
+        "sizeGb": 128,
+        "iops": None,
+        "mbps": None,
+        "ade": None,
+        "maxShares": None,
+    }
+    row.update(changes)
+    return row
+
+
 # The pools of a cluster with node auto-provisioning, as az aks list gives them: two of scale sets, one of them empty,
 # and the one AKS keeps for the machines it provisions, which has no count, size or max pods.
 NAP_POOLS = [
@@ -419,45 +455,34 @@ class ResourceGraphTest(CloudTestCase):
         self.assertEqual(AzureCli(host, StartedCommands()).readable_subscriptions(subscriptions), frozenset(["sub-0"]))
         self.assertEqual(len(runner.runs), 2)
 
+    def vms(self, *rows: object) -> Listed[VmRecord]:
+        """Read the VMs of Resource Graph's rows."""
+        host, _ = self.host([graph_call(VM_QUERY, ["sub-one"], {"data": list(rows)})])
+        return AzureCli(host, StartedCommands()).virtual_machines(["sub-one"])
+
     def test_vms_are_read_with_their_data_disks(self) -> None:
-        """A VM in no zone has zones None; an unmanaged data disk has no managed disk."""
-        rows = [
-            {
-                "id": VM_ID,
-                "name": "vm-one",
-                "resourceGroup": "group-one",
-                "subscriptionId": "sub-one",
-                "location": "westeurope",
-                "zones": ["2"],
-                "size": "Standard_D4s_v5",
-                "osType": "Linux",
-                "power": "PowerState/running",
-                "dataDisks": [
-                    {"lun": 0, "managedDisk": {"id": DISK_ID}, "diskSizeGB": 128},
-                    {"lun": 1, "vhd": {"uri": "https://example.test/disk.vhd"}, "diskSizeGB": 64},
-                ],
-            },
-            {
-                "id": VM_ID + "-two",
-                "name": "vm-two",
-                "resourceGroup": "group-one",
-                "subscriptionId": "sub-one",
-                "location": "westeurope",
-                "zones": None,
-                "size": "Standard_B2s",
-                "osType": "Windows",
-                "power": "",
-                "dataDisks": [],
-            },
+        """A VM in no zone has zones None, and one with no list of data disks has none.
+
+        An unmanaged data disk has no managed disk; a managed disk whose id the record leaves out has an empty one. A
+        location is read as the prices write it.
+        """
+        data_disks = [
+            {"lun": 0, "managedDisk": {"id": DISK_ID}, "diskSizeGB": 128},
+            {"lun": 1, "vhd": {"uri": "https://example.test/disk.vhd"}, "diskSizeGB": 64},
+            {"lun": 2, "managedDisk": {"storageAccountType": "Premium_LRS"}, "diskSizeGB": 32},
         ]
-        host, _ = self.host([graph_call(VM_QUERY, ["sub-one"], {"data": rows})])
-        first, second = AzureCli(host, StartedCommands()).virtual_machines(["sub-one"])
-        self.assertEqual(first.zones, ("2",))
-        self.assertEqual(first.data_disks, (DataDiskRef(0, DISK_ID, 128), DataDiskRef(1, None, 64)))
+        other = vm_row("vm-two", zones=None, size="Standard_B2s", osType="Windows", power="", dataDisks=None)
+        found = self.vms(vm_row("vm-one", location="West Europe", dataDisks=data_disks), other)
+        self.assertEqual(found.unreadable, ())
+        first, second = found.read
+        self.assertEqual((first.zones, first.location), (("2",), "westeurope"))
+        self.assertEqual(
+            first.data_disks, (DataDiskRef(0, DISK_ID, 128), DataDiskRef(1, None, 64), DataDiskRef(2, "", 32))
+        )
         self.assertEqual(
             second,
             VmRecord(
-                id=VM_ID + "-two",
+                id="/subscriptions/sub-one/vm-two",
                 name="vm-two",
                 resource_group="group-one",
                 subscription="sub-one",
@@ -470,20 +495,34 @@ class ResourceGraphTest(CloudTestCase):
             ),
         )
 
+    def test_a_vm_row_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """The second of three rows has a data disk without its LUN: the first and the third are read."""
+        odd = vm_row("vm-two", dataDisks=[{"managedDisk": {"id": DISK_ID}}])
+        found = self.vms(vm_row("vm-one"), odd, vm_row("vm-three"))
+        self.assertEqual([vm.name for vm in found.read], ["vm-one", "vm-three"])
+        (left_out,) = found.unreadable
+        self.assertEqual(left_out.record.known_text("name"), "vm-two")
+        self.assertEqual(left_out.reason, "its record can't be read: dataDisks[0].lun is missing")
+
+    def test_a_disk_row_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """The second of three rows gives its size as a text: the first and the third are read."""
+        rows = [disk_row("disk-one"), disk_row("disk-two", sizeGb="128 GB"), disk_row("disk-three")]
+        host, _ = self.host([graph_call(DISK_QUERY, ["sub-one"], {"data": rows})])
+        found = AzureCli(host, StartedCommands()).managed_disks(["sub-one"])
+        self.assertEqual([disk.id for disk in found.read], ["disk-one", "disk-three"])
+        (left_out,) = found.unreadable
+        self.assertEqual(left_out.reason, "its record can't be read: sizeGb is not a whole number")
+
+    def test_a_managed_group_that_cannot_be_read_fails_them_all(self) -> None:
+        """The group may be a cluster's, whose VMs would count twice."""
+        rows = [{"subscriptionId": "sub-one", "name": "group-nodes", "managedBy": None}]
+        host, _ = self.host([graph_call(MANAGED_GROUPS_QUERY, ["sub-one"], {"data": rows})])
+        with self.assertRaisesRegex(UnexpectedResponse, r"data\[0\]\.managedBy is missing"):
+            AzureCli(host, StartedCommands()).managed_groups(["sub-one"])
+
     def test_disks_and_managed_groups_are_read(self) -> None:
         """A disk's performance figures are None where it has none; managed groups name their manager."""
-        disk = {
-            "id": DISK_ID,
-            "subscriptionId": "sub-one",
-            "location": "westeurope",
-            "sku": "Premium_LRS",
-            "tier": "P10",
-            "sizeGb": 128,
-            "iops": None,
-            "mbps": None,
-            "ade": None,
-            "maxShares": None,
-        }
+        disk = disk_row(DISK_ID, location="West Europe")
         group = {"subscriptionId": "sub-one", "name": "group-nodes", "managedBy": "/subscriptions/sub-one/clusters/one"}
         host, _ = self.host(
             [
@@ -494,7 +533,7 @@ class ResourceGraphTest(CloudTestCase):
         cli = AzureCli(host, StartedCommands())
         self.assertEqual(
             cli.managed_disks(["sub-one"]),
-            [DiskRecord(DISK_ID, "sub-one", "westeurope", "Premium_LRS", "P10", 128, None, None, None, None)],
+            Listed((DiskRecord(DISK_ID, "sub-one", "westeurope", "Premium_LRS", "P10", 128, *[None] * 4),), ()),
         )
         self.assertEqual(
             cli.managed_groups(["sub-one"]),

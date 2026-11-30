@@ -1,13 +1,24 @@
 """Azure's VMs with data disks, through Resource Graph, and what each VM's size allows, from the Compute SKUs.
 
-The VMs of AKS clusters are left out: the Kubernetes part counts them, so each cost is counted once.
+The VMs of AKS clusters are left out: the Kubernetes part counts them, so each cost is counted once. A VM whose record
+can't be read is named, and a disk whose record can't be read is one its VM has no record of.
 """
 
 import re
 from dataclasses import replace
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
-from zoorik.cloud.azure import AzureCli, AzureScope, DataDiskRef, DiskRecord, ManagedGroup, RegionSkus, VmRecord
+from zoorik.cloud.azure import (
+    AzureCli,
+    AzureScope,
+    DataDiskRef,
+    DiskRecord,
+    ManagedGroup,
+    RegionSkus,
+    VmRecord,
+    region_of,
+)
+from zoorik.cloud.fields import Listed
 from zoorik.cloud.keys import AZURE
 from zoorik.console import Progress
 from zoorik.disks.facts import azure_limits
@@ -22,6 +33,10 @@ NOT_READABLE = "Resource Graph cannot read it (no Reader access?)"
 UNMANAGED = "unmanaged (VHD) disk; not priced"
 NO_RECORD = "disk details not readable"
 NO_SIZE = "disk size not reported"
+NO_NAME = "a VM with no name"
+
+# The resource type that runs each managed resource group, by its subscription and lowercase name.
+Services = Mapping[Tuple[str, str], str]
 
 
 class AzureInventory:
@@ -45,30 +60,22 @@ class AzureInventory:
         except AssessmentError as error:
             unread += [Unread(AZURE, names[sub_id], f"Resource Graph: {error}") for sub_id in ids]
             return Inventory((), (), (), tuple(unread), names)
-        read = tuple(
-            ScopeRead(
-                names[sub_id],
-                sum(1 for record in records if record.subscription == sub_id),
-                sum(1 for disk in disks if disk.subscription == sub_id),
-            )
-            for sub_id in ids
-        )
-        with_data = [record for record in records if record.data_disks]
+        read = tuple(ScopeRead(names[sub_id], rows_of(sub_id, records), rows_of(sub_id, disks)) for sub_id in ids)
+        with_data = [record for record in records.read if record.data_disks]
         try:
             services = managing_types(self._cli.managed_groups(ids))
         except AssessmentError as error:
             reason = f"could not tell which VMs are cluster nodes: {error}"
-            unsure = tuple(
-                NotAssessed(AZURE, vm.subscription, vm.location.lower(), vm.name, reason) for vm in with_data
-            )
-            return Inventory((), unsure, read, tuple(unread), names)
-        by_id = {disk.id.lower(): disk for disk in disks}
+            unsure = tuple(NotAssessed(AZURE, vm.subscription, vm.location, vm.name, reason) for vm in with_data)
+            return Inventory((), (*unsure, *unreadable_vms(records, ids, {})), read, tuple(unread), names)
+        by_id = {disk.id.lower(): disk for disk in disks.read}
         vms = [
             make_vm(record, services.get((record.subscription, record.resource_group.lower())), by_id)
             for record in with_data
         ]
-        kept = [vm for vm in vms if vm.managed_by is None or vm.managed_by.lower() != CLUSTER_NODES]
-        return Inventory(tuple(self._with_limits(kept, progress)), (), read, tuple(unread), names)
+        kept = [vm for vm in vms if not cluster_node(vm.managed_by)]
+        unreadable = unreadable_vms(records, ids, services)
+        return Inventory(tuple(self._with_limits(kept, progress)), unreadable, read, tuple(unread), names)
 
     def _readable(self) -> Tuple[FrozenSet[str], List[Unread]]:
         """Give the subscriptions Resource Graph can read, and name the others with the reason."""
@@ -103,6 +110,32 @@ def managing_types(groups: Sequence[ManagedGroup]) -> Dict[Tuple[str, str], str]
     return types
 
 
+def cluster_node(managed_by: Optional[str]) -> bool:
+    """Tell whether a VM is an AKS cluster's node, from the resource type that runs its resource group."""
+    return managed_by is not None and managed_by.lower() == CLUSTER_NODES
+
+
+def rows_of(subscription: str, rows: Union[Listed[VmRecord], Listed[DiskRecord]]) -> int:
+    """Count a subscription's rows, with those that can't be read."""
+    read = sum(1 for record in rows.read if record.subscription == subscription)
+    return read + sum(1 for row in rows.unreadable if row.record.known_text("subscriptionId") == subscription)
+
+
+def unreadable_vms(rows: Listed[VmRecord], subscriptions: Sequence[str], services: Services) -> Tuple[NotAssessed, ...]:
+    """Name the VMs whose record can't be read, by what it does give.
+
+    A cluster's node is left out, as the others are, and so is a row that names none of the subscriptions.
+    """
+    named: List[NotAssessed] = []
+    for row in rows.unreadable:
+        subscription = row.record.known_text("subscriptionId")
+        service = services.get((subscription, row.record.known_text("resourceGroup").lower()))
+        if subscription in subscriptions and not cluster_node(service):
+            region, name = region_of(row.record.known_text("location")), row.record.known_text("name") or NO_NAME
+            named.append(NotAssessed(AZURE, subscription, region, name, row.reason))
+    return tuple(named)
+
+
 def make_vm(record: VmRecord, managed_by: Optional[str], disks: Mapping[str, DiskRecord]) -> Vm:
     """Build one VM from its record, its data disks from their own records."""
     return Vm(
@@ -110,7 +143,7 @@ def make_vm(record: VmRecord, managed_by: Optional[str], disks: Mapping[str, Dis
         name=record.name,
         cloud=AZURE,
         account=record.subscription,
-        region=record.location.lower(),
+        region=record.location,
         zone=",".join(record.zones) if record.zones else None,
         size=record.size,
         os_type=record.os_type,
@@ -135,7 +168,7 @@ def data_disk(ref: DataDiskRef, disks: Mapping[str, DiskRecord]) -> DataDisk:
     disk = Disk(
         id=record.id,
         cloud=AZURE,
-        region=record.location.lower(),
+        region=record.location,
         sku=record.sku,
         size_gb=record.size_gb,
         tier=record.tier,
@@ -151,6 +184,8 @@ def with_limits(vm: Vm, skus: Union[RegionSkus, AssessmentError]) -> Vm:
     """Give the VM what its size allows, or the reason that isn't known."""
     if isinstance(skus, AssessmentError):
         return replace(vm, facts_note=str(skus))
+    if not vm.size:
+        return replace(vm, facts_note="size not reported")
     limits = azure_limits(vm, skus)
     if limits is None:
         return replace(vm, facts_note=f"{vm.size} not listed in {vm.region}")

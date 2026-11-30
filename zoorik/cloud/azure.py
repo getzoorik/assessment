@@ -175,7 +175,7 @@ class DataDiskRef:
     """A data disk as a VM's record lists it."""
 
     lun: int
-    # managedDisk.id; None for an unmanaged (VHD) disk.
+    # managedDisk.id, empty when the record leaves it out; None for an unmanaged (VHD) disk.
     managed_disk: Optional[str]
     # diskSizeGB as the VM record has it, which only an unmanaged disk needs.
     size_gb: Optional[int]
@@ -434,13 +434,13 @@ class AzureCli:
         rows = self._graph(SUBSCRIPTIONS_QUERY, subscriptions)
         return frozenset(row.text("subscriptionId") for row in rows)
 
-    def virtual_machines(self, subscriptions: Sequence[str]) -> List[VmRecord]:
-        """Read every VM of the subscriptions, through Resource Graph."""
-        return [_vm(row) for row in self._graph(VM_QUERY, subscriptions)]
+    def virtual_machines(self, subscriptions: Sequence[str]) -> Listed[VmRecord]:
+        """Read every VM of the subscriptions, through Resource Graph, each row apart."""
+        return listed(self._graph(VM_QUERY, subscriptions), _vm)
 
-    def managed_disks(self, subscriptions: Sequence[str]) -> List[DiskRecord]:
-        """Read every managed disk of the subscriptions, through Resource Graph."""
-        return [_disk(row) for row in self._graph(DISK_QUERY, subscriptions)]
+    def managed_disks(self, subscriptions: Sequence[str]) -> Listed[DiskRecord]:
+        """Read every managed disk of the subscriptions, through Resource Graph, each row apart."""
+        return listed(self._graph(DISK_QUERY, subscriptions), _disk)
 
     def managed_groups(self, subscriptions: Sequence[str]) -> List[ManagedGroup]:
         """Read the resource groups of the subscriptions that another Azure resource manages."""
@@ -592,12 +592,12 @@ def _vm(row: Record) -> VmRecord:
         name=row.text("name"),
         resource_group=row.text("resourceGroup"),
         subscription=row.text("subscriptionId"),
-        location=row.text("location"),
+        location=region_of(row.text("location")),
         zones=_optional_tuple(row.optional_texts("zones")),
         size=row.text("size"),
         os_type=row.text("osType"),
         power=row.text("power"),
-        data_disks=tuple(_data_disk(disk) for disk in row.records("dataDisks")),
+        data_disks=tuple(_data_disk(disk) for disk in _records(row, "dataDisks")),
     )
 
 
@@ -606,7 +606,7 @@ def _data_disk(record: Record) -> DataDiskRef:
     managed = record.optional_record("managedDisk")
     return DataDiskRef(
         lun=record.integer("lun"),
-        managed_disk=None if managed is None else managed.text("id"),
+        managed_disk=None if managed is None else managed.optional_text("id") or "",
         size_gb=record.optional_integer("diskSizeGB"),
     )
 
@@ -616,7 +616,7 @@ def _disk(row: Record) -> DiskRecord:
     return DiskRecord(
         id=row.text("id"),
         subscription=row.text("subscriptionId"),
-        location=row.text("location"),
+        location=region_of(row.text("location")),
         sku=row.text("sku"),
         tier=row.text("tier"),
         size_gb=row.optional_integer("sizeGb"),

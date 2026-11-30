@@ -650,6 +650,34 @@ def malformed_vm() -> DiskScenario:
     return azure_scenario("malformed-vm", calls, (True,))
 
 
+def unreadable_rows() -> DiskScenario:
+    """Assess three VMs: one whose row has a data disk without its LUN, one whose disk's row gives its size as a text.
+
+    The first is named and the second's disk has no record; the third's pool takes its P30. Used: 100 GiB, so the pool
+    holds 150 GiB: three 64 GiB members and the 8 GiB small one on Premium SSD v2, 200 GB, at 3 x 4.67 + 0.58 = 14.59,
+    against the P30's 130: a saving of 115.41. The cost today is the P30's.
+    """
+    no_lun = {key: value for key, value in attached(0, "data-two", 1024).items() if key != "lun"}
+    vms = [
+        vm_row("vm-one", [attached(0, "data-one", 1024)]),
+        vm_row("vm-two", [no_lun]),
+        vm_row("vm-three", [attached(0, "data-three", 1024)]),
+    ]
+    disks = [
+        disk_row("data-one", 1024, "P30"),
+        disk_row("data-two", 1024, "P30"),
+        {**disk_row("data-three", 1024, "P30"), "sizeGb": "1 TiB"},
+    ]
+    printed = guest_output("L", [("0", ["/data"])], {"/data": 100}, AZURE_KERNEL)
+    calls = [
+        *azure_inventory(vms, disks),
+        skus(),
+        run_command("vm-one", printed),
+        monitor("data-one", [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]),
+    ]
+    return azure_scenario("unreadable-rows", calls, (True,))
+
+
 # ---------------------------------------------------------------- AWS scenarios
 
 
@@ -794,4 +822,5 @@ SCENARIOS = (
     no_ssm(),
     hour_without_maximum(),
     malformed_vm(),
+    unreadable_rows(),
 )

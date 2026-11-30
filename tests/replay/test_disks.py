@@ -137,6 +137,15 @@ class DisksFiguresTest(unittest.TestCase):
         self.assertEqual((saving.pool_gb, saving.pool_cost, saving.monthly), (200, 14.59, 115.41))
         self.assertEqual((result.today, vm_named(result, "vm-one").price_note), (130, "disk details not readable"))
 
+    def test_a_row_that_cannot_be_read_leaves_out_only_its_vm_or_disk(self) -> None:
+        """One VM saves 130 - 14.59 = 115.41, one is named, and one has a disk with no record; page 1 rounds to 115."""
+        result = result_of("unreadable-rows")
+        self.assertEqual(saving_of(result, "vm-one").monthly, 115.41)
+        self.assertEqual((result.today, result.saving, result.after), (130, 115, 15))
+        named = [(vm.name, vm.reason) for vm in result.not_assessed]
+        self.assertEqual(named, [("vm-two", "its record can't be read: dataDisks[0].lun is missing")])
+        self.assertEqual(vm_named(result, "vm-three").price_note, "disk details not readable")
+
     def test_an_hour_with_no_maximum_is_left_out(self) -> None:
         """The pool is sized on the other hour alone: three P10s at 60 against the P30's 130."""
         saving = saving_of(result_of("hour-without-maximum"), "vm-one")
