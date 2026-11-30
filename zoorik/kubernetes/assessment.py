@@ -154,7 +154,7 @@ class KubernetesAssessment:
                 continue
             types = listed[region_key(cluster)]
             if isinstance(types, AssessmentError):
-                planned[cluster] = f"machine types not readable for {cluster.region}"
+                planned[cluster] = f"machine types not readable for {cluster.region}: {types}"
                 unreadable.setdefault(cluster.cloud, []).append(str(types))
             else:
                 planned[cluster] = plans(cluster_nodes(each), pools, types)
@@ -188,7 +188,8 @@ class KubernetesAssessment:
             if isinstance(result, PriceNotFound):
                 prices[key] = str(result)
             elif isinstance(result, AssessmentError):
-                prices[key] = f"price list not readable for {key[1]}"
+                listed = "spot prices" if key[3] is Capacity.SPOT else "price list"
+                prices[key] = f"{listed} not readable for {key[1]}: {result}"
                 unreadable.setdefault(key[0], []).append(str(result))
             else:
                 prices[key] = result

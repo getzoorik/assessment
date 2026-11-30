@@ -7,9 +7,12 @@ from typing import Dict, List
 
 from tests.replay import golden
 from tests.replay.clusters import claim, container, owner, pod
+from tests.replay.disks import SKUS_ARGS
 from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
     MACHINE_PRICES,
+    REFUSED_AWS,
+    REFUSED_AZURE,
     REFUSED_VOLUMES,
     SCENARIOS,
     WINDOW,
@@ -19,8 +22,9 @@ from tests.replay.kubernetes import (
     quiet_hours,
     with_disks,
 )
+from tests.replay.recording import Call, Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayRunner
-from tests.replay.scenarios import FACTS
+from tests.replay.scenarios import FACTS, az_failure
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.cli import Host
@@ -32,6 +36,7 @@ from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, aws
 from zoorik.kubernetes.discovery import INVOKE_OFF, NO_INVOKE, NO_NAME, PRIVATE_ENDPOINT, STOPPED_REASON, Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
+from zoorik.system.process import Completed
 
 PART = "Kubernetes"
 BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
@@ -83,6 +88,12 @@ def only_cluster(name: str) -> ClusterResult:
     if len(clusters) != 1:
         raise AssertionError(f"{name} assesses {len(clusters)} clusters")
     return clusters[0]
+
+
+def with_call(scenario: KubernetesScenario, answer: Call) -> KubernetesScenario:
+    """Give scenario with answer in place of the same call's own."""
+    calls = [answer if each.key == answer.key else each for each in scenario.calls]
+    return dataclasses.replace(scenario, calls=calls)
 
 
 class KubernetesGoldenTest(unittest.TestCase):
@@ -220,6 +231,36 @@ class VolumesNotReadTest(unittest.TestCase):
         calls = d4s_reads("cluster-quiet", cluster, (VOLUMES, REFUSED_VOLUMES))
         outcome = run(azure_scenario("aks-no-disks", calls, (MACHINE_PRICES,)))
         self.assertIsNone(outcome.result.clusters[0].volumes)
+
+
+class UnreadableListTest(unittest.TestCase):
+    """A list that can't be read leaves out only what it prices or offers, and the reason ends with its cause."""
+
+    def test_a_price_list_that_does_not_answer_prices_no_machine(self) -> None:
+        """Each machine names the region's list and why it wasn't read."""
+        cause = "the public price list (prices.azure.com) is not reachable"
+        fetch = Fetch(MACHINE_PRICES.url, Failure("PriceListUnreachable", cause))
+        outcome = run(dataclasses.replace(BY_NAME["aks-public"], fetches=(fetch,)))
+        (line,) = outcome.result.clusters[0].lines
+        self.assertEqual((line.hourly, line.note), (None, f"price list not readable for westeurope: {cause}"))
+
+    def test_refused_spot_prices_leave_the_regular_machines_priced(self) -> None:
+        """The spot machines name the spot prices and why they weren't read; the others keep their price."""
+        scenario = BY_NAME["eks-node-kinds"]
+        (spot,) = (each for each in scenario.calls if "describe-spot-price-history" in each.argv)
+        outcome = run(with_call(scenario, dataclasses.replace(spot, outcome=Completed(255, "", REFUSED_AWS))))
+        lines = outcome.result.clusters[0].lines
+        notes = {line.pool: (line.hourly, line.note) for line in lines if line.today}
+        refused = (None, "spot prices not readable for eu-west-1: access denied")
+        self.assertEqual((notes["apps-spot"], notes["workers-self"]), (refused, refused))
+        self.assertEqual((notes["apps-on-demand"], notes["burst"]), ((0.1, ""), (0.2, "")))
+
+    def test_machine_types_that_are_refused_count_no_cheaper_type(self) -> None:
+        """Step 3 saves nothing, and names the region's machine types and why they weren't read."""
+        outcome = run(with_call(BY_NAME["aks-public"], az_failure(SKUS_ARGS, REFUSED_AZURE)))
+        (cluster,) = outcome.result.clusters
+        self.assertEqual(cluster.cheaper_types, "machine types not readable for westeurope: access denied")
+        self.assertEqual(cluster.steps[2].saving, 0)
 
 
 class ReadMethodTest(unittest.TestCase):

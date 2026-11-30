@@ -428,12 +428,13 @@ class PricesTest(unittest.TestCase):
                 "Disk list prices: the price list did not answer for eu-west-1",
             ],
         )
+        cause = "the price list did not answer for"
         self.assertEqual(
             [(item.vm.name, item.current, item.price_note) for item in result.vms],
             [
-                ("vm-west", None, "price list not readable for westeurope"),
-                ("vm-north", None, "price list not readable for northeurope"),
-                ("i-01", None, "price list not readable for eu-west-1"),
+                ("vm-west", None, f"price list not readable for westeurope: {cause} westeurope"),
+                ("vm-north", None, f"price list not readable for northeurope: {cause} northeurope"),
+                ("i-01", None, f"price list not readable for eu-west-1: {cause} eu-west-1"),
             ],
         )
         self.assertEqual((result.today, prompt.unused()), (0, []))

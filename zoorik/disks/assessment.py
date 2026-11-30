@@ -208,7 +208,7 @@ class DisksAssessment:
             if isinstance(result, PriceNotFound):
                 prices[disk.id] = Price(None, str(result))
             elif isinstance(result, AssessmentError):
-                prices[disk.id] = Price(None, f"price list not readable for {disk.region}")
+                prices[disk.id] = Price(None, f"price list not readable for {disk.region}: {result}")
                 unreadable.setdefault(disk.cloud, []).append(str(result))
             else:
                 prices[disk.id] = Price(result, "")
