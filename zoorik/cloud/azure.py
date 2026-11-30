@@ -651,7 +651,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
     """Read one record of az aks list."""
     access = record.optional_record("apiServerAccessProfile")
     state = record.optional_record("powerState")
-    pools = _records(record, "agentPoolProfiles")
+    pools = record.known_records("agentPoolProfiles")
     return AksCluster(
         subscription=subscription,
         name=record.text("name"),
@@ -661,25 +661,23 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         access=None if access is None else _access(access),
         entra_id=record.optional_record("aadProfile") is not None,
         tags=record.known_texts("tags"),
-        sku=_aks_sku(record.optional_record("sku")),
-        support_plan=record.optional_text("supportPlan") or "",
-        machines=sum(pool.optional_integer("count") or 0 for pool in pools),
-        states=tuple(each.optional_text("provisioningState") or "" for each in (record, *pools)),
-        node_group=record.optional_text("nodeResourceGroup") or "",
+        sku=_aks_sku(record.known_record("sku")),
+        support_plan=record.known_text("supportPlan"),
+        machines=sum(pool.known_integer("count") for pool in pools),
+        states=tuple(each.known_text("provisioningState") for each in (record, *pools)),
+        node_group=record.known_text("nodeResourceGroup"),
         stopping_pools=frozenset(pool.known_text("name") for pool in pools if _keeps_stopped(pool)),
     )
 
 
-def _aks_sku(record: Optional[Record]) -> AksSku:
+def _aks_sku(record: Record) -> AksSku:
     """Read a cluster's SKU."""
-    if record is None:
-        return AksSku("", "")
-    return AksSku(record.optional_text("name") or "", record.optional_text("tier") or "")
+    return AksSku(record.known_text("name"), record.known_text("tier"))
 
 
 def _keeps_stopped(pool: Record) -> bool:
     """Tell whether an AKS pool keeps machines it doesn't run, stopped."""
-    return any(pool.optional_text(setting) == STOPS for setting in STOP_SETTINGS)
+    return any(pool.known_text(setting) == STOPS for setting in STOP_SETTINGS)
 
 
 def _container(row: Record) -> Container:

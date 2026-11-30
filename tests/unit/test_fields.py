@@ -154,6 +154,17 @@ class RecordTest(unittest.TestCase):
         names = [self.record.known_text(key) for key in ("name", "absent", "nothing", "count")]
         self.assertEqual(names, ["cluster-one", "", "", ""])
 
+    def test_a_known_field_is_read_whatever_the_record_holds(self) -> None:
+        """A number, an object or a list that is missing, null or of another type is empty; true is not a number."""
+        numbers = [self.record.known_integer(key) for key in ("count", "absent", "nothing", "private", "price", "name")]
+        self.assertEqual(numbers, [3, 0, 0, 0, 0, 0])
+        self.assertEqual(self.record.known_record("profile").text("mode"), "System")
+        for key in ("absent", "nothing", "pools", "name"):
+            self.assertEqual(self.record.known_record(key).known_text("mode"), "")
+        self.assertEqual([pool.text("name") for pool in self.record.known_records("pools")], ["system", "user"])
+        for key in ("absent", "nothing", "profile", "zones"):
+            self.assertEqual(self.record.known_records(key), [])
+
     def test_the_texts_an_object_holds_are_read_whatever_else_it_holds(self) -> None:
         """A tag that isn't a text leaves out only itself; an object that is missing, null or not one holds none."""
         self.assertEqual(self.record.known_texts("tags"), {"env": "dev", "empty": ""})

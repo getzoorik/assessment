@@ -316,6 +316,18 @@ class ClusterTest(CloudTestCase):
         (unnamed,) = self.read(without(cluster(), "nodeResourceGroup"))
         self.assertEqual(unnamed.node_group, "")
 
+    def test_what_a_cluster_pays_for_never_hides_the_cluster(self) -> None:
+        """A field of it of another type says nothing, and so does a pool that isn't one; the cluster still reads."""
+        for odd in (True, 3, "odd", ["odd"], {"name": ["odd"], "tier": 1}):
+            fields = ("sku", "provisioningState", "nodeResourceGroup", "supportPlan", "agentPoolProfiles", "tags")
+            with self.subTest(odd):
+                self.read(cluster(**{field: odd for field in fields}))
+                self.read(cluster(agentPoolProfiles=[odd, {key: odd for key in NAP_POOLS[0]}]))
+        pools = [{"name": "one", "count": "3", "provisioningState": 1, "scaleDownMode": []}, None, NAP_POOLS[0]]
+        (found,) = self.read(cluster(agentPoolProfiles=pools, sku=[], supportPlan=1))
+        self.assertEqual((found.machines, found.states), (1, ("Succeeded", "", "Succeeded")))
+        self.assertEqual((found.sku, found.support_plan, found.stopping_pools), (AksSku("", ""), "", frozenset()))
+
     def test_the_machines_of_every_pool_are_added(self) -> None:
         """1 and 4 machines are 5; the pool of node auto-provisioning gives no count."""
         pools = [NAP_POOLS[0], {**NAP_POOLS[1], "count": 4}, NAP_POOLS[2]]

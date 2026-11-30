@@ -289,9 +289,9 @@ class AwsCli:
             name=name,
             status=record.text("status"),
             public_endpoint=None if network is None else network.optional_flag("endpointPublicAccess"),
-            version=record.optional_text("version") or "",
-            support=_setting(record, "upgradePolicy", "supportType") or "",
-            tier=_setting(record, "controlPlaneScalingConfig", "tier") or STANDARD_TIER,
+            version=record.known_text("version"),
+            support=record.known_record("upgradePolicy").known_text("supportType"),
+            tier=record.known_record("controlPlaneScalingConfig").known_text("tier") or STANDARD_TIER,
             tags=record.known_texts("tags"),
         )
 
@@ -507,12 +507,6 @@ class AwsCli:
         answer = self._cli.read(["aws", "eks", "describe-cluster-versions", "--region", region])
         found = listed(Record(answer, "aws eks describe-cluster-versions").records("clusterVersions"), _cluster_version)
         return dict(found.read)
-
-
-def _setting(record: Record, group: str, key: str) -> Optional[str]:
-    """Read a text of a group of a cluster's settings, either of which may be unset."""
-    settings = record.optional_record(group)
-    return None if settings is None else settings.optional_text(key)
 
 
 def _hourly_maximum(index: int, dimension: Mapping[str, str]) -> Dict[str, object]:

@@ -170,10 +170,15 @@ class EksTest(CloudTestCase):
         )
 
     def test_a_cluster_whose_record_gives_only_its_status_is_read(self) -> None:
-        """It says neither public nor private, and nothing of its support; its control plane is the standard one."""
+        """It says neither public nor private, and nothing of its support; its control plane is the standard one.
+
+        A field of what it pays that is of another type says nothing either.
+        """
         records: Sequence[Dict[str, object]] = (
             {},
             {"resourcesVpcConfig": {}, "upgradePolicy": {}, "controlPlaneScalingConfig": {}, "tags": None},
+            {"version": 1.33, "upgradePolicy": [], "controlPlaneScalingConfig": "tier-xl", "tags": []},
+            {"upgradePolicy": {"supportType": 1}, "controlPlaneScalingConfig": {"tier": ["tier-xl"]}},
         )
         for record in records:
             with self.subTest(record):
