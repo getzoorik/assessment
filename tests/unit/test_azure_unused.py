@@ -439,6 +439,13 @@ class FirewallTest(AzureUnusedTest):
         self.assert_used(mine, policy("child", base="parent"), policy("parent", base="root"), policy("root", groups=2))
         self.assert_unused(912.5, self.WHY, mine, policy("child", base="parent"), policy("parent"))
 
+    def test_policies_that_inherit_from_each_other_are_read_once(self) -> None:
+        """The walk up ends where it comes back, with no rules found: 1.25 x 730 = $912.50."""
+        mine = firewall(firewallPolicy={"id": POLICY + "one"})
+        self.assert_unused(912.5, self.WHY, mine, policy("one", base="one"))
+        self.assert_unused(912.5, self.WHY, mine, policy("one", base="two"), policy("two", base="one"))
+        self.assert_used(mine, policy("one", base="two"), policy("two", base="one", groups=1))
+
     def test_a_firewall_that_answers_dns_is_used(self) -> None:
         """Its network asks it for names, whatever its rules: its own setting or its policy's says so."""
         self.assert_used(firewall(settings={"Network.DNS.EnableProxy": "true"}))

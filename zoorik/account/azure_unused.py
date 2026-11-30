@@ -401,7 +401,9 @@ def firewall(others: Others, row: Record) -> Optional[Spare]:
 def policy_used(others: Others, row: Record) -> bool:
     """Tell whether a firewall's policy, or one it inherits from, has rules or answers DNS."""
     name = id_of(row.optional_record("firewallPolicy"))
-    while name:
+    seen = {""}
+    while name not in seen:
+        seen.add(name)
         found = others.policies.get(name)
         if found is None:
             raise UnexpectedResponse("its policy is not readable")
