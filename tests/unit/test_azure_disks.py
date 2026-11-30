@@ -5,7 +5,7 @@ import urllib.parse
 from typing import Dict, List, Optional
 
 from tests.unit.clis import PriceServer
-from zoorik.errors import PriceListUnreachable, PriceNotFound
+from zoorik.errors import PriceListUnreachable, PriceNotFound, UnexpectedResponse
 from zoorik.pricing.azure_disks import AzureDiskPrices, graduated, size_tier
 from zoorik.pricing.disks import DiskSpec
 from zoorik.pricing.retail import RETAIL_PRICES_URL
@@ -19,9 +19,8 @@ URL = RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": QUERY})
 
 
 def item(product: str, meter: str, unit: str, price: float, tier_minimum: float = 0.0) -> Dict[str, object]:
-    """Make one retail item of a disk meter."""
+    """Make one retail item of a disk meter, which has no machine type."""
     return {
-        "armSkuName": "",
         "productName": product,
         "meterName": meter,
         "unitOfMeasure": unit,
@@ -103,6 +102,17 @@ class AzureDiskPricesTest(unittest.TestCase):
             with self.assertRaises(PriceListUnreachable):
                 prices.monthly("westeurope", disk("Premium_LRS", size))
         self.assertEqual(len(server.urls), 1)
+
+    def test_an_item_that_cannot_be_read_fails_the_region(self) -> None:
+        """Without the item of the IOPS above 3,000, every IOPS of a Premium SSD v2 disk would cost nothing."""
+        above = ITEMS[8]
+        for field in ("productName", "meterName", "unitOfMeasure", "unitPrice", "tierMinimumUnits"):
+            with self.subTest(field):
+                odd = {key: value for key, value in above.items() if key != field}
+                prices = AzureDiskPrices(PriceServer({URL: {"Items": [*ITEMS[:8], odd, *ITEMS[9:]]}}))
+                reason = rf"^unexpected answer: the Azure Retail Prices API\.Items\[8\]\.{field} is missing$"
+                with self.assertRaisesRegex(UnexpectedResponse, reason):
+                    prices.monthly("westeurope", disk("Premium_LRS", 100))
 
 
 class TierRulesTest(unittest.TestCase):

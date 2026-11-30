@@ -8,7 +8,7 @@ from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, failing
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.started import StartedCommands
-from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
+from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound, UnexpectedResponse
 from zoorik.pricing.machines import HOURS_PER_MONTH, AwsMachinePrices, AzureMachinePrices, Capacity
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 
@@ -46,6 +46,7 @@ class AzureMachinePricesTest(CloudTestCase):
         items = [
             item("Standard_D2s_v5", "D2s v5", 0.101),
             item("Standard_D2s_v5", "D2s v5", 0.096),
+            item("Standard_D2s_v5", "D2s v5", 0.115),
             item("Standard_D2s_v5", "D2s v5", 0.188, product="Virtual Machines Dsv5 Series Windows"),
             item("Standard_D2s_v5", "D2s v5 Low Priority", 0.019),
             item("Standard_D2s_v5", "D2s v5 Spot", 0.0192),
@@ -90,6 +91,59 @@ class AzureMachinePricesTest(CloudTestCase):
         self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
         self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR), 0.192)
         self.assertEqual(server.urls, [URL, second, third])
+
+    def test_an_empty_next_link_ends_the_list(self) -> None:
+        """A last page whose link is an empty text ends the list, as one whose link is null does."""
+        server = PriceServer({URL: {"Items": [item("Standard_D2s_v5", "D2s v5", 0.096)], "NextPageLink": ""}})
+        self.assertEqual(AzureMachinePrices(server).hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
+        self.assertEqual(server.urls, [URL])
+
+    def test_a_page_without_its_items_fails_the_region(self) -> None:
+        """A page that holds no list of items leaves the region with no prices: what it held isn't known."""
+        second = URL + "&$skip=1000"
+        items = [item("Standard_D2s_v5", "D2s v5", 0.096)]
+        server = PriceServer({URL: {"Items": items, "NextPageLink": second}, second: {"NextPageLink": None}})
+        reason = r"^unexpected answer: the Azure Retail Prices API\.Items is missing$"
+        with self.assertRaisesRegex(UnexpectedResponse, reason):
+            AzureMachinePrices(server).hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR)
+
+    def test_an_item_that_cannot_be_read_prices_nothing(self) -> None:
+        """An item without a field its price needs, or with one of another kind, costs its type that price only."""
+        whole = item("Standard_D4s_v5", "D4s v5", 0.192)
+        others = [item("Standard_D4s_v5", "D4s v5 Spot", 0.04), item("Standard_D2s_v5", "D2s v5", 0.096)]
+        for field in ("armSkuName", "productName", "meterName", "unitOfMeasure", "unitPrice"):
+            for odd in ({key: value for key, value in whole.items() if key != field}, {**whole, field: ["odd"]}):
+                with self.subTest(field, odd=odd.get(field)):
+                    prices = AzureMachinePrices(PriceServer({URL: {"Items": [odd, *others]}}))
+                    self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
+                    self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.SPOT), 0.04)
+                    with self.assertRaisesRegex(PriceNotFound, r"^no list price for Standard_D4s_v5 in westeurope$"):
+                        prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR)
+
+    def test_a_machine_item_needs_only_what_its_price_comes_from(self) -> None:
+        """A machine has one price whatever its use, so an item that doesn't say the use its price starts at is read."""
+        bare = item("Standard_D2s_v5", "D2s v5", 0.096)
+        del bare["tierMinimumUnits"]
+        prices = AzureMachinePrices(PriceServer({URL: {"Items": [bare]}}))
+        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
+
+    def test_windows_and_cloud_services_are_never_a_types_price(self) -> None:
+        """A type whose own item can't be read has no price, whatever else the list sells under its name.
+
+        E64ads v5 costs 5.056 an hour; at 8.00, its Cloud Services price, its cost and its saving would be overstated.
+        """
+        unreadable = {**item("Standard_E64ads_v5", "E64ads v5", 5.056), "unitPrice": None}
+        for product_name in (
+            "Eadsv5 Series CloudServices",
+            "Bsv2 Series Cloud Services",
+            "Virtual Machines NCCadsv5 Srs Win",
+            "Virtual Machines Eadsv5 Series Windows",
+        ):
+            with self.subTest(product_name):
+                other = item("Standard_E64ads_v5", "E64ads v5", 8.0, product=product_name)
+                prices = AzureMachinePrices(PriceServer({URL: {"Items": [unreadable, other]}}))
+                with self.assertRaisesRegex(PriceNotFound, r"^no list price for Standard_E64ads_v5 in westeurope$"):
+                    prices.hourly(REGION, "Standard_E64ads_v5", Capacity.REGULAR)
 
     def test_a_failure_is_raised_for_every_type_of_the_region(self) -> None:
         """A list whose read failed is kept, not raised, by the read ahead; every type raises it, and none reads again.

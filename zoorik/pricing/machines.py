@@ -5,12 +5,14 @@ once, and so is its spot price history on AWS, where a spot price is the average
 zone's latest price.
 """
 
+from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Protocol, Tuple
 
 from zoorik.cloud.aws import AwsCli
+from zoorik.cloud.fields import Record, listed
 from zoorik.errors import PriceNotFound
-from zoorik.pricing.retail import RetailItem, retail_items
+from zoorik.pricing.retail import retail_items
 from zoorik.system.clock import Clock
 from zoorik.system.http import HttpClient
 from zoorik.system.memo import Memo
@@ -24,6 +26,9 @@ ON_DEMAND_TERMS = (
     ("capacitystatus", "Used"),
     ("operation", "RunInstances"),
 )
+# The products that sell a machine type with Windows, or in Azure Cloud Services, hold one of these or end so.
+OTHER_PRODUCTS = ("Windows", "Cloud Services", "CloudServices")
+WINDOWS_ENDING = " Win"
 
 
 class Capacity(Enum):
@@ -49,11 +54,32 @@ def missing(machine_type: str, region: str, capacity: Capacity) -> PriceNotFound
     return PriceNotFound(f"no {kind} price for {machine_type} in {region}")
 
 
-def linux_hourly(item: RetailItem) -> bool:
-    """Tell whether a retail item is a Linux machine's price per hour; Windows and low-priority meters are not."""
-    return (
-        "Windows" not in item.product and "Low Priority" not in item.meter and item.unit == "1 Hour" and item.price > 0
+@dataclass(frozen=True)
+class MachineItem:
+    """One machine meter's price in the Azure Retail Prices API, in US dollars."""
+
+    sku: str
+    product: str
+    meter: str
+    unit: str
+    price: float
+
+
+def machine_item(record: Record) -> MachineItem:
+    """Read one item of a region's machine prices."""
+    return MachineItem(
+        sku=record.text("armSkuName"),
+        product=record.text("productName"),
+        meter=record.text("meterName"),
+        unit=record.text("unitOfMeasure"),
+        price=record.number("unitPrice"),
     )
+
+
+def linux_hourly(item: MachineItem) -> bool:
+    """Tell whether an item is a Linux machine's price per hour; Windows, Cloud Services and low priority are not."""
+    other = item.product.endswith(WINDOWS_ENDING) or any(name in item.product for name in OTHER_PRODUCTS)
+    return not other and "Low Priority" not in item.meter and item.unit == "1 Hour" and item.price > 0
 
 
 class AzureMachinePrices:
@@ -78,11 +104,12 @@ class AzureMachinePrices:
     def _read_region(self, region: str) -> Dict[Tuple[str, Capacity], float]:
         """Read the lowest price of every machine type in the region, regular and spot, by its name in lowercase.
 
-        The filter names no machine type: the API refuses one of more than 20 comparisons, and compares with case.
+        The filter names no machine type: the API refuses one of more than 20 comparisons, and compares with case. An
+        item that can't be read prices nothing.
         """
         query = f"armRegionName eq '{region}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption'"
         lowest: Dict[Tuple[str, Capacity], float] = {}
-        for item in retail_items(self._http, query):
+        for item in listed(retail_items(self._http, query), machine_item).read:
             if linux_hourly(item):
                 capacity = Capacity.SPOT if item.meter.endswith("Spot") else Capacity.REGULAR
                 key = (item.sku.lower(), capacity)

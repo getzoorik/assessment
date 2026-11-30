@@ -9,11 +9,12 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Mapping, Optional, Tuple
 
+from zoorik.cloud.fields import Record
 from zoorik.errors import PriceNotFound
 from zoorik.format import cents
 from zoorik.pricing.disks import DiskSpec
 from zoorik.pricing.machines import HOURS_PER_MONTH
-from zoorik.pricing.retail import RetailItem, retail_items
+from zoorik.pricing.retail import retail_items
 from zoorik.system.http import HttpClient
 from zoorik.system.memo import Memo
 
@@ -83,6 +84,29 @@ class RegionDiskPrices:
     ultra: Mapping[str, Graduated]
 
 
+@dataclass(frozen=True)
+class DiskItem:
+    """One managed-disk meter's price in the Azure Retail Prices API, in US dollars."""
+
+    product: str
+    meter: str
+    unit: str
+    price: float
+    # The usage a graduated price starts at; 0 for a meter with one price.
+    tier_minimum: float
+
+
+def disk_item(record: Record) -> DiskItem:
+    """Read one item of a region's managed-disk prices."""
+    return DiskItem(
+        product=record.text("productName"),
+        meter=record.text("meterName"),
+        unit=record.text("unitOfMeasure"),
+        price=record.number("unitPrice"),
+        tier_minimum=record.number("tierMinimumUnits"),
+    )
+
+
 def graduated(units: float, tiers: Graduated) -> float:
     """Price units on a graduated meter: each tier's price applies from its first unit to the next tier's."""
     steps = sorted(tiers.items())
@@ -131,12 +155,16 @@ class AzureDiskPrices:
         return tier_monthly(prices.tiers, kind, region, disk)
 
     def _read(self, region: str) -> RegionDiskPrices:
-        """Read every managed-disk meter of a region."""
+        """Read every managed-disk meter of a region.
+
+        One item that can't be read fails the region: without it, a graduated meter's units would cost another
+        item's price, or nothing.
+        """
         products = " or ".join(f"productName eq '{product}'" for product in (*TIER_PRODUCTS, *PROVISIONED_PRODUCTS))
         query = f"armRegionName eq '{region}' and priceType eq 'Consumption' and ({products})"
         tiers: Dict[str, float] = {}
         provisioned: Dict[str, Dict[str, Dict[float, float]]] = {product: {} for product in PROVISIONED_PRODUCTS}
-        for item in retail_items(self._http, query):
+        for item in map(disk_item, retail_items(self._http, query)):
             tier = tier_price(item)
             if tier is not None:
                 tiers[tier[0]] = tier[1]
@@ -146,7 +174,7 @@ class AzureDiskPrices:
         return RegionDiskPrices(tiers, provisioned["Azure Premium SSD v2"], provisioned["Ultra Disks"])
 
 
-def tier_price(item: RetailItem) -> Optional[Tuple[str, float]]:
+def tier_price(item: DiskItem) -> Optional[Tuple[str, float]]:
     """Read a size tier's monthly price, such as P30 LRS, from a retail item; None for any other item."""
     match = TIER_METER.fullmatch(item.meter)
     if match is None or item.product not in TIER_PRODUCTS or item.unit != "1/Month":
@@ -154,7 +182,7 @@ def tier_price(item: RetailItem) -> Optional[Tuple[str, float]]:
     return f"{match.group(1)} {match.group(2)}", item.price
 
 
-def provisioned_meter(item: RetailItem) -> Optional[str]:
+def provisioned_meter(item: DiskItem) -> Optional[str]:
     """Name what a provisioned disk's retail item charges for (capacity, iops or mbps); None for any other item."""
     prefix = PROVISIONED_PRODUCTS.get(item.product)
     if prefix is None or not item.meter.startswith(prefix) or item.unit not in PROVISIONED_UNITS:
