@@ -133,7 +133,8 @@ def cluster_issues(cluster: ClusterResult) -> str:
 
 def unread_rows(unread: Sequence[Unread], names: Names) -> List[LeftOut]:
     """Give the row of each thing that couldn't be read for a saving: the savings that lack it, and why."""
-    return [LeftOut(", ".join(map(titled, each.rows)), "", names.text(each.why)) for each in unread]
+    # A saving's name can hold commas, so they don't part the names.
+    return [LeftOut("; ".join(map(titled, each.rows)), "", names.text(each.why)) for each in unread]
 
 
 def vm_order(result: VmResult, names: Names) -> Tuple[bool, float, str]:

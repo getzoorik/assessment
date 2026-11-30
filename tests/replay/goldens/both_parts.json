@@ -1,6 +1,6 @@
 {
  "pages": 5,
- "sha256": "bc1601d832b18736657b1699605c6c69b74ad50a8da80aa6352c2ab72a632233",
+ "sha256": "96f6d1a1137cb5bfffcf3e6526790d7a651a6d6eb5c89f7d0fa42959e8949e5b",
  "text": [
   [
    "Cloud cost assessment",
@@ -884,7 +884,7 @@
    "westus",
    "Cheaper",
    "disk",
-   "types,",
+   "types;",
    "Cheaper",
    "VM",
    "types",

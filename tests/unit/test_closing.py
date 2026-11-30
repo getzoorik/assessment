@@ -14,14 +14,19 @@ class UnreadRowsTest(unittest.TestCase):
     """unread_rows, on the parts' savings."""
 
     def test_what_two_savings_lack_has_one_row(self) -> None:
-        """The disks' and the VMs' types lack the same metrics: one row names both, with no place and no cost."""
-        why = "metrics of eu-west-1 not read: access denied"
+        """Two steps of a cluster lack the same read: one row names both, with no place and no cost.
+
+        A name holds commas of its own, so a semicolon parts the two.
+        """
+        why = "scheduled jobs: cronjobs not readable"
         parts = parts_of(
-            manual=[saving("cheaper disk types", 63, unread=[why]), saving("cheaper VM types", unread=[why])]
+            manual=[
+                saving("autoscalers in Git, Helm or KEDA", 73, unread=[why]),
+                saving("broken pods, and jobs for the hours they run", unread=[why]),
+            ]
         )
-        self.assertEqual(
-            unread_rows(parts.unread, PLAIN), [LeftOut("Cheaper disk types, Cheaper VM types", "", why, None)]
-        )
+        name = "Autoscalers in Git, Helm or KEDA; Broken pods, and jobs for the hours they run"
+        self.assertEqual(unread_rows(parts.unread, PLAIN), [LeftOut(name, "", why, None)])
 
     def test_each_thing_a_saving_lacks_has_its_row(self) -> None:
         """One saving, two reasons: two rows, in the order the saving gives them."""
