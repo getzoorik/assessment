@@ -2,7 +2,7 @@
 
 The AWS Load Balancer Controller makes them, Application Load Balancers, and tags each with its cluster and with what it
 serves: an Ingress, as its namespace and name with a slash between them, or a group of Ingresses, whose name has no
-slash and whose load balancer is shared already. EKS Auto Mode writes neither tag, so its load balancers aren't counted.
+slash and whose load balancer is shared already. EKS Auto Mode does the same, with tags of other names.
 
 Load balancers share when the same clients reach them and the same guards stand before them. Their other settings, such
 as the idle timeout, aren't read: the controller refuses a group whose Ingresses say different things, so one set is
@@ -42,9 +42,13 @@ from zoorik.pricing.balancer_prices import BalancerPrices, BalancerRate
 from zoorik.savings import Place
 from zoorik.system.workers import parallel
 
-# The controller's tags: the cluster of all it makes, and what each thing it makes is for.
-CLUSTER_TAG = "elbv2.k8s.aws/cluster"
-STACK_TAG = "ingress.k8s.aws/stack"
+# The tags of each controller, the AWS Load Balancer Controller and EKS Auto Mode's: the one that names the cluster of
+# all it makes, and the one that says what a load balancer is for.
+CONTROLLERS = (
+    ("elbv2.k8s.aws/cluster", "ingress.k8s.aws/stack"),
+    ("eks:eks-cluster-name", "ingress.eks.amazonaws.com/stack"),
+)
+CLUSTER_TAGS = frozenset(cluster_tag for cluster_tag, _ in CONTROLLERS)
 # An impaired load balancer serves too, with no room to grow.
 SERVING = ("active", "active_impaired")
 # The controller's answer to a request that none of an Ingress's rules takes.
@@ -76,6 +80,8 @@ class RegionReads:
 class Candidate:
     """A load balancer of one Ingress that may share with another one of its cluster."""
 
+    # The tag its controller names the cluster with. A group is one controller's.
+    controller: str
     record: AppBalancer
     ingress: str
     place: Place
@@ -135,20 +141,23 @@ class AwsBalancers:
         serving = [balancer for balancer in listing.read if balancer.state in SERVING]
         tags = self._aws.balancer_tags(region, [balancer.arn for balancer in serving])
         unreadable = [row.reason for row in listing.unreadable]
-        alike: Dict[Hashable, List[Tuple[AppBalancer, str, Place]]] = {}
+        alike: Dict[Hashable, List[Tuple[str, AppBalancer, str, Place]]] = {}
         for balancer in serving:
             own = tags.get(balancer.arn)
             if own is None:
                 unreadable.append("its tags can't be read")
                 continue
-            cluster, ingress = own.get(CLUSTER_TAG, ""), own.get(STACK_TAG, "")
-            if cluster in clusters and "/" in ingress:
-                alike.setdefault((cluster, placing(balancer)), []).append((balancer, ingress, clusters[cluster]))
-        found = [each for group in alike.values() if len(group) > 1 for each in group]
-        if not found:
+            for controller, stack_tag in CONTROLLERS:
+                cluster, ingress = own.get(controller, ""), own.get(stack_tag, "")
+                if cluster in clusters and "/" in ingress:
+                    found = (controller, balancer, ingress, clusters[cluster])
+                    alike.setdefault((controller, cluster, placing(balancer)), []).append(found)
+                    break
+        several = [each for group in alike.values() if len(group) > 1 for each in group]
+        if not several:
             return RegionCandidates((), tuple(unreadable))
-        reads = self._reads(region, [balancer for balancer, _, _ in found])
-        return RegionCandidates(tuple(Candidate(*each, reads) for each in found), tuple(unreadable))
+        reads = self._reads(region, [balancer for _, balancer, _, _ in several])
+        return RegionCandidates(tuple(Candidate(*each, reads) for each in several), tuple(unreadable))
 
     def _reads(self, region: str, balancers: Sequence[AppBalancer]) -> RegionReads:
         """Read what a region's load balancers are worked out with."""
@@ -179,7 +188,7 @@ class AwsBalancers:
             arn=record.arn,
             ingress=candidate.ingress,
             place=candidate.place,
-            settings=(placing(record), self._aws.balancer_firewall(region, record.arn)),
+            settings=(candidate.controller, placing(record), self._aws.balancer_firewall(region, record.arn)),
             listeners=tuple(
                 self._listener(region, listener, groups) for listener in self._aws.app_listeners(region, record.arn)
             ),
@@ -192,7 +201,7 @@ class AwsBalancers:
         """Read one listener of a load balancer behind some security groups."""
         rules = self._aws.listener_rules(region, record.arn)
         plain = record.protocol == "HTTP"
-        own = let_in([group for group in groups if CLUSTER_TAG in group.tags], record.port)
+        own = let_in([group for group in groups if not CLUSTER_TAGS.isdisjoint(group.tags)], record.port)
         return Listener(
             port=record.port,
             plain=plain,

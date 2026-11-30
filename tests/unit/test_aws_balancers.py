@@ -258,6 +258,40 @@ class AwsBalancersTest(CloudTestCase):
         shared, _ = self.shared(calls)
         self.assertEqual(shared.taken, frozenset(alb.arn for alb in albs[:2]))
 
+    def test_the_load_balancers_of_auto_mode_share_too(self) -> None:
+        """Its controller writes the same on tags of its own: 0.0225 x 730 = $16.425, $8.2125 for each of the two.
+
+        A group's load balancer, and the one of an Ingress of the other controller, have no other one to share with.
+        """
+        albs = [Alb(name) for name in "abcd"]
+        for alb in (albs[0], albs[1], albs[3]):
+            alb.tags = {"eks:eks-cluster-name": "cluster-one", "ingress.eks.amazonaws.com/stack": f"web/{alb.name}"}
+        albs[3].tags["ingress.eks.amazonaws.com/stack"] = "group-one"
+        calls = [*self.region(albs, albs[:2]), *(call for alb in albs[:2] for call in alb.calls())]
+        (saving,) = self.shared(calls)[0].savings
+        self.assertEqual(
+            [(item.name, round(item.dollars, 4)) for item in saving.items], [("web/a", 8.2125), ("web/b", 8.2125)]
+        )
+
+    def test_a_load_balancer_with_the_tags_of_both_controllers_counts_once(self) -> None:
+        """Somebody wrote the second pair of tags on two: one goes, 0.0225 x 730 = $16.425, $8.2125 for each."""
+        albs = [Alb(name) for name in "ab"]
+        for alb in albs:
+            alb.tags["eks:eks-cluster-name"] = "cluster-one"
+            alb.tags["ingress.eks.amazonaws.com/stack"] = f"web/{alb.name}"
+        calls = [*self.region(albs, albs), *(call for alb in albs for call in alb.calls())]
+        (saving,) = self.shared(calls)[0].savings
+        self.assertEqual([round(item.dollars, 4) for item in saving.items], [8.2125] * 2)
+
+    def test_each_controller_shares_its_own(self) -> None:
+        """Two of each: each pair saves 0.0225 x 730 / 2 = $8.2125 an Ingress, and the four don't become one."""
+        albs = [Alb(name) for name in "abcd"]
+        for alb in albs[2:]:
+            alb.tags = {"eks:eks-cluster-name": "cluster-one", "ingress.eks.amazonaws.com/stack": f"web/{alb.name}"}
+        calls = [*self.region(albs, albs), *(call for alb in albs for call in alb.calls())]
+        (saving,) = self.shared(calls)[0].savings
+        self.assertEqual([round(item.dollars, 4) for item in saving.items], [8.2125] * 4)
+
     def test_an_impaired_load_balancer_is_read(self) -> None:
         """It serves, and it costs its fee."""
         one, other = Alb("a"), Alb("b")
@@ -365,15 +399,14 @@ class AwsBalancersTest(CloudTestCase):
         """
         many = [f"10.0.{index}.0/24" for index in range(40)]
         for sources, lists in ((many, []), (["0.0.0.0/0"], [{"PrefixListId": "pl-one"}])):
-            for own in (False, True):
-                with self.subTest(lists=lists, own=own):
+            for tags in ({"elbv2.k8s.aws/cluster": "one"}, {"eks:eks-cluster-name": "one"}, {"team": "web"}):
+                with self.subTest(lists=lists, tags=tags):
                     one, other = Alb("a"), Alb("b")
                     other.listener["Port"] = 8443
                     for alb in (one, other):
                         alb.sources, alb.prefix_lists = sources, lists
-                        alb.group_tags = {} if own else alb.group_tags
-                        alb.record["SecurityGroups"] = ["sg-a", "sg-b"] if own else [f"sg-{alb.name}"]
-                    self.assertEqual(len(self.names(one, other)), 2 if own else 0)
+                        alb.group_tags = tags
+                    self.assertEqual(len(self.names(one, other)), 2 if "team" in tags else 0)
 
     def test_plain_http_and_https_on_one_port(self) -> None:
         """A port has one protocol; an HTTP listener has no certificates to ask for."""
