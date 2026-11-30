@@ -1,6 +1,7 @@
 """AKS clusters' facts: their labels, level by level, and what they pay."""
 
 import unittest
+from dataclasses import replace
 from typing import Optional, Tuple, Union
 from unittest import mock
 
@@ -173,6 +174,22 @@ class SupportTest(FactsTestCase):
             self.fees.hourly.side_effect = hourly
             with self.subTest(missing):
                 self.assertEqual(self.support(record), f"no list price for {missing.value[1]} in westeurope")
+
+
+class StoppedTest(FactsTestCase):
+    """A stopped cluster."""
+
+    def test_a_stopped_clusters_fees_stay(self) -> None:
+        """It can only be started or deleted, so it can't leave its tier or long-term support; a running one can."""
+        dev, held = {"env": "dev"}, aks_record("Premium", support_plan=LONG_TERM)
+        for power, tier, support in (
+            ("Stopped", None, None),
+            ("Running", TO_FREE, Fee("Premium tier to Standard", 0.5)),
+            (None, TO_FREE, Fee("Premium tier to Standard", 0.5)),
+        ):
+            with self.subTest(power):
+                self.assertEqual(self.facts(aks_record("Standard", tags=dev, power=power)).tier, tier)
+                self.assertEqual(self.facts(replace(held, power=power)).support, support)
 
 
 class HourlyTest(FactsTestCase):

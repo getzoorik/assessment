@@ -109,6 +109,8 @@ MANAGED_GROUPS_QUERY = """resourcecontainers
 | project subscriptionId, name, managedBy
 | order by subscriptionId asc, name asc"""
 RESOURCE_GROUP_TYPE = "microsoft.resources/subscriptions/resourcegroups"
+# A cluster's powerState.code when it is stopped.
+STOPPED = "Stopped"
 # A pool with one of these settings keeps machines it doesn't run, stopped, instead of deleting them.
 STOP_SETTINGS = ("scaleDownMode", "scaleSetEvictionPolicy")
 STOPS = "Deallocate"

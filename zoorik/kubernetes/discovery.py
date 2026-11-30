@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Mapping, Protocol, Tuple, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope, EksCluster
-from zoorik.cloud.azure import AksCluster, AzureCli, AzureScope, region_of
+from zoorik.cloud.azure import STOPPED, AksCluster, AzureCli, AzureScope, region_of
 from zoorik.cloud.fields import Unreadable
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
@@ -25,7 +25,6 @@ from zoorik.kubernetes.collect import unmarked
 from zoorik.kubernetes.model import ClusterId, ClusterRead, NotAssessed, Unread
 from zoorik.system.workers import parallel
 
-STOPPED = "Stopped"
 # The statuses aws eks update-kubeconfig writes a kubeconfig for.
 READABLE = ("ACTIVE", "UPDATING")
 STOPPED_REASON = "the cluster is stopped"

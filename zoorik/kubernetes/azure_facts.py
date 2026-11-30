@@ -3,7 +3,7 @@
 from dataclasses import replace
 from typing import Dict, Optional, Sequence, Tuple, Union
 
-from zoorik.cloud.azure import AksCluster, AksSku, AzureCli, Container
+from zoorik.cloud.azure import STOPPED, AksCluster, AksSku, AzureCli, Container
 from zoorik.environment import Labels, non_production, tag_texts
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.facts import Facts, Fee, fee_price
@@ -44,12 +44,13 @@ class AzureFacts:
         self._holders: Memo[Tuple[str, ...], Dict[Holder, Container]] = Memo(self._read_holders)
 
     def facts(self, record: AksCluster) -> Facts:
-        """Give one cluster's facts."""
+        """Give one cluster's facts; Azure refuses any change to a stopped one, so it has no fee to take away."""
         labels, unread = self._labels(record)
+        stopped = record.power == STOPPED
         return Facts(
             labels=labels,
-            tier=self._tier(record, labels, unread),
-            support=self._support(record),
+            tier=None if stopped else self._tier(record, labels, unread),
+            support=None if stopped else self._support(record),
             hourly=self._hourly(record),
             settled=all(state in ENDED for state in record.states),
         )
