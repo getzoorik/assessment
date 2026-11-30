@@ -14,12 +14,12 @@ from typing import Dict, List, Optional, Union
 from zoorik.cloud.azure import AksCluster, AzureCli
 from zoorik.cloud.fields import parse_json
 from zoorik.errors import AssessmentError, ClusterUnreadable, UnexpectedResponse
-from zoorik.kubectl.api import PAGE_SIZE, REQUEST_TIMEOUT, Snapshot, snapshot
+from zoorik.kubectl.api import PAGE_SIZE, REQUEST_TIMEOUT, REQUEST_TIMEOUT_SECONDS, Snapshot, snapshot
 from zoorik.kubectl.direct import failure, listing_failure
 from zoorik.kubectl.objects import BUDGETS, KINDS, PODS, SCALING_KINDS, Json, Kind, jq_filter
 from zoorik.kubectl.usage import SAMPLE_INTERVAL, SampleWindow, Usage, top_table, usage_of
 
-# The time the reads take besides the window: every kind's list, and the answer's way back through Azure.
+# The time the reads take besides the samples: every kind's list, and the answer's way back through Azure.
 INVOKE_READ_SECONDS = 600
 # The command-invoke pod runs in this namespace; it is Azure's pod, not the customer's.
 INVOKE_NAMESPACE = "aks-command"
@@ -155,8 +155,12 @@ class InvokeKubeApi:
         self._cluster = cluster
 
     def read(self, window: SampleWindow) -> Snapshot:
-        """Read every kind and sample usage over window in one command invoke, given the window plus the reads."""
-        logs = self._azure.invoke(self._cluster, script(window), window.seconds + INVOKE_READ_SECONDS)
+        """Read every kind and sample usage over window in one command invoke.
+
+        It has the window, the time each sample's request may take, and the reads' own time.
+        """
+        timeout = window.seconds + window.samples * REQUEST_TIMEOUT_SECONDS + INVOKE_READ_SECONDS
+        logs = self._azure.invoke(self._cluster, script(window), timeout)
         sections = sections_of(logs)
         items = {kind.name: kind_items(kind, section(sections, kind.name)) for kind in KINDS}
         scaling = {kind.name: scaling_items(kind, section(sections, kind.name)) for kind in SCALING_KINDS}

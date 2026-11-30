@@ -42,7 +42,8 @@ from zoorik.kubectl.usage import SampleWindow, Usage
 
 # Both read methods list each kind in pages of 500, and give each request to the API server 60 s.
 PAGE_SIZE = 500
-REQUEST_TIMEOUT = "60s"
+REQUEST_TIMEOUT_SECONDS = 60
+REQUEST_TIMEOUT = f"{REQUEST_TIMEOUT_SECONDS}s"
 
 
 @dataclass(frozen=True)

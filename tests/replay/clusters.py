@@ -14,7 +14,7 @@ from typing import Collection, Dict, List, Mapping, Optional, Sequence, Union
 
 from tests.replay.recording import Call
 from tests.replay.redact import narrow_pod_items
-from tests.replay.scenarios import call
+from tests.replay.scenarios import az_call, call
 from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster
 from zoorik.kubectl.api import PAGE_SIZE, Snapshot, snapshot
 from zoorik.kubectl.invoke import script
@@ -589,8 +589,8 @@ def invoke_logs(text: str) -> str:
     return f"@@begin\n{encoded}@@end\n"
 
 
-def invoke_call(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> Call:
-    """Make command invoke's answer for the read of cluster over window: a run that succeeded, with its logs."""
+def invoke_answer(window: SampleWindow, cluster: AksCluster, value: Json) -> Call:
+    """Make command invoke's answer for the read of cluster over window."""
     argv = [
         "az",
         "aks",
@@ -606,10 +606,33 @@ def invoke_call(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> C
         script(window),
         *AZURE.output,
     ]
-    return call(
-        argv,
-        json.dumps({"id": "run-one", "provisioningState": "Succeeded", "exitCode": 0, "logs": logs, "reason": None}),
+    return call(argv, json.dumps(value))
+
+
+def invoke_call(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> Call:
+    """Make command invoke's answer for a read that ended while az waited for it: it succeeded, with its logs."""
+    ended = {"id": "run-one", "provisioningState": "Succeeded", "exitCode": 0, "logs": logs, "reason": None}
+    return invoke_answer(window, cluster, ended)
+
+
+def long_invoke_calls(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> List[Call]:
+    """Make the answers for a read that takes longer than az waits for it: it runs, twice, then it has succeeded."""
+    running = {"id": "run-one", "provisioningState": "Running", "exitCode": None, "logs": None, "reason": None}
+    url = (
+        f"/subscriptions/{cluster.subscription}/resourceGroups/{cluster.resource_group}/providers/"
+        f"Microsoft.ContainerService/managedClusters/{cluster.name}/commandResults/run-one?api-version=2025-07-01"
     )
+    results = (
+        {"provisioningState": "Running", "startedAt": "2026-01-05T09:30:00Z"},
+        {"provisioningState": "Succeeded", "startedAt": "2026-01-05T09:30:00Z", "exitCode": 0, "logs": logs},
+    )
+    return [
+        invoke_answer(window, cluster, running),
+        *(
+            az_call(["rest", "--method", "get", "--url", url], {"id": "run-one", "properties": result})
+            for result in results
+        ),
+    ]
 
 
 # ---------------------------------------------------------------- a cluster sized like a large one

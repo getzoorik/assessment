@@ -107,7 +107,7 @@ Apart from the two steps below, the assessment only reads, and it writes only th
 
 ### One short-lived pod, only in AKS clusters read through command invoke
 
-An AKS cluster whose API server is private, or limited to authorized IP ranges, is read through `az aks command invoke`, one call per cluster. Azure starts a short-lived pod of its own in the cluster's `aks-command` namespace. The reads and the usage samples run in that pod, and the pod sends back only the fields above and each container's peak, compressed.
+An AKS cluster whose API server is private, or limited to authorized IP ranges, is read through `az aks command invoke`, one call per cluster. Azure starts a short-lived pod of its own in the cluster's `aks-command` namespace. The reads and the usage samples run in that pod, and the pod sends back only the fields above and each container's peak, compressed. Azure's CLI stops waiting after 5 minutes, so the run then reads the command's result until it ends.
 
 - Azure documents this pod as requesting 200m CPU and 500 MiB of memory. The report leaves it out.
 - Azure records each call in the activity log.

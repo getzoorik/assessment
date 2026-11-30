@@ -112,11 +112,14 @@ class InvokeReadTest(InvokeTestCase):
                 self.assertEqual(len(self.runner.runs), 1)
                 self.assertIn(f'[ "$i" -ge {window.samples} ] && break', script(window))
 
-    def test_the_timeout_is_the_window_plus_the_reads(self) -> None:
-        """The call waits for the window plus 600 s for the reads: a 15-minute window gives 1,500 s."""
+    def test_the_timeout_is_the_window_the_samples_requests_and_the_reads(self) -> None:
+        """A window of 15 minutes takes 31 samples of up to 60 s each, and the reads 600 s: 900 + 1,860 + 600 s.
+
+        The default window's 5 minutes give 300 + 11 x 60 + 600 s, 3 minutes 180 + 7 x 60 + 600, and none 60 + 600.
+        """
         self.assertEqual(INVOKE_READ_SECONDS, 600)
         logs = invoke_logs(invoke_text(SMALL))
-        for minutes, timeout in ((15, 1500.0), (3, 780.0), (0, 600.0)):
+        for minutes, timeout in ((15, 3360.0), (DEFAULT_SAMPLE_MINUTES, 1560.0), (3, 1200.0), (0, 660.0)):
             with self.subTest(minutes=minutes):
                 self.invoke(logs, SampleWindow(minutes))
                 self.assertEqual(self.runner.runs[0][1], timeout)

@@ -3,7 +3,7 @@
 import json
 import os
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple, Type
 
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, az, failing
@@ -30,7 +30,7 @@ from zoorik.cloud.azure import (
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
 from zoorik.cloud.started import StartedCommands
-from zoorik.errors import CommandFailed, NotSignedIn, UnexpectedResponse
+from zoorik.errors import AccessDenied, AssessmentError, CommandFailed, CommandTimedOut, NotSignedIn, UnexpectedResponse
 
 SIGNED_OUT = "ERROR: Please run 'az login' to setup account."
 VM_ID = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-one"
@@ -115,6 +115,23 @@ def graph_call(query: str, subscriptions: List[str], page: object, token: str = 
 def rest_get(url: str, page: object) -> Call:
     """Make one az rest GET of url, and its answer."""
     return answer(az("rest", "--method", "get", "--url", url), page)
+
+
+def invoked(state: str, *, logs: Optional[str] = None, reason: Optional[str] = None) -> Dict[str, object]:
+    """Make az aks command invoke's answer for a command in state."""
+    return {"id": "run one", "provisioningState": state, "exitCode": None, "logs": logs, "reason": reason}
+
+
+def invoke_call(script: str, value: Dict[str, object]) -> Call:
+    """Make the command invoke of script in cluster-one, and its answer."""
+    where = ("--subscription", "sub-one", "--resource-group", "group-one", "--name", "cluster-one")
+    return answer(az("aks", "command", "invoke", *where, "--command", script), value)
+
+
+def result_call(value: Dict[str, object]) -> Call:
+    """Make one read of the result of cluster-one's command, and its answer."""
+    cluster_id = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.ContainerService/managedClusters"
+    return rest_get(f"{cluster_id}/cluster-one/commandResults/run%20one?api-version=2025-07-01", value)
 
 
 class ScopeTest(CloudTestCase):
@@ -310,26 +327,12 @@ class ClusterTest(CloudTestCase):
         self.assertEqual(AzureCli(host, StartedCommands()).write_kubeconfig(record), path)
 
     def test_command_invoke_gives_the_logs_and_is_kept_as_started(self) -> None:
-        """A command invoke that succeeds gives its logs, and the run keeps that it started in the cluster."""
-        record = self.read(cluster())[0]
-        argv = az(
-            "aks",
-            "command",
-            "invoke",
-            "--subscription",
-            "sub-one",
-            "--resource-group",
-            "group-one",
-            "--name",
-            "cluster-one",
-            "--command",
-            "kubectl get nodes",
-        )
-        succeeded = {"provisioningState": "Succeeded", "exitCode": 0, "logs": "node-one Ready\n", "reason": None}
-        host, runner = self.host([answer(argv, succeeded)])
+        """A command invoke that ended while az waited gives its logs, and the run keeps that it started there."""
+        host, runner = self.host([invoke_call("kubectl get nodes", invoked("Succeeded", logs="node-one Ready\n"))])
         started = StartedCommands()
-        self.assertEqual(AzureCli(host, started).invoke(record, "kubectl get nodes", 90.0), "node-one Ready\n")
-        self.assertEqual(runner.runs[0][1], 90.0)
+        logs = AzureCli(host, started).invoke(self.read(cluster())[0], "kubectl get nodes", 90.0)
+        self.assertEqual(logs, "node-one Ready\n")
+        self.assertEqual([timeout for _, timeout, _ in runner.runs], [90.0])
         self.assertEqual(
             started.note(),
             "az aks command invoke had already started in 1 cluster (see the activity log); "
@@ -338,31 +341,51 @@ class ClusterTest(CloudTestCase):
 
     def test_a_command_invoke_that_did_not_succeed_is_named(self) -> None:
         """A failed command invoke is named by its reason, or by its state when it gives none."""
-        record = self.read(cluster())[0]
-        argv = az(
-            "aks",
-            "command",
-            "invoke",
-            "--subscription",
-            "sub-one",
-            "--resource-group",
-            "group-one",
-            "--name",
-            "cluster-one",
-            "--command",
-            "true",
-        )
-        host, _ = self.host(
-            [
-                answer(argv, {"provisioningState": "Failed", "reason": "(ResourceNotFound) the pod is gone"}),
-                answer(argv, {"provisioningState": "Canceled", "reason": None}),
-            ]
-        )
-        cli = AzureCli(host, StartedCommands())
-        with self.assertRaisesRegex(CommandFailed, r"^not found$"):
-            cli.invoke(record, "true", 60.0)
-        with self.assertRaisesRegex(CommandFailed, r"^command invoke ended as Canceled$"):
-            cli.invoke(record, "true", 60.0)
+        gone = invoked("Failed", reason="(ResourceNotFound) the pod is gone")
+        self.assertEqual(self.failure(gone), (CommandFailed, "not found"))
+        self.assertEqual(self.failure(invoked("Canceled")), (CommandFailed, "command invoke ended as Canceled"))
+
+    def test_a_command_still_running_when_az_stops_waiting_is_read_until_it_ends(self) -> None:
+        """The command's result is read every 10 seconds: it has no properties yet, then it runs, then it has ended."""
+        calls = [
+            invoke_call("true", invoked("Running")),
+            result_call({"id": "run one"}),
+            result_call({"id": "run one", "properties": {"startedAt": "2026-01-05T09:30:00Z"}}),
+            result_call({"id": "run one", "properties": {"provisioningState": "Running"}}),
+            result_call({"id": "run one", "properties": {"provisioningState": "Succeeded", "logs": "a"}}),
+        ]
+        host, runner = self.host(calls)
+        logs = AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 1560.0)
+        self.assertEqual((logs, len(runner.runs), self.clock.monotonic()), ("a", 5, 40.0))
+
+    def test_a_command_still_running_at_the_end_of_its_time_is_named(self) -> None:
+        """A command given 25 seconds is read at 10, 20 and 30 seconds, then it has had its time."""
+        running = result_call({"id": "run one", "properties": {"provisioningState": "Running"}})
+        with self.assertRaisesRegex(CommandTimedOut, "^no answer in time$"):
+            host, runner = self.host([invoke_call("true", invoked("Running")), running, running, running])
+            AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 25.0)
+        self.assertEqual((len(runner.runs), self.clock.monotonic()), (4, 30.0))
+
+    def test_a_command_that_ended_without_success_after_az_stopped_waiting_is_named(self) -> None:
+        """The result's reason names the failure, and its state where it gives none, as the first answer's do."""
+        failed = {"provisioningState": "Failed", "reason": "(Forbidden) access to the pod"}
+        found = self.failure(invoked("Running"), result_call({"properties": failed}))
+        self.assertEqual(found, (AccessDenied, "access denied"))
+        found = self.failure(invoked("Running"), result_call({"properties": {"provisioningState": "Canceled"}}))
+        self.assertEqual(found, (CommandFailed, "command invoke ended as Canceled"))
+
+    def test_a_command_that_printed_nothing_gives_no_logs(self) -> None:
+        """Azure leaves logs out, or sends null, for a command that printed nothing."""
+        for ended in (invoked("Succeeded"), without(invoked("Succeeded"), "logs")):
+            host, _ = self.host([invoke_call("true", ended)])
+            self.assertEqual(AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 60.0), "")
+
+    def failure(self, value: Dict[str, object], *results: Call) -> Tuple[Type[AssessmentError], str]:
+        """Run a command whose invoke answers value, and whose result answers results, and give its failure."""
+        host, _ = self.host([invoke_call("true", value), *results])
+        with self.assertRaises(AssessmentError) as raised:
+            AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 60.0)
+        return type(raised.exception), str(raised.exception)
 
 
 class ResourceGraphTest(CloudTestCase):

@@ -67,6 +67,10 @@ AZURE = Tool(
 CLUSTERS_TIMEOUT = 180.0
 RUN_COMMAND_TIMEOUT = 300.0
 SKUS_TIMEOUT = 300.0
+# How often the result of a command invoke is read while the command runs, and the states it ends in.
+COMMAND_POLL_SECONDS = 10.0
+COMMAND_ENDED = ("Succeeded", "Failed", "Canceled")
+COMMAND_RESULTS_API = "2025-07-01"
 GRAPH_URL = "/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"
 # Resource Graph takes at most 1,000 subscriptions in one query, and gives at most 1,000 rows a page.
 GRAPH_BATCH = 1000
@@ -342,6 +346,7 @@ class AzureCli:
     def __init__(self, host: Host, started: StartedCommands) -> None:
         """Run az on host; keep each command invoke and Run Command start in started."""
         self._cli = CloudCli(AZURE, host)
+        self._clock = host.clock
         self._temp_root = host.temp_root
         self._started = started
         self._skus: Memo[Tuple[str, str], RegionSkus] = Memo(self._read_skus)
@@ -389,7 +394,10 @@ class AzureCli:
         return path
 
     def invoke(self, cluster: AksCluster, script: str, timeout: float) -> str:
-        """Run script inside the cluster through az aks command invoke, and give what it printed."""
+        """Run script inside the cluster through az aks command invoke, and give what it printed.
+
+        az stops waiting for the command after 5 minutes, so its result is then read until the command has ended.
+        """
         self._started.invoke(f"{cluster.subscription}/{cluster.resource_group}/{cluster.name}")
         argv = [
             "az",
@@ -405,14 +413,33 @@ class AzureCli:
             "--command",
             script,
         ]
+        deadline = self._clock.monotonic() + timeout
         answer = Record(self._cli.read(argv, timeout), "az aks command invoke")
+        if answer.optional_text("provisioningState") not in COMMAND_ENDED:
+            answer = self._command_result(cluster, answer.text("id"), deadline)
         state = answer.text("provisioningState")
         if state != "Succeeded":
             reason = answer.optional_text("reason")
             if reason is None:
                 raise CommandFailed(f"command invoke ended as {state}")
             raise self._cli.failure(reason)
-        return answer.text("logs")
+        logs = answer.optional_text("logs")
+        return "" if logs is None else logs
+
+    def _command_result(self, cluster: AksCluster, command: str, deadline: float) -> Record:
+        """Read the result of a command invoke, named by its id, until the command has ended; fail at deadline."""
+        group, name, run = (urllib.parse.quote(part) for part in (cluster.resource_group, cluster.name, command))
+        url = (
+            f"/subscriptions/{cluster.subscription}/resourceGroups/{group}/providers/Microsoft.ContainerService"
+            f"/managedClusters/{name}/commandResults/{run}?api-version={COMMAND_RESULTS_API}"
+        )
+        while self._clock.monotonic() < deadline:
+            self._clock.sleep(COMMAND_POLL_SECONDS)
+            answer = Record(self._rest("get", url), "az aks command invoke's result")
+            result = answer.optional_record("properties")
+            if result is not None and result.optional_text("provisioningState") in COMMAND_ENDED:
+                return result
+        raise CommandTimedOut("no answer in time")
 
     def readable_subscriptions(self, subscriptions: Sequence[str]) -> FrozenSet[str]:
         """Name the subscriptions Resource Graph can read, of those given."""

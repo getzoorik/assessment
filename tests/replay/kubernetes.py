@@ -19,10 +19,10 @@ from tests.replay.clusters import (
     budget,
     container,
     direct_calls,
-    invoke_call,
     invoke_logs,
     invoke_text,
     kubectl,
+    long_invoke_calls,
     node,
     owned,
     owner,
@@ -327,12 +327,13 @@ def azure_scenario(name: str, calls: Sequence[Call], fetches: Sequence[Fetch] = 
 def invoked(scenario: str, name: str, access: Mapping[str, object]) -> KubernetesScenario:
     """Make a scenario whose one cluster, with access settings that need command invoke, is read through it.
 
-    Its nodes run 1.30.4 but show the allocatable memory of AKS's reservation before 1.29, so step 3 is not counted.
+    The read takes longer than az waits for it, as it does over the default window. The cluster's nodes run 1.30.4 but
+    show the allocatable memory of AKS's reservation before 1.29, so step 3 is not counted.
     """
     logs = invoke_logs(invoke_text(Cluster(small_objects(), SAMPLES[:1])))
     calls = [
         aks_list(aks_record(name, apiServerAccessProfile=access)),
-        invoke_call(WINDOW, logs, replace(AKS, name=name)),
+        *long_invoke_calls(WINDOW, logs, replace(AKS, name=name)),
         skus(*VM_TYPES),
     ]
     return azure_scenario(scenario, calls, (MACHINE_PRICES,))
