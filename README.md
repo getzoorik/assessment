@@ -331,7 +331,7 @@ The run estimates a saving for each Linux VM whose disk usage was read: the data
    - **AWS:**
      - The pool is 2 or more equal gp3 volumes, built beside today's volumes in the free volume slots, with one slot kept spare.
      - It has as few volumes as the slots allow, each no larger than the instance can empty in 2 hours when it is 80% full, reading and writing that data at 30% of the instance's EBS throughput, unless the slots need larger ones.
-     - An instance's volume slots are its type's EBS attachment limit, less the root volume and, where the limit is shared, its network interfaces and NVMe instance-store disks, within the device names `/dev/sdf` to `/dev/sdz`.
+     - An instance's volume slots are its type's EBS attachment limit, less the root volume and, where the limit is shared, its network interfaces after the first, within the device names `/dev/sdf` to `/dev/sdz`. A type that lists no limit has 28, less its first network interface and its NVMe instance-store disks too.
 5. **Performance:**
    - The measured peak is the highest hourly figure of the last 14 days. Each hour's figure is its busiest minute (the Maximum), with reads and writes added and summed over the disks the pool replaces.
    - Each Premium SSD v2 disk and each gp3 volume includes 3,000 IOPS and 125 MB/s.

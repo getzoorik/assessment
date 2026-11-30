@@ -94,35 +94,54 @@ NITRO = InstanceType(
 class EbsLimitsTest(unittest.TestCase):
     """ebs_limits."""
 
-    def test_a_shared_limit_leaves_the_root_volume_and_one_interface_out(self) -> None:
-        """28 shared less the root volume and one interface is 26, within the 21 names /dev/sdf to /dev/sdz."""
+    def test_a_shared_limit_leaves_the_root_volume_out(self) -> None:
+        """28 shared less the root volume is 27, within the 21 names /dev/sdf to /dev/sdz."""
         record, data = instance(("/dev/sdf",))
         expected = EbsLimits(slots=21, free_slots=20, uncached_iops=12000, uncached_mbps=312, nitro=True)
         self.assertEqual(ebs_limits(record, data, NITRO), expected)
 
-    def test_more_interfaces_and_nvme_instance_storage_take_shared_slots(self) -> None:
-        """Two more interfaces and two NVMe instance-store disks: 28 - 4 = 24 slots, 21 names, less 2 and 1 held."""
-        record, data = instance(("/dev/sdf",), interfaces=3)
-        kind = dataclasses.replace(NITRO, store_disks=2, store_nvme="required")
-        self.assertEqual(ebs_limits(record, data, kind).free_slots, 18)
+    def test_a_listed_limit_already_leaves_the_instance_store_out(self) -> None:
+        """i3en.24xlarge has 8 NVMe disks and lists 19: 18 slots without its root volume, so 10 beside 8 volumes."""
+        record, data = instance(tuple(f"/dev/sd{letter}" for letter in "fghijklm"))
+        kind = dataclasses.replace(NITRO, max_attachments=19, store_disks=8, store_nvme="required")
+        limits = ebs_limits(record, data, kind)
+        self.assertEqual((limits.slots, limits.free_slots), (18, 10))
+
+    def test_the_interfaces_after_the_first_take_shared_slots(self) -> None:
+        """Five interfaces leave a shared limit of 19 with 19 - 1 - 4 = 14 slots, and one of 28 with the 21 names."""
+        record, data = instance(("/dev/sdf",), interfaces=5)
+        listed = [dataclasses.replace(NITRO, max_attachments=limit) for limit in (19, 28)]
+        self.assertEqual([ebs_limits(record, data, kind).slots for kind in listed], [14, 21])
 
     def test_a_dedicated_limit_counts_only_the_root_volume(self) -> None:
-        """A dedicated limit of 32 leaves interfaces out: the 21 names, less the one data volume."""
+        """A dedicated limit of 16 leaves the interfaces out: 15 slots, less the one data volume."""
         record, data = instance(("/dev/sdf",), interfaces=3)
-        kind = dataclasses.replace(NITRO, max_attachments=32, attachment_limit="dedicated")
-        self.assertEqual(ebs_limits(record, data, kind).free_slots, 20)
+        kind = dataclasses.replace(NITRO, max_attachments=16, attachment_limit="dedicated")
+        self.assertEqual(ebs_limits(record, data, kind).free_slots, 14)
 
-    def test_a_type_that_lists_no_limit_takes_the_shared_nitro_limit(self) -> None:
-        """No listed limit counts as 28 shared."""
-        record, data = instance(("/dev/sdf",))
-        kind = dataclasses.replace(NITRO, max_attachments=None, attachment_limit=None)
-        self.assertEqual(ebs_limits(record, data, kind).free_slots, 20)
+    def test_a_type_that_lists_no_limit_shares_28_with_its_interfaces_and_instance_store(self) -> None:
+        """28 less 3 interfaces, the root volume and 8 NVMe disks is 16; other instance-store disks take no slot."""
+        record, data = instance(("/dev/sdf",), interfaces=3)
+        unlisted = dataclasses.replace(NITRO, max_attachments=None, attachment_limit=None, store_disks=8)
+        kinds = [dataclasses.replace(unlisted, store_nvme=nvme) for nvme in ("required", "unsupported")]
+        self.assertEqual([ebs_limits(record, data, kind).slots for kind in kinds], [16, 21])
+
+    def test_an_instance_with_more_volumes_than_the_limit_has_no_free_slot(self) -> None:
+        """A limit of 2 is one slot beside the root volume, and two data volumes are on it."""
+        record, data = instance(("/dev/sdf", "/dev/sdg"))
+        limits = ebs_limits(record, data, dataclasses.replace(NITRO, max_attachments=2))
+        self.assertEqual((limits.slots, limits.free_slots), (2, 0))
 
     def test_device_names_past_the_last_volume_are_the_free_slots(self) -> None:
         """A volume at /dev/sdz leaves no name after it; Xen types attach volumes without NVMe."""
         record, data = instance(("/dev/sdz",))
         kind = dataclasses.replace(NITRO, ebs_nvme="unsupported")
         self.assertEqual(ebs_limits(record, data, kind), EbsLimits(1, 0, 12000, 312, False))
+
+    def test_a_volume_at_another_name_counts_within_the_names_too(self) -> None:
+        """A volume at /dev/sdb holds none of the 21 names, and leaves 20 slots free all the same."""
+        record, data = instance(("/dev/sdb",))
+        self.assertEqual(ebs_limits(record, data, NITRO).free_slots, 20)
 
     def test_a_listed_limit_is_given_in_whole_units(self) -> None:
         """312.5 MB/s is 312; none listed, or 0, is not known."""

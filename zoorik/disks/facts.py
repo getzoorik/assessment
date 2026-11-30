@@ -77,16 +77,16 @@ def ebs_limits(instance: Ec2Instance, data: Sequence[DataDisk], kind: InstanceTy
     """Give the instance's data-volume slots and EBS limits.
 
     The slots are the type's attachment limit less the root volume and, where the limit is shared, the network
-    interfaces and NVMe instance-store disks, within the device names /dev/sdf to /dev/sdz.
+    interfaces after the first, within the device names /dev/sdf to /dev/sdz. A limit AWS lists already leaves out the
+    first interface and the NVMe instance-store disks; a type that lists none shares 28 with them too.
     """
     limit = kind.max_attachments
     shared = limit is None or (kind.attachment_limit is not None and kind.attachment_limit.lower() == "shared")
-    store_disks = 0 if kind.store_nvme == "unsupported" else kind.store_disks
-    others = 1 + (1 + store_disks if shared else 0)
-    type_slots = max(0, min(EBS_DEVICE_NAMES, (NITRO_ATTACHMENTS if limit is None else limit) - others))
-    interfaces = max(0, instance.interfaces - 1) if shared else 0
+    if limit is None:
+        limit = NITRO_ATTACHMENTS - 1 - (0 if kind.store_nvme == "unsupported" else kind.store_disks)
+    slots = min(EBS_DEVICE_NAMES, limit - 1 - (max(0, instance.interfaces - 1) if shared else 0))
     held = [ord(match.group(1)) - ord("f") for match in (SLOT_DEVICE.fullmatch(disk.device) for disk in data) if match]
-    free = max(0, min(type_slots - interfaces - len(data), EBS_DEVICE_NAMES - 1 - max(held, default=-1)))
+    free = max(0, min(slots - len(data), EBS_DEVICE_NAMES - 1 - max(held, default=-1)))
     return EbsLimits(
         slots=len(data) + free,
         free_slots=free,
