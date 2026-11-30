@@ -409,12 +409,26 @@ class Placed:
     machine: Machine
 
 
+# A key the board keeps counts under: one label a selector names by its value, or None for a selector that names none.
+Mark = Optional[Tuple[str, str]]
+
+
+def marks(pod: ApiPod) -> Tuple[Mark, ...]:
+    """Give the marks a pod is kept under: every selector that selects it is under one of them."""
+    return (None, *pod.labels.items())
+
+
+def mark_of(selector: Optional[Selector]) -> Mark:
+    """Give a selector's mark: a label every pod it selects carries, or None when it names none by its value."""
+    return selector.labels[0] if selector is not None and selector.labels else None
+
+
 @dataclass
 class Count:
     """One spread constraint's eligible machines, their domains, and the matching pods in each, kept as pods go."""
 
     names: FrozenSet[str]
-    domains: FrozenSet[str]
+    domains: Set[str]
     # A domain no matching pod is in holds none.
     pods: Dict[str, int]
 
@@ -478,38 +492,50 @@ SpreadKey = Tuple[str, Optional[Selector], str, Tuple[object, ...]]
 class Board:
     """One pass of a packing: the machines it counts, the machines open to pods, and every pod placed so far.
 
-    Spread counts the domains of every machine in the universe, empty ones included. Only opened machines take pods'
-    room, each after its pool's overhead. The counts each rule needs are kept per domain and updated as pods are placed.
+    Spread counts the domains of every machine in the universe, empty ones included, but a waiting machine, which may
+    never open, counts no hostname. Only opened machines take pods' room, each after its pool's overhead. The counts
+    each rule needs are kept per domain and updated as pods are placed, under one mark each, so that a pod looks only at
+    the selectors that may select it.
     """
 
-    def __init__(self, universe: Sequence[Machine], overheads: Mapping[str, Overhead]) -> None:
-        """Count domains over universe; each opened machine gives its pool's overhead first."""
+    def __init__(
+        self, universe: Sequence[Machine], overheads: Mapping[str, Overhead], waiting: AbstractSet[str]
+    ) -> None:
+        """Start with no machine open and no pod placed; waiting names the machines that may open."""
         self._universe = tuple(universe)
         self._overheads = overheads
+        self._waiting = set(waiting)
         self._rooms: Dict[str, Room] = {}
-        self._placed: List[Placed] = []
-        self._by_namespace: Dict[str, List[Placed]] = {}
+        self._empty: Dict[str, Room] = {}
+        self._placed: Dict[Mark, List[Placed]] = {}
         self._eligible: Dict[Tuple[object, ...], Tuple[Machine, ...]] = {}
-        self._spreads: Dict[str, Dict[SpreadKey, Count]] = {}
-        self._affinities: Dict[Tuple[Term, ...], Set[Tuple[str, str]]] = {}
-        self._anti: Dict[Term, Set[str]] = {}
-        # Placed pods' anti-affinity terms, by each namespace they cover; None holds those that cover every namespace.
-        self._holders: Dict[Optional[str], List[Tuple[Term, Placed]]] = {}
+        self._spreads: Dict[Mark, Dict[SpreadKey, Count]] = {}
+        self._affinities: Dict[Mark, Dict[Tuple[Term, ...], Set[Tuple[str, str]]]] = {}
+        self._anti: Dict[Mark, Dict[Term, Set[str]]] = {}
+        # The placed pods' own anti-affinity: each term, and the domains of the pods that have it.
+        self._holders: Dict[Mark, Dict[Term, Set[str]]] = {}
         self.where: Dict[str, str] = {}
 
     def open(self, machine: Machine) -> None:
-        """Let pods go on machine."""
+        """Let pods go on machine, and count its hostname."""
         self._rooms[machine.name] = empty_room(machine, self._overheads[machine.pool])
+        if machine.name in self._waiting:
+            self._waiting.discard(machine.name)
+            for counts in self._spreads.values():
+                for (_, _, topology, _), count in counts.items():
+                    if topology == HOSTNAME and machine.name in count.names:
+                        count.domains.add(machine.labels[HOSTNAME])
 
     def place(self, pod: Pod, machine: Machine) -> None:
         """Put pod on machine, which takes its room if it is opened, and add it to every count it matches."""
         placed = Placed(pod, machine)
-        self._placed.append(placed)
-        self._by_namespace.setdefault(pod.source.namespace, []).append(placed)
+        for mark in marks(pod.source):
+            self._placed.setdefault(mark, []).append(placed)
         self._count(placed)
         for term in (term_of(item, pod.source) for item in pod.source.anti_affinity):
-            for namespace in (None,) if term.namespaces is None else sorted(term.namespaces):
-                self._holders.setdefault(namespace, []).append((term, placed))
+            if term.key in machine.labels:
+                holders = self._holders.setdefault(mark_of(term.selector), {})
+                holders.setdefault(term, set()).add(machine.labels[term.key])
         room = self._rooms.get(machine.name)
         if room is not None:
             room.take(pod)
@@ -519,7 +545,9 @@ class Board:
         """Tell whether pod fits machine by every rule; a machine not opened is taken as empty."""
         room = self._rooms.get(machine.name)
         if room is None:
-            room = empty_room(machine, self._overheads[machine.pool])
+            room = self._empty.get(machine.name)
+            if room is None:
+                room = self._empty[machine.name] = empty_room(machine, self._overheads[machine.pool])
         return fits_machine(pod, machine, room) and rules.allow(machine)
 
     def rules(self, pod: Pod) -> Rules:
@@ -533,15 +561,17 @@ class Board:
     def _count(self, placed: Placed) -> None:
         """Add a placed pod to every kept count it matches."""
         source, labels = placed.pod.source, placed.machine.labels
-        for (_, selector, key, _), count in self._spreads.get(source.namespace, {}).items():
-            if placed.machine.name in count.names and selected(selector, source.labels):
-                count.pods[labels[key]] = count.pods.get(labels[key], 0) + 1
-        for terms, pairs in self._affinities.items():
-            if all(term.covers(source) for term in terms):
-                pairs.update((term.key, labels[term.key]) for term in terms if term.key in labels)
-        for term, values in self._anti.items():
-            if term.key in labels and term.covers(source):
-                values.add(labels[term.key])
+        for mark in marks(source):
+            for (namespace, selector, key, _), count in self._spreads.get(mark, {}).items():
+                counted = namespace == source.namespace and placed.machine.name in count.names
+                if counted and selected(selector, source.labels):
+                    count.pods[labels[key]] = count.pods.get(labels[key], 0) + 1
+            for terms, pairs in self._affinities.get(mark, {}).items():
+                if all(term.covers(source) for term in terms):
+                    pairs.update((term.key, labels[term.key]) for term in terms if term.key in labels)
+            for term, values in self._anti.get(mark, {}).items():
+                if term.key in labels and term.covers(source):
+                    values.add(labels[term.key])
 
     def _eligible_machines(
         self, pod: ApiPod, constraint: SpreadConstraint, keys: Tuple[str, ...]
@@ -574,19 +604,25 @@ class Board:
         """Give one DoNotSchedule constraint's counts for pod, counting them from the placed pods the first time."""
         selector = selector_of(constraint.label_selector, constraint.match_label_keys, (), pod.labels)
         eligibility, machines = self._eligible_machines(pod, constraint, keys)
-        topology = constraint.topology_key
-        counts = self._spreads.setdefault(pod.namespace, {})
-        count_key = (pod.namespace, selector, topology, eligibility)
-        count = counts.get(count_key)
-        if count is None:
+        topology, mark = constraint.topology_key, mark_of(selector)
+        counts = self._spreads.setdefault(mark, {})
+        key = (pod.namespace, selector, topology, eligibility)
+        if key not in counts:
             names = frozenset(machine.name for machine in machines)
             matching = Counter(
                 placed.machine.labels[topology]
-                for placed in self._by_namespace.get(pod.namespace, ())
-                if placed.machine.name in names and selected(selector, placed.pod.source.labels)
+                for placed in self._placed.get(mark, ())
+                if placed.pod.source.namespace == pod.namespace
+                and placed.machine.name in names
+                and selected(selector, placed.pod.source.labels)
             )
-            count = Count(names, frozenset(machine.labels[topology] for machine in machines), matching)
-            counts[count_key] = count
+            domains = {
+                machine.labels[topology]
+                for machine in machines
+                if topology != HOSTNAME or machine.name not in self._waiting
+            }
+            counts[key] = Count(names, domains, matching)
+        count = counts[key]
         min_domains = 1 if constraint.min_domains is None else constraint.min_domains
         # With fewer eligible domains than minDomains, the scheduler takes the global minimum as 0.
         lowest = 0
@@ -598,18 +634,18 @@ class Board:
     def _affinity(self, pod: ApiPod) -> Affinity:
         """Give the domains where a placed pod matches every required affinity term of pod."""
         terms = tuple(term_of(item, pod) for item in pod.affinity)
-        pairs = self._affinities.get(terms)
-        if pairs is None:
-            pairs = {
+        mark = mark_of(terms[0].selector)
+        kept = self._affinities.setdefault(mark, {})
+        if terms not in kept:
+            kept[terms] = {
                 (term.key, placed.machine.labels[term.key])
-                for placed in self._placed
+                for placed in self._placed.get(mark, ())
                 if all(each.covers(placed.pod.source) for each in terms)
                 for term in terms
                 if term.key in placed.machine.labels
             }
-            self._affinities[terms] = pairs
-        first = not pairs and all(term.covers(pod) for term in terms)
-        return Affinity(tuple(term.key for term in terms), pairs, first)
+        first = not kept[terms] and all(term.covers(pod) for term in terms)
+        return Affinity(tuple(term.key for term in terms), kept[terms], first)
 
     def _forbidden(self, pod: ApiPod) -> Dict[str, Set[str]]:
         """Give the domains pod may not join, by topology key.
@@ -619,16 +655,17 @@ class Board:
         """
         forbidden: Dict[str, Set[str]] = {}
         for term in (term_of(item, pod) for item in pod.anti_affinity):
-            values = self._anti.get(term)
-            if values is None:
-                values = {
+            mark = mark_of(term.selector)
+            kept = self._anti.setdefault(mark, {})
+            if term not in kept:
+                kept[term] = {
                     placed.machine.labels[term.key]
-                    for placed in self._placed
+                    for placed in self._placed.get(mark, ())
                     if term.key in placed.machine.labels and term.covers(placed.pod.source)
                 }
-                self._anti[term] = values
-            forbidden.setdefault(term.key, set()).update(values)
-        for term, placed in (*self._holders.get(pod.namespace, ()), *self._holders.get(None, ())):
-            if term.key in placed.machine.labels and term.covers(pod):
-                forbidden.setdefault(term.key, set()).add(placed.machine.labels[term.key])
+            forbidden.setdefault(term.key, set()).update(kept[term])
+        for mark in marks(pod):
+            for term, values in self._holders.get(mark, {}).items():
+                if term.covers(pod):
+                    forbidden.setdefault(term.key, set()).update(values)
         return forbidden

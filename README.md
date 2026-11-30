@@ -263,6 +263,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 
 **Step 2, spare machines.** Each pool's pods are packed onto as few of today's machines as hold them, keeping the machines that give the most room for their price.
 - A pod goes only where Kubernetes would let it run: every resource it requests, its volumes' CSI drivers, their attach limits and their kinds of Azure disk (premium disks, Ultra Disk), its node selector and required node affinity, taints with the NoSchedule and NoExecute effects against its tolerations, topology spread with DoNotSchedule, required pod affinity and anti-affinity in both directions, host ports, the machine's operating system, CPU architecture and type labels, and its volumes' node affinity and zone and region labels.
+- Spread over machines counts the machines that stay, not those that go.
 - A pool with a machine that has no list price takes no part.
 - A packing that needs as many machines as today is not applied.
 - An AKS system pool keeps at least 1 machine. Any other pool may reach 0. The autoscaler's minimum is not kept.

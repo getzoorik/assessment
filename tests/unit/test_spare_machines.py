@@ -144,12 +144,19 @@ class FitAndPinningTest(unittest.TestCase):
 class SpreadAndAffinityTest(unittest.TestCase):
     """Spread and pod affinity, counted as the scheduler counts them."""
 
-    def test_three_replicas_with_hostname_spread_end_on_three_machines(self) -> None:
-        """One machine would hold all four pods, but spread over machines keeps the replicas apart: m4 goes."""
-        pods = [web("web-1", "m1"), web("web-2", "m2"), web("web-3", "m3"), placed(api_pod("app-1"), "m4")]
-        after = SpareMachines().apply(state([pool()], [machine(f"m{n}") for n in range(1, 5)], pods))
-        self.assertEqual(names(after), ["m1", "m2", "m3"])
-        self.assertEqual(len({where(after)[name] for name in ("web-1", "web-2", "web-3")}), 3)
+    def test_replicas_with_hostname_spread_end_on_the_machines_that_stay(self) -> None:
+        """Three replicas of 1 core, spread over machines, all run on m1 once it is the only machine: $438 to $146.
+
+        With app-1 (3 cores) on m2, it and one replica fill m1, so the other two run on m2: 2 - 1 is within the skew of
+        1: $438 to $292.
+        """
+        machines = [machine(f"m{n}") for n in (1, 2, 3)]
+        replicas = [web(f"web-{n}", f"m{n}", cpu=1000) for n in (1, 2, 3)]
+        after = SpareMachines().apply(state([pool()], machines, replicas))
+        self.assertEqual((names(after), month(after)), (["m1"], 146))
+        after = SpareMachines().apply(state([pool()], machines, [*replicas, placed(api_pod("app-1", 3000), "m2")]))
+        self.assertEqual((names(after), month(after)), (["m1", "m2"], 292))
+        self.assertEqual(where(after), {"app-1": "m1", "web-1": "m1", "web-2": "m2", "web-3": "m2"})
 
     def test_zone_spread_counts_an_empty_zone(self) -> None:
         """Two replicas spread over zones keep a machine in each zone: a third zone with no pod counts as 0."""

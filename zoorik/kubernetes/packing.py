@@ -1,14 +1,14 @@
 """Packing: pods onto as few machines of a set as hold them, largest first, in two passes.
 
 The first pass places each pod on the first opened machine where the checker passes, and opens one more machine when
-none does, taking the zones in turn. The second pass places every pod again against that fixed set, so spread and
-anti-affinity count every machine of the set, empty ones included; a pod that no longer fits opens one more machine,
-and the pass runs again.
+none does, taking the zones in turn; in spread, a machine that waits to open counts as a zone, and not yet as a
+machine. The second pass places every pod again against that fixed set, so spread and anti-affinity count every machine
+of the set, empty ones included; a pod that no longer fits opens one more machine, and the pass runs again.
 """
 
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from zoorik.kubernetes.model import Machine, Pod, Resources
 from zoorik.kubernetes.placement import Board, Overhead, Placed, Rules, empty_room, largest, term_of
@@ -103,12 +103,13 @@ def pack(job: Job) -> Optional[Packing]:
     pods = order(job.pods, room)
     opener = Opener(job.candidates)
     opened = list(job.opened)
-    board = _board(job, (*job.others, *machines), opened)
+    waiting = frozenset(machine.name for machine in job.candidates)
+    board = _board(job, (*job.others, *machines), opened, waiting)
     for pod in pods:
         if _first_fit(board, pod, opened) is None and not _open(job, board, pod, opened, opener):
             return None
     while True:
-        board = _board(job, (*job.others, *opened), opened)
+        board = _board(job, (*job.others, *opened), opened, frozenset())
         failed = next((pod for pod in pods if _first_fit(board, pod, opened) is None), None)
         if failed is None:
             return Packing(tuple(opened), {pod.key: board.where[pod.key] for pod in pods})
@@ -116,9 +117,9 @@ def pack(job: Job) -> Optional[Packing]:
             return None
 
 
-def _board(job: Job, universe: Sequence[Machine], opened: Sequence[Machine]) -> Board:
-    """Make a pass's board: universe counted, opened open, and the fixed pods placed."""
-    board = Board(universe, job.overheads)
+def _board(job: Job, universe: Sequence[Machine], opened: Sequence[Machine], waiting: FrozenSet[str]) -> Board:
+    """Make a pass's board: universe counted, waiting to open or opened, and the fixed pods placed."""
+    board = Board(universe, job.overheads, waiting)
     for machine in opened:
         board.open(machine)
     for placed in job.fixed:

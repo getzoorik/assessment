@@ -1,8 +1,10 @@
 """The placement checker: one test for each rule of where Kubernetes would let a pod run."""
 
+import contextlib
 import unittest
 from dataclasses import replace
-from typing import Any, List, Optional, Sequence
+from typing import AbstractSet, Any, List, Optional, Sequence
+from unittest import mock
 
 from tests.unit.fleet import GIB, api_pod, disk, machine, placed, taint
 from zoorik.kubectl.objects import (
@@ -18,6 +20,7 @@ from zoorik.kubectl.objects import (
     Toleration,
 )
 from zoorik.kubectl.usage import MEBIBYTE
+from zoorik.kubernetes import placement
 from zoorik.kubernetes.catalogue import AZURE_DISK, EBS, PREMIUM, ULTRA
 from zoorik.kubernetes.model import UNBOUNDED, Machine, Pod
 from zoorik.kubernetes.placement import (
@@ -27,9 +30,12 @@ from zoorik.kubernetes.placement import (
     Board,
     Overhead,
     Room,
+    Selector,
     bound_to_one_node,
     empty_room,
     fits_machine,
+    mark_of,
+    marks,
     pod_request,
     pool_overhead,
     requests_of,
@@ -39,6 +45,7 @@ from zoorik.kubernetes.placement import (
 )
 
 NONE = Overhead({}, frozenset())
+NOTHING: AbstractSet[str] = frozenset()
 WEB = LabelSelector({"app": "web"}, ())
 
 
@@ -47,12 +54,13 @@ def fits(pod: Pod, target: Machine) -> bool:
     return fits_machine(pod, target, empty_room(target, NONE))
 
 
-def board(machines: Sequence[Machine], placed_pods: Sequence[Pod] = ()) -> Board:
-    """Make a board over machines, all open, with pods placed on their nodes."""
-    made = Board(machines, {each.pool: NONE for each in machines})
+def board(machines: Sequence[Machine], placed_pods: Sequence[Pod] = (), waiting: AbstractSet[str] = NOTHING) -> Board:
+    """Make a board over machines, all open but the waiting ones, with pods placed on their nodes."""
+    made = Board(machines, {each.pool: NONE for each in machines}, waiting)
     by_name = {each.name: each for each in machines}
     for each in machines:
-        made.open(each)
+        if each.name not in waiting:
+            made.open(each)
     for pod in placed_pods:
         made.place(pod, by_name[pod.node])
     return made
@@ -246,6 +254,49 @@ class SpreadTest(unittest.TestCase):
         made = board(machines, [web("web-1", "m1", zone), web("web-2", "m2", zone)])
         self.assertEqual(allowed(made, web("web-3", "m1", zone), machines), ["m3"])
 
+    def test_a_waiting_machine_is_a_zone_and_not_yet_a_machine(self) -> None:
+        """m2, in zone 2, may never open. A replica may join web-1 on m1 over machines: 1 + 1 - 1, with m1 alone.
+
+        Once m2 opens it is a machine with no replica: 1 + 1 - 0 is over the skew of 1. Over zones, zone 2 counts all
+        the while. It makes no odds whether the counts were first kept before m2 opened or after.
+        """
+        machines = [machine("m1", "zone-1"), machine("m2", "zone-2")]
+        for counted_first in (True, False):
+            with self.subTest(counted_first=counted_first):
+                over_machines, over_zones = (web("web-2", "m2", spread(key)) for key in (HOSTNAME, ZONE_LABEL))
+                made = board(machines, [web("web-1", "m1", spread(HOSTNAME))], {"m2"})
+                if counted_first:
+                    self.assertEqual(allowed(made, over_machines, machines), ["m1", "m2"])
+                self.assertEqual(allowed(made, over_zones, machines), ["m2"])
+                made.open(machines[1])
+                self.assertEqual(allowed(made, over_machines, machines), ["m2"])
+                self.assertEqual(allowed(made, over_zones, machines), ["m2"])
+                made.place(web("web-3", "m2", spread(HOSTNAME)), machines[1])
+                self.assertEqual(allowed(made, over_machines, machines), ["m1", "m2"])
+                self.assertEqual(allowed(made, over_zones, machines), ["m1", "m2"])
+
+    def test_a_waiting_machine_that_opens_is_counted_by_the_pods_that_may_run_there_alone(self) -> None:
+        """db-2 selects tier=db, which m3 hasn't: m3's opening adds no machine for it, so m1 stays at 1 + 1 - 1."""
+        machines = [machine("m1", labels={"tier": "db"}), machine("m3")]
+        made = board(machines, [web("db-1", "m1", spread(HOSTNAME))], {"m3"})
+        pod = web("db-2", "m1", spread(HOSTNAME), node_selector={"tier": "db"})
+        self.assertEqual(allowed(made, pod, machines), ["m1"])
+        made.open(machines[1])
+        self.assertEqual(allowed(made, pod, machines), ["m1"])
+
+    def test_only_pods_of_its_own_namespace_count(self) -> None:
+        """m2's one replica rules m2 out (1 + 1 - 0), however many pods of another namespace with its label m1 has.
+
+        They are placed before the counts are kept, and after.
+        """
+        machines = [machine("m1"), machine("m2")]
+        pod = web("web-2", "m1", spread(HOSTNAME))
+        other = replace(api_pod("web-1", labels={"app": "web"}), namespace="other")
+        made = board(machines, [placed(other, "m1"), web("web-1", "m2", spread(HOSTNAME))])
+        self.assertEqual(allowed(made, pod, machines), ["m1"])
+        made.place(placed(replace(other, name="web-2"), "m1"), machines[0])
+        self.assertEqual(allowed(made, pod, machines), ["m1"])
+
     def test_fewer_domains_than_min_domains_make_the_minimum_0(self) -> None:
         """Two zones hold a replica each; with minDomains 3 the global minimum is 0, so no zone takes a second."""
         machines = [machine("m1", "zone-1"), machine("m2", "zone-2")]
@@ -316,6 +367,14 @@ class PodAffinityTest(unittest.TestCase):
         apart = placed(api_pod("guard", anti_affinity=(term(WEB),)), "m1")
         self.assertEqual(allowed(made, apart, machines), ["m2"])
 
+    def test_a_pod_placed_after_the_rules_were_first_asked_counts(self) -> None:
+        """The guard may join either machine, until web-1 is placed on m1."""
+        machines = [machine("m1"), machine("m2")]
+        made, guard = board(machines), placed(api_pod("guard", anti_affinity=(term(WEB),)), "m1")
+        self.assertEqual(allowed(made, guard, machines), ["m1", "m2"])
+        made.place(placed(api_pod("web-1", labels={"app": "web"}), "m1"), machines[0])
+        self.assertEqual(allowed(made, guard, machines), ["m2"])
+
     def test_a_placed_pods_anti_affinity_keeps_others_from_its_machine(self) -> None:
         """The guard on m1 must not share its machine with web, so web goes to m2."""
         machines = [machine("m1"), machine("m2")]
@@ -344,6 +403,61 @@ class PodAffinityTest(unittest.TestCase):
         other = replace(api_pod("web-1", labels={"app": "web"}), namespace="other")
         made = board(machines, [placed(other, "m1")])
         self.assertEqual(allowed(made, placed(owner, "m1"), machines), ["m2"])
+
+
+def every_rule(app: str, other: str, node: str, number: int) -> Pod:
+    """Place a pod of app that spreads over zones, runs beside its own app's pods, and keeps off another app's."""
+    own, kept_off = LabelSelector({"app": app}, ()), LabelSelector({}, (Requirement("app", "In", (other,)),))
+    source = api_pod(
+        f"{app}-{number}",
+        labels={"app": app, "number": str(number)},
+        spread=(
+            SpreadConstraint(number + 1, ZONE_LABEL, "DoNotSchedule", own, None, None, None, ()),
+            SpreadConstraint(number + 1, HOSTNAME, "DoNotSchedule", kept_off, None, None, None, ()),
+            SpreadConstraint(number + 1, OS_LABEL, "DoNotSchedule", None, None, None, None, ()),
+        ),
+        affinity=(term(own, ZONE_LABEL), term(LabelSelector({}, (Requirement("app", "Exists", ()),)), OS_LABEL)),
+        anti_affinity=(term(kept_off), term(LabelSelector({"app": other, "number": "0"}, ()), ZONE_LABEL), term(None)),
+    )
+    return placed(source, node)
+
+
+class MarksTest(unittest.TestCase):
+    """The marks the board keeps its counts under, which change how many selectors a pod looks at and no rule."""
+
+    def test_the_rules_are_those_of_a_board_with_one_mark(self) -> None:
+        """Three apps with every kind of rule, whose selectors name a label by value, by expression or not at all.
+
+        Each pod's rules are the same after every pod placed, whether the counts were kept from the start or not.
+        """
+        machines = [machine(f"m{number}", f"zone-{number}") for number in range(3)]
+        apps = ("web", "api", "db")
+        pods = [
+            every_rule(app, apps[index - 1], f"m{(index + number) % 3}", number)
+            for number in range(3)
+            for index, app in enumerate(apps)
+        ]
+        rules = []
+        for one_mark in (False, True):
+            with contextlib.ExitStack() as patches:
+                if one_mark:
+                    patches.enter_context(mock.patch.object(placement, "marks", return_value=(None,)))
+                    patches.enter_context(mock.patch.object(placement, "mark_of", return_value=None))
+                rules.append([board(machines, pods[:count]).rules(pod) for count in range(10) for pod in pods])
+                made = board(machines)
+                for pod in pods:
+                    rules[-1].extend(made.rules(each) for each in pods)
+                    made.place(pod, machines[int(pod.node[1])])
+        self.assertEqual(rules[0], rules[1])
+        self.assertTrue(any(each.forbidden for each in rules[0]))
+
+    def test_every_selector_that_selects_a_pod_is_under_one_of_its_marks(self) -> None:
+        """A selector's mark is its first label by key; one with no label, or that selects nothing, has none."""
+        pod = api_pod("web-1", labels={"app": "web", "tier": "1"})
+        self.assertEqual(marks(pod), (None, ("app", "web"), ("tier", "1")))
+        named = Selector((("app", "web"), ("tier", "1")), ())
+        unnamed = Selector((), (Requirement("app", "In", ("web",)),))
+        self.assertEqual([mark_of(each) for each in (named, unnamed, None)], [("app", "web"), None, None])
 
 
 class MachineTest(unittest.TestCase):
