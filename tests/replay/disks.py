@@ -802,6 +802,27 @@ def no_ssm() -> DiskScenario:
     return aws_scenario("no-ssm", calls)
 
 
+def unreadable_records() -> DiskScenario:
+    """Assess three instances: one whose record has no network interfaces, one whose record names no root volume.
+
+    Each of these is named, and the third's pool takes its gp2, as the self-managed node's: a saving of 40.72. The cost
+    today is that gp2's 50.
+    """
+    items = [instance(number, "m6i.2xlarge", [("/dev/sdf", f"vol-0{number}")]) for number in (1, 2, 3)]
+    del items[1]["NetworkInterfaces"], items[2]["RootDeviceName"]
+    volumes = [root_volume(1), *(volume(f"vol-0{number}", "gp2", 500, 1500) for number in (1, 2, 3))]
+    printed = guest_output("V", [("vol-01", ["/data"])], {"/data": 100}, AWS_KERNEL)
+    calls = [
+        *region_reads(EU, items, volumes),
+        types_call(),
+        ssm_online(["i-01"]),
+        *ssm_read("i-01", printed),
+        *cloudwatch("vol-01", (6000, 6000, 600e6, 300e6)),
+        *ebs_prices(),
+    ]
+    return aws_scenario("unreadable-records", calls, (True,))
+
+
 SCENARIOS = (
     linux_vm(),
     shared_disk(),
@@ -823,4 +844,5 @@ SCENARIOS = (
     hour_without_maximum(),
     malformed_vm(),
     unreadable_rows(),
+    unreadable_records(),
 )

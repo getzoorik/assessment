@@ -20,6 +20,7 @@ from tests.replay.disks import (
 )
 from tests.replay.recording import Call
 from tests.replay.scenarios import (
+    ACCOUNT,
     AWS_SCOPE,
     AZURE_SCOPE,
     EU,
@@ -239,6 +240,37 @@ class AwsInventoryTest(CloudTestCase):
         calls = [*region_reads(EU, [item], [volume("vol-01", "gp2", 500, 1500)]), types_call(), ssm_online([])]
         (vm,) = self.read(calls)[0].vms
         self.assertEqual((vm.facts_note, vm.channel), ("c7g.large not listed in eu-west-1", NO_SSM))
+
+    def test_an_instance_whose_record_cannot_be_read_is_named(self) -> None:
+        """One has no network interfaces, another no id; both are counted, and the instance beside them is read."""
+        unread = [
+            {**instance(2, "m6i.2xlarge", [("/dev/sdf", "vol-02")]), "NetworkInterfaces": None},
+            {**instance(3, "m6i.2xlarge", []), "InstanceId": None},
+        ]
+        items = [instance(1, "m6i.2xlarge", [("/dev/sdf", "vol-01")]), *unread]
+        volumes = [volume("vol-01", "gp2", 500, 1500)]
+        inventory, _ = self.read([*region_reads(EU, items, volumes), types_call(), ssm_online(["i-01"])])
+        self.assertEqual([vm.name for vm in inventory.vms], ["i-01"])
+        named = (
+            NotAssessed(AWS, ACCOUNT, EU, "i-02", "its record can't be read: NetworkInterfaces is missing"),
+            NotAssessed(AWS, ACCOUNT, EU, "an instance with no id", "its record can't be read: InstanceId is missing"),
+        )
+        self.assertEqual(inventory.not_assessed, named)
+        self.assertEqual(inventory.read, (ScopeRead(EU, 3, 1),))
+
+    def test_an_instance_that_doesnt_name_its_root_volume_is_named(self) -> None:
+        """Its root volume can't be told from a data volume. One without volumes isn't named, nor is an EKS node."""
+        data = [("/dev/sdf", "vol-01")]
+        items = [
+            instance(1, "m6i.2xlarge", data, {"Name": "db"}),
+            {**instance(2, "m6i.2xlarge", []), "BlockDeviceMappings": []},
+            instance(3, "m6i.2xlarge", data, {"eks:cluster-name": "cluster-one"}),
+        ]
+        rootless = [{key: value for key, value in item.items() if key != "RootDeviceName"} for item in items]
+        inventory, runner = self.read(region_reads(EU, rootless, []))
+        named = NotAssessed(AWS, ACCOUNT, EU, "db", "its root volume is not named")
+        self.assertEqual(inventory.not_assessed, (named,))
+        self.assertEqual((inventory.vms, inventory.read, len(runner.runs)), ((), (ScopeRead(EU, 3, 0),), 2))
 
     def test_windows_instances_ask_nothing_of_systems_manager(self) -> None:
         """Only a Linux instance is read inside, so a region of Windows instances reads no agent list."""

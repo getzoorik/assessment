@@ -1,7 +1,8 @@
 """AWS's EC2 instances with data volumes, region by region, with each instance type's EBS limits.
 
 The nodes of EKS clusters are left out: the Kubernetes part counts them, so each cost is counted once. A node of a
-self-managed cluster that isn't EKS stays.
+self-managed cluster that isn't EKS stays. An instance whose record can't be read, or doesn't name its root volume, is
+named.
 """
 
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ CLUSTER_TAG = "kubernetes.io/cluster/"
 NAME_TAG = "Name"
 NO_VOLUME = "volume details not readable"
 NO_SSM = "Systems Manager does not manage it (no SSM agent reporting)"
+NO_ID = "an instance with no id"
+NO_ROOT = "its root volume is not named"
 
 
 @dataclass(frozen=True)
@@ -36,7 +39,7 @@ class RegionReads:
 
 @dataclass(frozen=True)
 class RegionInventory:
-    """One region's instances with data volumes, those it couldn't tell apart from EKS nodes, and what it held."""
+    """One region's instances with data volumes, those it names with the reason, and what it held."""
 
     vms: Tuple[Vm, ...]
     not_assessed: Tuple[NotAssessed, ...]
@@ -62,7 +65,7 @@ class AwsInventory:
         )
         return Inventory(
             vms=tuple(vm for region in regions for vm in region.vms),
-            not_assessed=tuple(unsure for region in regions for unsure in region.not_assessed),
+            not_assessed=tuple(named for region in regions for named in region.not_assessed),
             read=tuple(region.read for region in regions),
             unread=unread,
             names={},
@@ -72,11 +75,20 @@ class AwsInventory:
         """Read one region's instances and volumes, and what each instance type allows and Systems Manager reaches."""
         instances = self._cli.instances(region)
         volumes = {volume.id: volume for volume in self._cli.volumes(region)}
-        kept, unsure = self._without_eks_nodes(region, [instance for instance in instances if has_data(instance)])
+        others, named = self._without_eks_nodes(region, [each for each in instances.read if has_data(each)])
+        kept = [instance for instance in others if instance.root_device is not None]
+        named += [self._named(region, instance_name(each), NO_ROOT) for each in others if each.root_device is None]
+        for row in instances.unreadable:
+            named.append(self._named(region, row.record.known_text("InstanceId") or NO_ID, row.reason))
         reads = RegionReads(self._scope.account, region, volumes, self._types(region, kept))
         channels = self._channels(region, kept)
         vms = tuple(make_vm(reads, instance, channels.get(instance.id)) for instance in kept)
-        return RegionInventory(vms, tuple(unsure), ScopeRead(region, len(instances), len(volumes)))
+        counted = ScopeRead(region, len(instances.read) + len(instances.unreadable), len(volumes))
+        return RegionInventory(vms, tuple(named), counted)
+
+    def _named(self, region: str, name: str, reason: str) -> NotAssessed:
+        """Name an instance of a region with the reason it isn't assessed."""
+        return NotAssessed(AWS, self._scope.account, region, name, reason)
 
     def _without_eks_nodes(
         self, region: str, instances: Sequence[Ec2Instance]
@@ -96,7 +108,7 @@ class AwsInventory:
                 eks = self._cli.cluster_names(region)
             except AssessmentError as error:
                 reason = f"could not tell whether they are EKS nodes: {error}"
-                unsure.append(NotAssessed(AWS, self._scope.account, region, instance_name(instance), reason))
+                unsure.append(self._named(region, instance_name(instance), reason))
                 continue
             if not any(cluster in eks for cluster in clusters):
                 kept.append(instance)
@@ -123,7 +135,7 @@ class AwsInventory:
 
 
 def has_data(instance: Ec2Instance) -> bool:
-    """Tell whether the instance has data volumes: an attached EBS volume besides its root volume."""
+    """Tell whether the instance has an EBS volume besides its root volume, or any where that isn't named."""
     return any(attached.device != instance.root_device for attached in instance.volumes)
 
 

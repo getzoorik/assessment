@@ -205,7 +205,7 @@ class EksDirect:
             instances = self.cli.instances(self.record.region)
         except AssessmentError as error:
             return ClusterRead(snapshot, f"could not read its EC2 instance: {error}")
-        return ClusterRead(snapshot, {instance.id: instance for instance in instances})
+        return ClusterRead(snapshot, {instance.id: instance for instance in instances.read})
 
 
 class EksSource:

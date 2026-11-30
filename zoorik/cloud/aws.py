@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
-from zoorik.cloud.fields import Record, parse_json, texts_of
+from zoorik.cloud.fields import Listed, Record, listed, parse_json, texts_of
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
     AccessDenied,
@@ -122,7 +122,8 @@ class Ec2Instance:
     tags: Optional[Mapping[str, str]]
     # Such as spot or capacity-block; AWS leaves it out for an on-demand instance.
     lifecycle: Optional[str]
-    root_device: str
+    # None when its record doesn't name its root device.
+    root_device: Optional[str]
     volumes: Tuple[AttachedVolume, ...]
     interfaces: int
 
@@ -226,7 +227,7 @@ class AwsCli:
         self._temp_root = host.temp_root
         self._started = started
         self._cluster_names: Memo[str, Tuple[str, ...]] = Memo(self._read_cluster_names)
-        self._instances: Memo[str, Tuple[Ec2Instance, ...]] = Memo(self._read_instances)
+        self._instances: Memo[str, Listed[Ec2Instance]] = Memo(self._read_instances)
         self._instance_types: Memo[str, Dict[str, InstanceType]] = Memo(self._read_instance_types)
         self._type_zones: Memo[str, Dict[str, Tuple[str, ...]]] = Memo(self._read_type_zones)
 
@@ -263,7 +264,7 @@ class AwsCli:
         self._cli.run(["aws", "eks", "update-kubeconfig", "--name", cluster, "--kubeconfig", path, "--region", region])
         return path
 
-    def instances(self, region: str) -> Tuple[Ec2Instance, ...]:
+    def instances(self, region: str) -> Listed[Ec2Instance]:
         """Read the instances of a region that hold their volumes; read once per run, for both parts."""
         return self._instances.get(region)
 
@@ -405,14 +406,13 @@ class AwsCli:
         answer = self._cli.read(["aws", "eks", "list-clusters", "--region", region])
         return tuple(sorted(Record(answer, "aws eks list-clusters").texts("clusters")))
 
-    def _read_instances(self, region: str) -> Tuple[Ec2Instance, ...]:
+    def _read_instances(self, region: str) -> Listed[Ec2Instance]:
         """Read the instances of a region that hold their volumes: pending, running, stopping or stopped."""
         answer = self._cli.read(["aws", "ec2", "describe-instances", "--filters", LIVE_STATES, "--region", region])
-        return tuple(
-            _instance(instance)
-            for reservation in Record(answer, "aws ec2 describe-instances").records("Reservations")
-            for instance in reservation.records("Instances")
-        )
+        reservations = Record(answer, "aws ec2 describe-instances").records("Reservations")
+        lists = listed(reservations, lambda reservation: reservation.records("Instances"))
+        found = listed((record for records in lists.read for record in records), _instance)
+        return Listed(found.read, (*lists.unreadable, *found.unreadable))
 
     def _read_instance_types(self, region: str) -> Dict[str, InstanceType]:
         """Read every instance type of a region."""
@@ -444,20 +444,25 @@ def _decimal(record: Record, key: str) -> float:
 def _instance(record: Record) -> Ec2Instance:
     """Read one instance of aws ec2 describe-instances."""
     tags = record.optional_records("Tags")
+    volumes = [_attached_volume(mapping) for mapping in record.optional_records("BlockDeviceMappings") or ()]
     return Ec2Instance(
         id=record.text("InstanceId"),
         instance_type=record.text("InstanceType"),
         state=record.record("State").text("Name"),
         platform=record.optional_text("Platform"),
-        tags=None if tags is None else {tag.text("Key"): tag.text("Value") for tag in tags},
+        tags=None if tags is None else {tag.text("Key"): tag.optional_text("Value") or "" for tag in tags},
         lifecycle=record.optional_text("InstanceLifecycle"),
-        root_device=record.text("RootDeviceName"),
-        volumes=tuple(
-            AttachedVolume(mapping.text("DeviceName"), mapping.record("Ebs").text("VolumeId"))
-            for mapping in record.records("BlockDeviceMappings")
-        ),
+        root_device=record.optional_text("RootDeviceName"),
+        volumes=tuple(volume for volume in volumes if volume is not None),
         interfaces=len(record.records("NetworkInterfaces")),
     )
+
+
+def _attached_volume(record: Record) -> Optional[AttachedVolume]:
+    """Read one block device mapping of an instance; None for one that maps no EBS volume."""
+    ebs = record.optional_record("Ebs")
+    volume = None if ebs is None else ebs.optional_text("VolumeId")
+    return None if volume is None else AttachedVolume(record.text("DeviceName"), volume)
 
 
 def _volume(record: Record) -> EbsVolume:

@@ -9,6 +9,7 @@ from tests.unit.clis import CloudTestCase, answer, az
 from tests.unit.test_collect import INSTANCES, karpenter, managed, node, provider, snapshot
 from zoorik.cloud.aws import AwsCli, EksCluster
 from zoorik.cloud.azure import AzureCli
+from zoorik.cloud.fields import Listed, Record, Unreadable
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, ApiUnreachable
@@ -104,9 +105,10 @@ class EksDirectTest(unittest.TestCase):
     """EksDirect."""
 
     def setUp(self) -> None:
-        """Answer the region's instances with INSTANCES."""
+        """Answer the region's instances with INSTANCES, beside one whose record can't be read."""
         self.cli = mock.create_autospec(AwsCli, instance=True)
-        self.cli.instances.return_value = INSTANCES
+        unreadable = Unreadable(Record({"InstanceId": "i-09"}, "Instances[0]"), "its record can't be read")
+        self.cli.instances.return_value = Listed(INSTANCES, (unreadable,))
 
     def target(self, api: DirectKubeApi, public: Optional[bool] = True) -> EksDirect:
         """Make a cluster read through api, whose endpoint is public, private only, or not said."""

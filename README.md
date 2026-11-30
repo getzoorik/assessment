@@ -375,7 +375,7 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size with fewer than 8 data-disk slots;
-  - on AWS, an instance type that isn't Nitro, because each volume must be an NVMe device named by its volume id;
+  - on AWS, an instance whose record doesn't name its root volume, or an instance type that isn't Nitro, because each volume must be an NVMe device named by its volume id;
   - disk usage not read, for example because you answered no, the VM is not running, or Systems Manager doesn't manage the instance;
   - not enough free data-disk slots to build the pool beside today's disks;
   - no metrics, or no list price, for the disks the pool replaces;

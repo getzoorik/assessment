@@ -156,6 +156,19 @@ class DisksFiguresTest(unittest.TestCase):
         saving = saving_of(result_of("self-managed-node"), "i-01")
         self.assertEqual((saving.pool_gb, saving.pool_cost, saving.today, saving.monthly), (116, 9.28, 50.0, 40.72))
 
+    def test_an_instance_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """One instance saves 50 - 9.28 = 40.72 and two are named; page 1 rounds the pool to 9, so it saves 41."""
+        result = result_of("unreadable-records")
+        self.assertEqual(saving_of(result, "i-01").monthly, 40.72)
+        self.assertEqual((result.today, result.saving, result.after), (50, 41, 9))
+        self.assertEqual(
+            [(vm.name, vm.reason) for vm in result.not_assessed],
+            [
+                ("i-03", "its root volume is not named"),
+                ("i-02", "its record can't be read: NetworkInterfaces is missing"),
+            ],
+        )
+
     def test_gp2_gp3_and_io1_volumes_go_on_one_gp3_pool(self) -> None:
         """Two 252 GiB gp3 volumes at 156 MiB/s, 42.80, against 420 of volumes: 377.20."""
         saving = saving_of(result_of("ebs-types"), "i-01")

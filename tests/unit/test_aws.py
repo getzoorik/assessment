@@ -27,6 +27,14 @@ from zoorik.errors import AccessDenied, NotSignedIn, UnexpectedResponse
 SIGNED_OUT = 'Unable to locate credentials. You can configure credentials by running "aws configure".'
 IDENTITY = aws("sts", "get-caller-identity", "--region", "us-east-1")
 REGIONS = aws("ec2", "describe-regions", "--query", "Regions[].RegionName", "--region", "us-east-1")
+INSTANCES = aws(
+    "ec2",
+    "describe-instances",
+    "--filters",
+    "Name=instance-state-name,Values=pending,running,stopping,stopped",
+    "--region",
+    "eu-west-1",
+)
 
 
 def instance(instance_id: str, **changes: object) -> Dict[str, object]:
@@ -149,16 +157,10 @@ class Ec2Test(CloudTestCase):
         """Tags, Platform and InstanceLifecycle, which AWS leaves out where they don't apply, read as None."""
         tagged = instance("i-one", Tags=[{"Key": "Name", "Value": "web"}], Platform="windows", InstanceLifecycle="spot")
         reservations = {"Reservations": [{"Instances": [tagged]}, {"Instances": [instance("i-two")]}]}
-        argv = aws(
-            "ec2",
-            "describe-instances",
-            "--filters",
-            "Name=instance-state-name,Values=pending,running,stopping,stopped",
-            "--region",
-            "eu-west-1",
-        )
-        host, _ = self.host([answer(argv, reservations)])
-        first, second = AwsCli(host, StartedCommands()).instances("eu-west-1")
+        host, _ = self.host([answer(INSTANCES, reservations)])
+        found = AwsCli(host, StartedCommands()).instances("eu-west-1")
+        self.assertEqual(found.unreadable, ())
+        first, second = found.read
         self.assertEqual((first.tags, first.platform, first.lifecycle), ({"Name": "web"}, "windows", "spot"))
         self.assertEqual(
             second,
@@ -177,18 +179,39 @@ class Ec2Test(CloudTestCase):
 
     def test_instances_are_read_once_per_region(self) -> None:
         """Both parts ask for a region's instances, and the region is read once."""
-        argv = aws(
-            "ec2",
-            "describe-instances",
-            "--filters",
-            "Name=instance-state-name,Values=pending,running,stopping,stopped",
-            "--region",
-            "eu-west-1",
-        )
-        host, runner = self.host([answer(argv, {"Reservations": [{"Instances": [instance("i-one")]}]})])
+        host, runner = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [instance("i-one")]}]})])
         cli = AwsCli(host, StartedCommands())
         self.assertEqual(cli.instances("eu-west-1"), cli.instances("eu-west-1"))
         self.assertEqual(len(runner.runs), 1)
+
+    def test_what_an_instance_leaves_out_is_read_as_none(self) -> None:
+        """A root device it doesn't name, a tag with no value, and a mapping of no EBS volume; or no mappings at all."""
+        mappings = [
+            {"DeviceName": "/dev/xvda", "Ebs": {"VolumeId": "vol-root"}},
+            {"DeviceName": "/dev/sdb", "VirtualName": "ephemeral0"},
+            {"DeviceName": "/dev/sdc", "Ebs": {"Status": "attaching"}},
+        ]
+        odd = instance("i-one", RootDeviceName=None, Tags=[{"Key": "Name"}], BlockDeviceMappings=mappings)
+        bare = instance("i-two", BlockDeviceMappings=None)
+        host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [odd, bare]}]})])
+        first, second = AwsCli(host, StartedCommands()).instances("eu-west-1").read
+        self.assertEqual((first.root_device, first.tags), (None, {"Name": ""}))
+        self.assertEqual((first.volumes, second.volumes), ((AttachedVolume("/dev/xvda", "vol-root"),), ()))
+
+    def test_an_instance_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """So does a reservation without its instances: the first and the third of three instances are read."""
+        odd = instance("i-two", NetworkInterfaces=None)
+        reservations = [{"Instances": [instance("i-one"), odd]}, {}, {"Instances": [instance("i-three")]}]
+        host, _ = self.host([answer(INSTANCES, {"Reservations": reservations})])
+        found = AwsCli(host, StartedCommands()).instances("eu-west-1")
+        self.assertEqual([each.id for each in found.read], ["i-one", "i-three"])
+        self.assertEqual(
+            [(row.record.known_text("InstanceId"), row.reason) for row in found.unreadable],
+            [
+                ("", "its record can't be read: Instances is missing"),
+                ("i-two", "its record can't be read: NetworkInterfaces is missing"),
+            ],
+        )
 
     def test_volumes_are_read(self) -> None:
         """IOPS and throughput are None where the volume type has none."""
