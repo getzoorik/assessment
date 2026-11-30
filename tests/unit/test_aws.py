@@ -20,6 +20,7 @@ from zoorik.cloud.aws import (
     Ec2Instance,
     EksCluster,
     Invocation,
+    PoolInstance,
     PriceDimension,
     SpotPrice,
 )
@@ -294,6 +295,50 @@ class Ec2Test(CloudTestCase):
                 interfaces=1,
             ),
         )
+
+    def test_the_running_instances_of_pools_are_read(self) -> None:
+        """Only they are asked for, by the tags of what started them; a record that can't be read is left out."""
+        argv = aws(
+            "ec2",
+            "describe-instances",
+            "--filters",
+            "Name=instance-state-name,Values=running",
+            "Name=tag-key,Values=eks:nodegroup-name,karpenter.sh/nodepool,aws:autoscaling:groupName",
+            "--region",
+            EU,
+        )
+        tags = [{"Key": "eks:nodegroup-name", "Value": "apps"}, {"Key": "team"}]
+        launched = "2026-01-05T08:00:00+00:00"
+        records = [
+            instance("i-one", Tags=tags, LaunchTime=launched, InstanceLifecycle="spot"),
+            instance("i-two", Tags=tags),
+            instance("i-three", Tags=tags, LaunchTime=launched, InstanceType="m5.xlarge"),
+        ]
+        reservations = [{"Instances": records[:2]}, {"OwnerId": "none"}, {"Instances": records[2:]}]
+        host, _ = self.host([answer(argv, {"Reservations": reservations})])
+        read = {"eks:nodegroup-name": "apps", "team": ""}
+        self.assertEqual(
+            AwsCli(host, StartedCommands()).pool_instances(EU),
+            [
+                PoolInstance("i-one", "m5.large", "spot", launched, read),
+                PoolInstance("i-three", "m5.xlarge", None, launched, read),
+            ],
+        )
+
+    def test_the_instances_auto_scaling_groups_have_in_service_are_named(self) -> None:
+        """Those in a warm pool, starting, set aside or leaving aren't in service; a record that can't be read isn't."""
+        states = ("InService", "Warmed:Running", "Pending:Wait", "Standby", "Terminating:Wait")
+        members: List[Dict[str, object]] = [
+            {"InstanceId": f"i-{index}", "LifecycleState": state} for index, state in enumerate(states)
+        ]
+        groups = [
+            {"AutoScalingGroupName": "asg-one", "Instances": [*members, {"InstanceId": "i-odd"}]},
+            {"AutoScalingGroupName": "asg-two"},
+            {"AutoScalingGroupName": "asg-three", "Instances": [{"InstanceId": "i-9", "LifecycleState": "InService"}]},
+        ]
+        argv = aws("autoscaling", "describe-auto-scaling-groups", "--region", EU)
+        host, _ = self.host([answer(argv, {"AutoScalingGroups": groups})])
+        self.assertEqual(AwsCli(host, StartedCommands()).in_service(EU), {"i-0", "i-9"})
 
     def test_instances_are_read_once_per_region(self) -> None:
         """Both parts ask for a region's instances, and the region is read once."""

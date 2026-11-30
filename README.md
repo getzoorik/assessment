@@ -89,6 +89,10 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 - **EKS:** the cluster's tags, Kubernetes version, upgrade policy and control plane tier, from `aws eks describe-cluster`; the support of each Kubernetes version, from `aws eks describe-cluster-versions`; and, only for a cluster with a provisioned control plane, 14 days of the size of its database, from CloudWatch (`etcd_mvcc_db_total_size_in_use_in_bytes`, each hour's Maximum);
 - the list price of each fee in the cluster's region, from the same price lists.
 
+**The machines of each cluster's own pools,** after its nodes:
+- **AKS:** the VMs and scale-set instances of the cluster's node resource group that carry a pool's name, from Azure Resource Graph (id, size, power state, provisioning state, when each was created, priority and pool). The node resource group, and which pools keep stopped machines, come from the same `az aks list`;
+- **EKS:** the region's running instances that a node group, a NodePool or an Auto Scaling group started, from `aws ec2 describe-instances` (id, type, how each is bought, when it was started, and tags); and, only when one of an Auto Scaling group has no node, which instances those groups have in service, from `aws autoscaling describe-auto-scaling-groups`.
+
 ### Disks
 
 The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once.
@@ -224,6 +228,7 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 - for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
 - for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricStatistics`;
 - for the clusters' fees, `eks:DescribeClusterVersions`; for a cluster with a provisioned control plane, also `cloudwatch:ListMetrics` and `cloudwatch:GetMetricData`;
+- for the machines of Auto Scaling groups that never joined their cluster, `autoscaling:DescribeAutoScalingGroups`;
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
 - an EKS access entry for the identity on each cluster.
@@ -330,6 +335,10 @@ No step above changes these. Each is its own row, at list prices over 730 hours 
 **Support fees.**
 - **EKS:** a cluster whose Kubernetes version is in extended support, as EKS lists its versions on the day of the run, and whose upgrade policy keeps it there, pays the extended support fee. Upgrading to a version in standard support ends it.
 - **AKS:** a cluster on the Premium tier with long-term support pays the Premium tier's price less the Standard tier's, whatever its version. On a version in community support, it can leave long-term support and move to the Standard tier.
+
+**Machines that never joined, clusters with no apps.** The report states the assumption beside the figure: nobody plans to use these clusters.
+- **A machine that never joined** is a running machine of one of the cluster's own pools, node groups or Auto Scaling groups that started an hour or more ago and has no node. It counts at its own list price, without its disk. A machine in a warm pool, or in the middle of a change, isn't counted. Named instead: the machines of a cluster with a change running on it, or with a node that doesn't say which machine it is, and those of an AKS pool that keeps stopped machines, which may be starting.
+- **A cluster with no apps** runs only the platform's own pods (those of `kube-system` and of the clouds' add-ons), DaemonSets' pods and static pods. Outside the platform's namespaces it keeps no ReplicaSet or Job of a controller's, no volume claim and no HorizontalPodAutoscaler, so an app at zero copies isn't taken for none. It counts whole: its machines as the steps above leave them, and what it pays for itself. No other row of this section counts it. A cluster whose volume claims or HorizontalPodAutoscalers couldn't be read is named.
 
 ### Disks
 

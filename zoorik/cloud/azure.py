@@ -109,9 +109,23 @@ MANAGED_GROUPS_QUERY = """resourcecontainers
 | project subscriptionId, name, managedBy
 | order by subscriptionId asc, name asc"""
 RESOURCE_GROUP_TYPE = "microsoft.resources/subscriptions/resourcegroups"
+# A pool with one of these settings keeps machines it doesn't run, stopped, instead of deleting them.
+STOP_SETTINGS = ("scaleDownMode", "scaleSetEvictionPolicy")
+STOPS = "Deallocate"
 CONTAINERS_QUERY = f"""resourcecontainers
 | where type in~ ('microsoft.resources/subscriptions', '{RESOURCE_GROUP_TYPE}')
 | project id, type, subscriptionId, name, tags, offer = tostring(properties.subscriptionPolicies.quotaId)
+| order by id asc"""
+# AKS tags each VM of its pools with the pool's name, and node auto-provisioning with its NodePool's too.
+POOL_VMS_QUERY = """computeresources
+| where type =~ 'microsoft.compute/virtualmachinescalesets/virtualmachines'
+| union (resources | where type =~ 'microsoft.compute/virtualmachines')
+| where resourceGroup =~ {group} and isnotempty(tags['aks-managed-poolName'])
+| project id, size = tostring(properties.hardwareProfile.vmSize),
+    power = tostring(properties.extended.instanceView.powerState.code),
+    state = tostring(properties.provisioningState), created = tostring(properties.timeCreated),
+    priority = tostring(properties.priority),
+    pool = tostring(tags['aks-managed-poolName']), nodePool = tostring(tags['karpenter.sh_nodepool'])
 | order by id asc"""
 
 
@@ -190,6 +204,11 @@ class AksCluster:
     machines: int
     # Its provisioningState and each of its pools', such as Succeeded; "" for one that isn't given.
     states: Tuple[str, ...]
+    # The resource group its machines are in; "" when not given.
+    node_group: str
+    # Its pools that keep stopped machines, which they may start again: those they don't need (scaleDownMode), or those
+    # on spot that Azure took back (scaleSetEvictionPolicy).
+    stopping_pools: FrozenSet[str]
 
 
 @dataclass(frozen=True)
@@ -262,6 +281,24 @@ class Container:
     tags: Mapping[str, str]
     # A subscription's offer, such as MSDNDevTest_2014-09-01; "" for a resource group.
     offer: str
+
+
+@dataclass(frozen=True)
+class PoolVm:
+    """A VM of an AKS cluster's pools: an instance of a scale set, or a VM of its own."""
+
+    id: str
+    size: str
+    # Such as PowerState/running; "" when Azure doesn't report it.
+    power: str
+    # Its provisioningState, such as Succeeded or Deleting.
+    state: str
+    # When it was created, in UTC.
+    created: str
+    # Spot for a machine on spot.
+    priority: str
+    # Its pool, or the NodePool of node auto-provisioning it was made for.
+    pool: str
 
 
 @dataclass(frozen=True)
@@ -491,6 +528,11 @@ class AzureCli:
         """Read the subscriptions and their resource groups, with their tags; one that can't be read is left out."""
         return list(listed(self._graph(CONTAINERS_QUERY, subscriptions), _container).read)
 
+    def pool_vms(self, subscription: str, group: str) -> List[PoolVm]:
+        """Read the VMs of an AKS cluster's pools, in its node resource group; one that can't be read is left out."""
+        query = POOL_VMS_QUERY.format(group=json.dumps(group))
+        return list(listed(self._graph(query, [subscription]), _pool_vm).read)
+
     def run_shell_script(self, vm: str, script: str) -> str:
         """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""
         self._started.run_command(vm)
@@ -623,6 +665,8 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         support_plan=record.optional_text("supportPlan") or "",
         machines=sum(pool.optional_integer("count") or 0 for pool in pools),
         states=tuple(each.optional_text("provisioningState") or "" for each in (record, *pools)),
+        node_group=record.optional_text("nodeResourceGroup") or "",
+        stopping_pools=frozenset(pool.known_text("name") for pool in pools if _keeps_stopped(pool)),
     )
 
 
@@ -633,6 +677,11 @@ def _aks_sku(record: Optional[Record]) -> AksSku:
     return AksSku(record.optional_text("name") or "", record.optional_text("tier") or "")
 
 
+def _keeps_stopped(pool: Record) -> bool:
+    """Tell whether an AKS pool keeps machines it doesn't run, stopped."""
+    return any(pool.optional_text(setting) == STOPS for setting in STOP_SETTINGS)
+
+
 def _container(row: Record) -> Container:
     """Read one subscription or resource group row of Resource Graph."""
     return Container(
@@ -641,6 +690,19 @@ def _container(row: Record) -> Container:
         name=row.text("name"),
         tags=row.known_texts("tags"),
         offer=row.optional_text("offer") or "",
+    )
+
+
+def _pool_vm(row: Record) -> PoolVm:
+    """Read one VM row of an AKS cluster's pools."""
+    return PoolVm(
+        id=row.text("id"),
+        size=row.text("size"),
+        power=row.text("power"),
+        state=row.text("state"),
+        created=row.text("created"),
+        priority=row.text("priority"),
+        pool=row.text("nodePool") or row.text("pool"),
     )
 
 

@@ -61,7 +61,8 @@ zoorik/
                    machines and pods), placement.py (where a pod may run), packing.py, catalogue.py (the machine
                    types a region offers), allocatable.py (what a type the cluster doesn't run gives its pods),
                    shares.py, model.py, assessment.py and steps/ (the saving steps, in order); facts.py, azure_facts.py
-                   and aws_facts.py (what a cluster pays for itself) and fees.py (the fees it could do without)
+                   and aws_facts.py (what a cluster pays for itself), fees.py (the fees it could do without), and
+                   unjoined.py, azure_unjoined.py and aws_unjoined.py (machines with no node, clusters with no apps)
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
                    inside a VM), pools.py, model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
@@ -136,6 +137,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `KubeApi`: one cluster's objects and usage | `zoorik/kubectl/api.py` |
 | `MachinePrices`: a machine type's hourly list price | `zoorik/pricing/machines.py` |
 | `MachineCatalogue`: the machine types a region offers | `zoorik/kubernetes/catalogue.py` |
+| `PoolMachines`: a cluster's machines with no node | `zoorik/kubernetes/unjoined.py` |
 | `VmInventory`: the VMs and their data disks | `zoorik/disks/assessment.py` |
 | `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |
 | `DiskMetrics`: a disk's busiest minute of each hour | `zoorik/disks/metrics.py` |

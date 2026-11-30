@@ -1,0 +1,44 @@
+"""AKS clusters' machines that never joined: VMs of a cluster's pools, in its node resource group, with no node."""
+
+from typing import List, Sequence, Union
+
+from zoorik.cloud.azure import AksCluster, AzureCli, PoolVm
+from zoorik.errors import AssessmentError
+from zoorik.kubectl.objects import Node
+from zoorik.kubernetes.azure_facts import ENDED
+from zoorik.kubernetes.unjoined import PoolMachine, had_time, without_node
+from zoorik.pricing.machines import Capacity
+from zoorik.system.clock import Clock
+
+RUNNING = "PowerState/running"
+SPOT = "Spot"
+# A stopped machine that starts again keeps the time it was created, so it can't be told from one that never joined.
+MAY_BE_STARTING = "a pool that stops its machines may be starting them"
+
+
+def pool_machine(vm: PoolVm, record: AksCluster) -> PoolMachine:
+    """Give a VM of a cluster's pools; one of a pool that keeps stopped machines can't be counted."""
+    if vm.pool in record.stopping_pools:
+        return PoolMachine(vm.id.lower(), vm.pool, vm.size, None, MAY_BE_STARTING)
+    capacity = Capacity.SPOT if vm.priority == SPOT else Capacity.REGULAR
+    return PoolMachine(vm.id.lower(), vm.pool, vm.size, capacity, "")
+
+
+class AksMachines:
+    """The machines of one AKS cluster's pools."""
+
+    def __init__(self, cli: AzureCli, clock: Clock, record: AksCluster) -> None:
+        """Read record's machines through cli; clock tells how long each has run."""
+        self._cli = cli
+        self._clock = clock
+        self._record = record
+
+    def unjoined(self, nodes: Sequence[Node]) -> Union[List[PoolMachine], str]:
+        """Read those that run, whose last change has ended, and that have none of nodes after an hour or more."""
+        now = self._clock.now()
+        try:
+            vms = self._cli.pool_vms(self._record.subscription, self._record.node_group)
+        except AssessmentError as error:
+            return f"VMs not readable: {error}"
+        up = [vm for vm in vms if vm.power == RUNNING and vm.state in ENDED and had_time(vm.created, now)]
+        return without_node([pool_machine(vm, self._record) for vm in up], nodes)

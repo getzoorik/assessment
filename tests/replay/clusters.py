@@ -37,6 +37,8 @@ AKS = AksCluster(
     support_plan="KubernetesOfficial",
     machines=1,
     states=("Succeeded", "Succeeded"),
+    node_group="nodes-one",
+    stopping_pools=frozenset(),
 )
 # The API server adds these to every pod that doesn't tolerate the two taints itself.
 DEFAULT_TOLERATIONS = [

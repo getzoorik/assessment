@@ -85,6 +85,12 @@ STANDARD_TIER = "standard"
 # Where EKS keeps the metrics of its control planes, and the one of what their database (etcd) holds.
 EKS_METRICS = "AWS/EKS"
 DATABASE_SIZE = "etcd_mvcc_db_total_size_in_use_in_bytes"
+# What started an instance for a cluster tags it with its own name under one of these: a managed node group, Karpenter
+# or EKS Auto Mode, or an Auto Scaling group, which a node group's instances are in too.
+POOL_TAGS = ("eks:nodegroup-name", "karpenter.sh/nodepool", "aws:autoscaling:groupName")
+RUNNING_ONLY = "Name=instance-state-name,Values=running"
+# The state of an Auto Scaling group's instance that is at work, not waiting in its warm pool, starting or leaving.
+IN_SERVICE = "InService"
 SPOT_PRODUCT = "Linux/UNIX"
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
@@ -142,6 +148,19 @@ class Ec2Instance:
     root_device: Optional[str]
     volumes: Tuple[AttachedVolume, ...]
     interfaces: int
+
+
+@dataclass(frozen=True)
+class PoolInstance:
+    """One running EC2 instance that a node pool, a node group or an Auto Scaling group started."""
+
+    id: str
+    instance_type: str
+    # Such as spot or capacity-block; AWS leaves it out for an on-demand instance.
+    lifecycle: Optional[str]
+    # When it was last started, in UTC.
+    launched: str
+    tags: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -296,6 +315,21 @@ class AwsCli:
         argv += ["--start-time", utc_text(window.start), "--end-time", utc_text(window.end), "--region", region]
         results = Record(self._cli.read(argv), "aws cloudwatch get-metric-data").records("MetricDataResults")
         return [value for result in results for value in result.numbers("Values")]
+
+    def pool_instances(self, region: str) -> List[PoolInstance]:
+        """Read a region's running instances that have one of POOL_TAGS; one that can't be read is left out."""
+        tagged = f"Name=tag-key,Values={','.join(POOL_TAGS)}"
+        argv = ["aws", "ec2", "describe-instances", "--filters", RUNNING_ONLY, tagged, "--region", region]
+        reservations = Record(self._cli.read(argv), "aws ec2 describe-instances").records("Reservations")
+        lists = listed(reservations, lambda reservation: reservation.records("Instances"))
+        return list(listed((record for records in lists.read for record in records), _pool_instance).read)
+
+    def in_service(self, region: str) -> FrozenSet[str]:
+        """Name the instances that a region's Auto Scaling groups have in service."""
+        answer = self._cli.read(["aws", "autoscaling", "describe-auto-scaling-groups", "--region", region])
+        groups = Record(answer, "aws autoscaling describe-auto-scaling-groups").records("AutoScalingGroups")
+        members = listed((each for group in groups for each in group.optional_records("Instances") or ()), _member)
+        return frozenset(name for name, state in members.read if state == IN_SERVICE)
 
     def write_kubeconfig(self, region: str, cluster: str) -> str:
         """Write the cluster's kubeconfig to the run's temporary folder, and give its path."""
@@ -485,6 +519,22 @@ def _hourly_maximum(index: int, dimension: Mapping[str, str]) -> Dict[str, objec
     """Ask CloudWatch for the database size's Maximum of each hour, of the series with one dimension."""
     metric = {"Namespace": EKS_METRICS, "MetricName": DATABASE_SIZE, "Dimensions": [dimension]}
     return {"Id": f"size{index}", "MetricStat": {"Metric": metric, "Period": CLOUDWATCH_PERIOD, "Stat": "Maximum"}}
+
+
+def _pool_instance(record: Record) -> PoolInstance:
+    """Read one tagged instance of aws ec2 describe-instances."""
+    return PoolInstance(
+        id=record.text("InstanceId"),
+        instance_type=record.text("InstanceType"),
+        lifecycle=record.optional_text("InstanceLifecycle"),
+        launched=record.text("LaunchTime"),
+        tags={tag.text("Key"): tag.optional_text("Value") or "" for tag in record.records("Tags")},
+    )
+
+
+def _member(record: Record) -> Tuple[str, str]:
+    """Read one instance of an Auto Scaling group: its id and its lifecycle state."""
+    return record.text("InstanceId"), record.text("LifecycleState")
 
 
 def _cluster_version(record: Record) -> Tuple[str, str]:

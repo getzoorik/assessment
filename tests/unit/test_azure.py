@@ -13,6 +13,7 @@ from zoorik.cloud.azure import (
     DISK_QUERY,
     GRAPH_URL,
     MANAGED_GROUPS_QUERY,
+    POOL_VMS_QUERY,
     RUN_COMMAND_TIMEOUT,
     SKUS_TIMEOUT,
     SUBSCRIPTIONS_QUERY,
@@ -28,6 +29,7 @@ from zoorik.cloud.azure import (
     ManagedGroup,
     MetricPoint,
     OtherDirectory,
+    PoolVm,
     Subscription,
     VmRecord,
 )
@@ -141,6 +143,7 @@ def cluster(**changes: object) -> Dict[str, object]:
         "aadProfile": {"managed": True},
         "agentPoolProfiles": NAP_POOLS[:2],
         "provisioningState": "Succeeded",
+        "nodeResourceGroup": "nodes-one",
         "sku": {"name": "Base", "tier": "Standard"},
         "supportPlan": "KubernetesOfficial",
         "tags": {"env": "dev"},
@@ -293,6 +296,8 @@ class ClusterTest(CloudTestCase):
                     support_plan="KubernetesOfficial",
                     machines=1,
                     states=("Succeeded", "Succeeded", "Succeeded"),
+                    node_group="nodes-one",
+                    stopping_pools=frozenset(),
                 )
             ],
         )
@@ -307,6 +312,9 @@ class ClusterTest(CloudTestCase):
         self.assertEqual([each.machines for each in found], [0, 0])
         self.assertEqual([each.states for each in found], [("",), ("", "")])
         self.assertEqual([each.tags for each in found], [{}, {"team": "one"}])
+        self.assertEqual([each.node_group for each in found], ["nodes-one"] * 2)
+        (unnamed,) = self.read(without(cluster(), "nodeResourceGroup"))
+        self.assertEqual(unnamed.node_group, "")
 
     def test_the_machines_of_every_pool_are_added(self) -> None:
         """1 and 4 machines are 5; the pool of node auto-provisioning gives no count."""
@@ -318,6 +326,16 @@ class ClusterTest(CloudTestCase):
         pools = [NAP_POOLS[0], {**NAP_POOLS[1], "provisioningState": "Upgrading"}]
         states = self.read(cluster(agentPoolProfiles=pools))[0].states
         self.assertEqual(states, ("Succeeded", "Succeeded", "Upgrading"))
+
+    def test_the_pools_that_keep_stopped_machines_are_read(self) -> None:
+        """One stops the machines it doesn't need, one the spot machines Azure takes back; the third deletes both."""
+        settings: List[Dict[str, object]] = [
+            {"name": "one", "scaleDownMode": "Deallocate", "scaleSetEvictionPolicy": None},
+            {"name": "two", "scaleDownMode": "Delete", "scaleSetEvictionPolicy": "Deallocate"},
+            {"name": "three", "scaleDownMode": "Delete", "scaleSetEvictionPolicy": "Delete"},
+        ]
+        (found,) = self.read(cluster(agentPoolProfiles=settings))
+        self.assertEqual(found.stopping_pools, {"one", "two"})
 
     def test_a_public_cluster_has_no_access_profile(self) -> None:
         """apiServerAccessProfile, null or left out on a public cluster with no access settings, reads as None."""
@@ -600,6 +618,44 @@ class ResourceGraphTest(CloudTestCase):
             [
                 Container("sub-one", False, "Alpha", {"env": "prod"}, "MSDNDevTest_2014-09-01"),
                 Container("sub-one", True, "group-one", {}, ""),
+            ],
+        )
+
+    def test_a_clusters_pool_vms_are_read_from_its_node_group(self) -> None:
+        """One of a scale set has its pool's name, one of node auto-provisioning its NodePool's; an odd row is left out.
+
+        The query names the group as a quoted text, whichever characters it holds.
+        """
+        row: Dict[str, object] = {
+            "id": "/subscriptions/sub-one/x/vmss/virtualMachines/0",
+            "size": "Standard_D4s_v5",
+            "power": "PowerState/running",
+            "state": "Succeeded",
+            "created": "2026-01-05T08:00:00.4026012Z",
+            "priority": "Spot",
+            "pool": "batch",
+            "nodePool": "",
+        }
+        provisioned = {**row, "id": "/subscriptions/sub-one/x/vm", "priority": "", "nodePool": "default", "power": ""}
+        query = POOL_VMS_QUERY.replace("{group}", '"nodes \\"(one)"')
+        own = '| where resourceGroup =~ "nodes \\"(one)" and isnotempty(tags[\'aks-managed-poolName\'])\n'
+        self.assertIn(own, query)
+        call = graph_call(query, ["sub-one"], {"data": [row, without(row, "state"), provisioned]})
+        host, _ = self.host([call])
+        created = "2026-01-05T08:00:00.4026012Z"
+        self.assertEqual(
+            AzureCli(host, StartedCommands()).pool_vms("sub-one", 'nodes "(one)'),
+            [
+                PoolVm(
+                    "/subscriptions/sub-one/x/vmss/virtualMachines/0",
+                    "Standard_D4s_v5",
+                    "PowerState/running",
+                    "Succeeded",
+                    created,
+                    "Spot",
+                    "batch",
+                ),
+                PoolVm("/subscriptions/sub-one/x/vm", "Standard_D4s_v5", "", "Succeeded", created, "", "default"),
             ],
         )
 
