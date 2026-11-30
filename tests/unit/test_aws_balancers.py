@@ -33,7 +33,7 @@ PLACE = Place("aws", ACCOUNT, REGION, "cluster-one")
 NOW = datetime(2026, 1, 15, 9, 30, tzinfo=timezone.utc)
 # The last 14 whole days before NOW, 336 hours.
 FROM, TO = "2026-01-01T00:00:00Z", "2026-01-15T00:00:00Z"
-OLD, NEW = "2025-06-01T08:00:00.000000+00:00", "2026-01-01T08:00:00.000000+00:00"
+OLD, NEW = "2025-06-01T08:00:00.000000+00:00", "2026-01-14T08:00:00.000000+00:00"
 QUOTAS = {"listeners": 50, "rules": 100, "certificates": 25, "target-groups": 100, "targets": 1000}
 USAGE = (("LoadBalancerUsage", "Hrs", "0.0225"), ("LCUUsage", "LCU-Hrs", "0.008"))
 DENIED = "An error occurred (AccessDenied) when calling an operation: not authorized to perform it"
@@ -216,7 +216,7 @@ class AwsBalancersTest(CloudTestCase):
 
     def region(self, albs: Sequence[Alb], alike: Sequence[Alb], **limits: int) -> List[Call]:
         """Give the region's reads: albs are its load balancers, and alike those with another one to share with."""
-        old = [alb for alb in alike if alb.record["CreatedTime"] == OLD]
+        old = [alb for alb in alike if alb.record["CreatedTime"] != NEW]
         return [
             listing(albs),
             tagging(albs),
@@ -423,8 +423,25 @@ class AwsBalancersTest(CloudTestCase):
         (saving,) = shared.savings
         self.assertAlmostEqual(sum(item.dollars for item in saving.items), 16.40164)
 
-    def test_one_that_was_made_during_the_14_days_has_no_requests_to_go_by(self) -> None:
-        """Its days would count as idle ones. One rule each is tried free of charge; with ten more it isn't."""
+    def test_the_requests_of_one_made_during_the_14_days(self) -> None:
+        """All its requests count as those of its whole days, so the hours before it was made aren't idle ones.
+
+        6 rules each, so 12, 2 beyond the 10 free ones, for 864,000 requests. Made on 4 January, it has 10 whole days,
+        240 hours: 3,600 an hour. 3,600 x 2 = 7,200 of 3,600,000: 0.002 units x $0.008 x 730 = $0.01168 off $16.425.
+        Made on 13 January it has one, 24 hours: 36,000 an hour, $0.1168. The other one has no requests.
+        """
+        for made, dollars in (("2026-01-04T08:00:00.000000+00:00", 16.41332), ("2026-01-13T23:59:59+00:00", 16.3082)):
+            with self.subTest(made):
+                one, other = Alb("a"), Alb("b")
+                for alb in (one, other):
+                    alb.rules = [rule_for(index + 1, for_host(f"{alb.name}{index}.com")) for index in range(6)]
+                other.record["CreatedTime"], other.requests = made, 864000.0
+                shared, _ = self.shared([*self.region([one, other], [one, other]), *one.calls(), *other.calls()])
+                (saving,) = shared.savings
+                self.assertAlmostEqual(sum(item.dollars for item in saving.items), dollars)
+
+    def test_one_that_was_not_there_for_a_whole_day_has_no_requests_to_go_by(self) -> None:
+        """One rule each is tried free of charge; with ten more it isn't, and how often can't be known."""
         one, other = Alb("a"), Alb("b")
         other.record["CreatedTime"] = NEW
         self.assertEqual(len(self.names(one, other)), 2)

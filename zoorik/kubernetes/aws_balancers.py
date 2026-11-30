@@ -55,7 +55,7 @@ ANY_PATH = frozenset(("/*", "*"))
 TCP = ("tcp", "6", "-1")
 PREFIX_LIST = "pl-"
 REQUEST_DAYS = 14
-REQUEST_HOURS = REQUEST_DAYS * 24
+DAY_HOURS = 24
 
 
 @dataclass(frozen=True)
@@ -66,7 +66,7 @@ class RegionReads:
     target_groups: Mapping[str, Tuple[str, ...]]
     # By their id.
     security_groups: Mapping[str, SecurityGroup]
-    # The most requests over the days counted, by ARN, of the load balancers that were there all those days.
+    # The most requests an hour, by ARN, of the load balancers that were there for a whole day or more.
     requests: Mapping[str, float]
     limits: Limits
     rate: BalancerRate
@@ -152,14 +152,21 @@ class AwsBalancers:
 
     def _reads(self, region: str, balancers: Sequence[AppBalancer]) -> RegionReads:
         """Read what a region's load balancers are worked out with."""
-        there = [balancer.arn for balancer in balancers if balancer.created < utc_text(self._window.start)]
+        days = {balancer.arn: self._days(balancer) for balancer in balancers}
+        there = [arn for arn, many in days.items() if many]
+        requests = self._aws.balancer_requests(region, there, self._window)
         return RegionReads(
             target_groups=self._aws.balancer_target_groups(region),
             security_groups=self._aws.security_groups(region),
-            requests=self._aws.balancer_requests(region, there, self._window),
+            requests={arn: total / (days[arn] * DAY_HOURS) for arn, total in requests.items()},
             limits=limits_of(self._aws.balancer_limits(region)),
             rate=self._prices.rate(region),
         )
+
+    def _days(self, balancer: AppBalancer) -> int:
+        """Count the days a load balancer was there from their start: the one it was made on isn't a whole one."""
+        starts = (self._window.start + timedelta(days=day) for day in range(REQUEST_DAYS))
+        return sum(balancer.created < utc_text(start) for start in starts)
 
     def _balancer(self, candidate: Candidate) -> Balancer:
         """Read one load balancer in full."""
@@ -168,7 +175,6 @@ class AwsBalancers:
             raise UnexpectedResponse("its security groups can't be read")
         groups = [reads.security_groups[group] for group in record.security_groups]
         target_groups = reads.target_groups.get(record.arn, ())
-        requests = reads.requests.get(record.arn)
         return Balancer(
             arn=record.arn,
             ingress=candidate.ingress,
@@ -179,7 +185,7 @@ class AwsBalancers:
             ),
             target_groups=len(target_groups),
             targets=sum(self._aws.target_count(region, group) for group in target_groups),
-            requests=None if requests is None else requests / REQUEST_HOURS,
+            requests=reads.requests.get(record.arn),
         )
 
     def _listener(self, region: str, record: AppListener, groups: Iterable[SecurityGroup]) -> Listener:
