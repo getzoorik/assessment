@@ -60,7 +60,7 @@ ASSESS = "read every signed-in Azure and AWS account and write the report"
 # The Kubernetes steps, with the assumptions of the last two, below the options of assess --help.
 STEPS = (
     "The Kubernetes saving, step by step, each step on what the one before left:\n"
-    "  1. smaller pods: each container's request becomes its peak use x 1.3\n"
+    "  1. smaller pods: each container's request becomes its peak use x 1.1\n"
     "  2. spare machines: each pool's pods on as few of its machines as hold them\n"
     "  3. cheaper machine types: the cheapest type, or mix of two, for each pool\n"
     "  4. packing across pools: each pod may move to any pool where it can run\n"

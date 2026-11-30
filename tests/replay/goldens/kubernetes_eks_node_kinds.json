@@ -3,7 +3,7 @@
   "Cluster cluster-eks (eu-west-1): 7 nodes, 7 pods"
  ],
  "result": {
-  "after": 58,
+  "after": 29,
   "clusters": [
    {
     "apps": [],
@@ -63,16 +63,16 @@
       "today": 2
      },
      {
-      "after": 1,
+      "after": 0,
       "capacity": "spot",
-      "cost_after": 29,
+      "cost_after": 0,
       "cost_today": 58,
       "hourly": 0.04,
       "kind": "node group",
       "machine_type": "m6i.large",
       "note": "",
       "pool": "apps-spot",
-      "quiet": 1,
+      "quiet": 0,
       "spot": null,
       "spot_note": "",
       "today": 2
@@ -102,23 +102,23 @@
       "row": "cheaper machine types"
      },
      {
-      "after": 58,
+      "after": 29,
       "assumption": "",
       "before": 204,
       "name": "Packing across pools",
       "row": "smaller pods and spare machines (packing included)"
      },
      {
-      "after": 58,
+      "after": 29,
       "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
-      "before": 58,
+      "before": 29,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times"
      },
      {
-      "after": 58,
+      "after": 29,
       "assumption": "the machines running at quiet times, 12 h a day, on spot",
-      "before": 58,
+      "before": 29,
       "name": "Spot",
       "row": "spot"
      }
@@ -147,30 +147,30 @@
       "share": 0
      },
      {
-      "cpu": 740,
+      "cpu": 780,
       "held": false,
       "kind": "Deployment",
-      "memory": 1602224128,
+      "memory": 1686110208,
       "name": "web",
       "namespace": "shop",
       "raised": false,
-      "share": 150
+      "share": 161
      },
      {
-      "cpu": 480,
+      "cpu": 560,
       "held": false,
       "kind": "Deployment",
-      "memory": 1056964608,
+      "memory": 1224736768,
       "name": "worker",
       "namespace": "shop",
       "raised": false,
-      "share": 98
+      "share": 116
      }
     ]
    }
   ],
   "not_assessed": [],
-  "saving": 321,
+  "saving": 350,
   "subscriptions": {},
   "today": 379,
   "unread": []

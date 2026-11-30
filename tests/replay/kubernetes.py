@@ -387,9 +387,9 @@ def invoked(scenario: str, name: str, access: Mapping[str, object]) -> Kubernete
 def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> KubernetesScenario:
     """Read a public cluster with kubectl over window: the worked figure, $730 a month to $438, then $372, then $248.
 
-    Each pod asks 910m and 1300 MiB after step 1, so four fit a machine and the twelve need three; the System pool keeps
-    three of its five machines. A frees 2000m and 4096 MiB and B 1000m and 12288 MiB, so A's share is $134 and B's
-    $158. Step 3: an F4s v2 gives pods 3860m and 5857 MiB, so four fit one and the twelve need three F4s v2 at $0.17 an
+    Each pod asks 770m and 1100 MiB after step 1, so five fit a machine and the twelve need three; the System pool keeps
+    three of its five machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share is $142 and B's
+    $150. Step 3: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve need three F4s v2 at $0.17 an
     hour: $372, a saving of $66. Step 4 saves nothing, with one pool. Step 5: at quiet times A and B run 2 copies each,
     and the four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is $248, a saving of $124. Step 6 saves nothing, as a
     System pool stays regular. The subscription's other clusters are others.
@@ -420,8 +420,8 @@ def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) 
 def aks_quiet_hours() -> KubernetesScenario:
     """Read the quiet-hours cluster with kubectl: $1,022 a month to $730, then $657 with fewer copies, then $482.
 
-    The System pool's machine stays, as no app tolerates its taint, and stays regular. After step 1 each pod asks 1170m
-    and 1300 MiB, so three fit a machine and the twelve need four of apps' six, a saving of $292. At quiet times web
+    The System pool's machine stays, as no app tolerates its taint, and stays regular. After step 1 each pod asks 990m
+    and 1100 MiB, so three fit a machine and the twelve need four of apps' six, a saving of $292. At quiet times web
     and cart run 2 copies each; api keeps its 4, which its autoscaler sets. The eight fit three machines: 730 x
     (0.5 x 4 + 0.5 x 3) x $0.20 is $511 for apps, a saving of $73. Those three run spot at $0.04 then: 730 x
     (0.5 x 4 x 0.20 + 0.5 x 3 x 0.04) is $336, a saving of $175.
@@ -442,7 +442,7 @@ def aks_quiet_hours_not_counted() -> KubernetesScenario:
 def aks_volumes_not_read() -> KubernetesScenario:
     """Read the cluster with disks with its volumes refused: $584 a month to $292, and the cluster names the reason.
 
-    After step 1 each pod asks 910m and 910 MiB, so four fit a machine. The two db pods stay on theirs, since their
+    After step 1 each pod asks 770m and 770 MiB, so five fit a machine. The two db pods stay on theirs, since their
     disks aren't known, and the web pods join them. With the volumes read, one machine would hold all four: $146.
     """
     calls = d4s_reads("cluster-disks", with_disks(), (VOLUMES, REFUSED_VOLUMES))
@@ -740,10 +740,10 @@ def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -
     group after step 1, so each group drops one: $73 and $29 a month, so $379 goes to $277. Step 3 moves burst from an
     m6i.xlarge to an m6i.large, which gives report's pod of 1 core and 2 GiB room enough, 1930m and 7051 MiB: $146 to
     $73, so $277 goes to $204. Each other pool is on the cheapest type that holds its pods; the spot pools compare
-    candidates at spot prices. Step 4: the pods ask 2030m in all, and the two spot machines left, the cheapest per
-    share, hold them in their room, so burst and apps-on-demand go: $204 to $58. The Fargate node is counted, and its
-    pod left out. Only the self-managed node's labels leave out its pool and how it is bought, so the region's instances
-    are read for it: it is spot, in the Auto Scaling group workers-self. The region's other instances are others.
+    candidates at spot prices. Step 4: the pods ask 1910m in all, which one spot machine, the cheapest per share, holds
+    of its 1930m, so every other machine goes: $204 to $29. The Fargate node is counted, and its pod left out. Only the
+    self-managed node's labels leave out its pool and how it is bought, so the region's instances are read for it: it is
+    spot, in the Auto Scaling group workers-self. The region's other instances are others.
     """
     worker = {
         **instance(1, "m6i.large", [], {"aws:autoscaling:groupName": "workers-self"}),
@@ -758,7 +758,7 @@ def eks_instances_refused() -> KubernetesScenario:
 
     It is named with the reason and takes no part, so its $29 and its pod are left out: the cluster costs $379 - 29 =
     $350. Each managed group drops a machine, $73 and $29, and burst moves to an m6i.large, $73: $350 to $175. The other
-    four pods ask 1780m in all, which the spot machine left holds, so burst and apps-on-demand go: $175 to $29.
+    four pods ask 1660m in all, which the spot machine left holds, so burst and apps-on-demand go: $175 to $29.
     """
     return aws_scenario("eks-instances-refused", node_kinds_calls(aws_failure(instances_args(EU), REFUSED_AWS)))
 

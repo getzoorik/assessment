@@ -97,30 +97,30 @@
     "volumes": null,
     "workloads": [
      {
-      "cpu": 1320,
+      "cpu": 2040,
       "held": false,
       "kind": "Deployment",
-      "memory": 3137339392,
+      "memory": 3976200192,
       "name": "api",
       "namespace": "shop",
       "raised": false,
       "share": 98
      },
      {
-      "cpu": 1320,
+      "cpu": 2040,
       "held": false,
       "kind": "Deployment",
-      "memory": 3137339392,
+      "memory": 3976200192,
       "name": "cart",
       "namespace": "shop",
       "raised": false,
       "share": 97
      },
      {
-      "cpu": 1320,
+      "cpu": 2040,
       "held": false,
       "kind": "Deployment",
-      "memory": 3137339392,
+      "memory": 3976200192,
       "name": "web",
       "namespace": "shop",
       "raised": false,

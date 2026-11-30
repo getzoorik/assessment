@@ -251,7 +251,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - a pod whose required pod affinity selects namespaces by label.
 
 **Step 1, smaller pods.**
-- Each container's request becomes its peak use × 1.3, at least 10m CPU and 32 MiB of memory.
+- Each container's request becomes its peak use × 1.1, at least 10m CPU and 32 MiB of memory.
 - One rule both ways: a container that uses more than it asks for is raised, so the machines hold what the pods really use.
 - Every replica of a workload gets one request per container, which holds its busiest replica.
 - A raise has to fit the machines the pods run on today. Where the raised requests on a machine, with its DaemonSets', come to more than its allocatable, the workloads raised there keep today's requests. The workload table shows them as no room, and Not in the saving yet counts them.

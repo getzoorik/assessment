@@ -112,24 +112,24 @@
     "volumes": null,
     "workloads": [
      {
-      "cpu": 2000,
+      "cpu": 3120,
       "held": false,
       "kind": "Deployment",
-      "memory": 4294967296,
+      "memory": 5972688896,
       "name": "a",
       "namespace": "shop",
       "raised": false,
-      "share": 134
+      "share": 142
      },
      {
-      "cpu": 1000,
+      "cpu": 1560,
       "held": false,
       "kind": "Deployment",
-      "memory": 12884901888,
+      "memory": 13723762688,
       "name": "b",
       "namespace": "shop",
       "raised": false,
-      "share": 158
+      "share": 150
      }
     ]
    }

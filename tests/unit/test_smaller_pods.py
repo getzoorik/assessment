@@ -41,8 +41,8 @@ def peak(name: str, container: str, cpu: int, memory: int) -> Dict[ContainerKey,
 class OneRequestPerWorkloadTest(unittest.TestCase):
     """Every replica gets the request that holds its busiest replica."""
 
-    def test_replicas_peaking_at_0_1_0_1_and_0_7_cores_all_get_0_91(self) -> None:
-        """The busiest replica peaks at 700m, so every replica asks 700m x 1.3 = 910m, and 32 MiB, the floor."""
+    def test_replicas_peaking_at_0_1_0_1_and_0_7_cores_all_get_0_77(self) -> None:
+        """The busiest replica peaks at 700m, so every replica asks 700m x 1.1 = 770m, and 32 MiB, the floor."""
         pods = [placed(api_pod(f"web-{n}"), "m1", workload=WEB) for n in range(1, 4)]
         found = {**peak("web-1", "app", 100, MEBIBYTE), **peak("web-2", "app", 100, MEBIBYTE)}
         found.update(peak("web-3", "app", 700, MEBIBYTE))
@@ -50,18 +50,18 @@ class OneRequestPerWorkloadTest(unittest.TestCase):
         self.assertEqual(
             {name: (request["cpu"], request["memory"]) for name, request in requests(after).items()},
             {
-                "web-1": (910, 32 * MEBIBYTE),
-                "web-2": (910, 32 * MEBIBYTE),
-                "web-3": (910, 32 * MEBIBYTE),
+                "web-1": (770, 32 * MEBIBYTE),
+                "web-2": (770, 32 * MEBIBYTE),
+                "web-3": (770, 32 * MEBIBYTE),
             },
         )
         self.assertTrue(all(pod.raised for pod in after.pods))
 
     def test_a_raised_request_never_goes_above_the_limit(self) -> None:
-        """A peak of 700m would ask 910m, but the limit is 500m, so the request is raised to 500m and no further."""
+        """A peak of 700m would ask 770m, but the limit is 500m, so the request is raised to 500m and no further."""
         limited = Container("app", {"cpu": 100, "memory": 64 * MEBIBYTE}, {"cpu": 500}, ())
         after = resized([with_containers("web-1", limited)], peak("web-1", "app", 700, 50 * MEBIBYTE))
-        self.assertEqual((requests(after)["web-1"]["cpu"], requests(after)["web-1"]["memory"]), (500, 65 * MEBIBYTE))
+        self.assertEqual((requests(after)["web-1"]["cpu"], requests(after)["web-1"]["memory"]), (500, 55 * MEBIBYTE))
         self.assertTrue(after.pods[0].raised)
 
     def test_a_container_with_no_reading_keeps_its_request(self) -> None:
@@ -75,7 +75,7 @@ class HeldTest(unittest.TestCase):
     """A workload whose raise a machine has no room for keeps today's requests, and is held."""
 
     def test_replicas_whose_raise_overfills_their_machine_keep_todays_requests(self) -> None:
-        """Three replicas of 1000m peak at 1500m, so would ask 1950m each: 5,850m on a machine of 4,000m."""
+        """Three replicas of 1000m peak at 1500m, so would ask 1650m each: 4,950m on a machine of 4,000m."""
         pods = [placed(api_pod(f"web-{n}", 1000), "m1", workload=WEB) for n in range(1, 4)]
         after = resized(pods, peaks(pods, 1500, 64 * MEBIBYTE))
         self.assertEqual(after.pods, tuple(replace(pod, held=True) for pod in pods))
@@ -83,8 +83,8 @@ class HeldTest(unittest.TestCase):
     def test_a_held_workload_can_leave_another_machine_short_which_holds_that_ones_workload(self) -> None:
         """a-1 and x-1 ask 3500m of m1's 4000m today, and a-2 and c-1 3500m of m2's.
 
-        a's replicas would ask 1300m, which puts m1 at 4300m, so a is held. a-2 goes back to 3000m, and with c-1 raised
-        from 500m to 1300m m2 would hold 4300m, so c is held too. x has no reading and keeps its 3000m.
+        a's replicas would ask 1100m, which puts m1 at 4100m, so a is held. a-2 goes back to 3000m, and with c-1 raised
+        from 500m to 1100m m2 would hold 4100m, so c is held too. x has no reading and keeps its 3000m.
         """
         pods = [
             placed(api_pod("a-1", 500), "m1", workload=A),
@@ -102,7 +102,7 @@ class HeldTest(unittest.TestCase):
         self.assertFalse(any(pod.raised for pod in after.pods))
 
     def test_a_daemonset_whose_raise_overfills_a_machine_is_held(self) -> None:
-        """Each machine gives the DaemonSet's pod its request first: 2600m beside web's 3000m is more than 4000m."""
+        """Each machine gives the DaemonSet's pod its request first: 2200m beside web's 3000m is more than 4000m."""
         daemon = Workload("DaemonSet", "shop", "logs")
         logs = placed(api_pod("logs-m1", 100, controller=("DaemonSet", "logs")), "m1", workload=daemon)
         web = placed(api_pod("web-1", 3000), "m1", workload=WEB)
@@ -114,7 +114,7 @@ class LimitRangeTest(unittest.TestCase):
     """The namespace's LimitRanges bound each new request, and a pod that would break one of type Pod keeps its own."""
 
     def test_container_min_max_and_ratio_hold(self) -> None:
-        """A 50m peak asks 65m but the min is 200m; 400 MiB asks 520 MiB but the max is 256 MiB.
+        """A 50m peak asks 55m but the min is 200m; 400 MiB asks 440 MiB but the max is 256 MiB.
 
         With a 2000m limit and a ratio of 4, the request is at least 500m.
         """
@@ -128,7 +128,7 @@ class LimitRangeTest(unittest.TestCase):
         self.assertEqual(requests(after)["web-1"]["cpu"], 500)
 
     def test_a_pod_limit_range_the_new_total_would_break_keeps_todays_requests(self) -> None:
-        """The pod's new total, 130m, is below the Pod LimitRange's 500m min, so it keeps today's 1000m."""
+        """The pod's new total, 110m, is below the Pod LimitRange's 500m min, so it keeps today's 1000m."""
         ranges = [LimitRange("shop", (LimitItem("Pod", {"cpu": 500}, {}, {}),))]
         pods = [placed(api_pod("web-1", 1000), "m1", workload=WEB)]
         after = resized(pods, peak("web-1", "app", 100, 50 * MEBIBYTE), ranges)
@@ -139,13 +139,13 @@ class PodShapesTest(unittest.TestCase):
     """Pod-level requests, sidecars and init containers, static pods and pods the platform puts back."""
 
     def test_a_pod_level_request_follows_its_containers_summed_peaks(self) -> None:
-        """Peaks of 300m and 200m sum to 500m, so the pod asks 650m; 500 and 300 MiB sum to 800, so 1040 MiB."""
+        """Peaks of 300m and 200m sum to 500m, so the pod asks 550m; 500 and 300 MiB sum to 800, so 880 MiB."""
         app = Container("app", {"cpu": 1000, "memory": 1024 * MEBIBYTE}, {}, ())
         proxy = Container("proxy", {"cpu": 500, "memory": 512 * MEBIBYTE}, {}, ())
         pod = with_containers("web-1", app, proxy, requests={"cpu": 2000, "memory": 2048 * MEBIBYTE})
         found = {**peak("web-1", "app", 300, 500 * MEBIBYTE), **peak("web-1", "proxy", 200, 300 * MEBIBYTE)}
         after = resized([pod], found)
-        self.assertEqual(after.pods[0].request, {"cpu": 650, "memory": 1040 * MEBIBYTE, "pods": 1})
+        self.assertEqual(after.pods[0].request, {"cpu": 550, "memory": 880 * MEBIBYTE, "pods": 1})
 
     def test_sidecars_are_sized_and_other_init_containers_keep_their_requests(self) -> None:
         """The sidecar runs beside app, so both are sized; setup starts alone at 2000m, which stays the pod's CPU."""
@@ -155,7 +155,7 @@ class PodShapesTest(unittest.TestCase):
         pod = with_containers("web-1", app, init_containers=(setup, shipper))
         found = {**peak("web-1", "app", 100, 100 * MEBIBYTE), **peak("web-1", "shipper", 100, 100 * MEBIBYTE)}
         after = resized([pod], found)
-        self.assertEqual(after.pods[0].request, {"cpu": 2000, "memory": 260 * MEBIBYTE, "pods": 1})
+        self.assertEqual(after.pods[0].request, {"cpu": 2000, "memory": 220 * MEBIBYTE, "pods": 1})
 
     def test_static_and_reconciled_pods_keep_their_requests(self) -> None:
         """The API refuses changes to a static pod's mirror, and the platform puts back a pod it reconciles."""

@@ -82,20 +82,20 @@
     "volumes": "cannot list persistentvolumes: access denied (it needs cluster-wide read access; see github.com/getzoorik/assessment#access-it-needs)",
     "workloads": [
      {
-      "cpu": 180,
+      "cpu": 460,
       "held": false,
       "kind": "StatefulSet",
-      "memory": 239075328,
+      "memory": 532676608,
       "name": "db",
       "namespace": "shop",
       "raised": false,
       "share": 146
      },
      {
-      "cpu": 180,
+      "cpu": 460,
       "held": false,
       "kind": "Deployment",
-      "memory": 239075328,
+      "memory": 532676608,
       "name": "web",
       "namespace": "shop",
       "raised": false,

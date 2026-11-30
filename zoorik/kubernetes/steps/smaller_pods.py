@@ -1,4 +1,4 @@
-"""Step 1, smaller pods: each container's request becomes its workload's peak use x 1.3, with today's floors.
+"""Step 1, smaller pods: each container's request becomes its workload's peak use x 1.1, with today's floors.
 
 One rule both ways: a container that uses more than it asks for is raised, so the machines hold what the pods really
 use. Every replica of a workload gets one request per container, which holds its busiest replica. A request stays
@@ -28,7 +28,7 @@ from zoorik.kubernetes.placement import (
 )
 from zoorik.kubernetes.steps import SHARED_ROW
 
-HEADROOM = Fraction(13, 10)
+HEADROOM = Fraction(11, 10)
 # Today's floors: 0.010 cores, in millicores, and 32 MiB, in bytes.
 CPU_FLOOR = 10
 MEMORY_FLOOR = 32 * MEBIBYTE
@@ -45,7 +45,7 @@ Sizes = Dict[str, Dict[str, int]]
 
 
 def sized(peak: Peak) -> Dict[str, int]:
-    """Give the request for a peak: the peak x 1.3, rounded up, and never below the floors."""
+    """Give the request for a peak: the peak x 1.1, rounded up, and never below the floors."""
     use = {CPU: peak.cpu, MEMORY: peak.memory}
     return {key: max(math.ceil(use[key] * HEADROOM), FLOORS[key]) for key in SIZED}
 

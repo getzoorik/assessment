@@ -82,13 +82,13 @@
     "volumes": null,
     "workloads": [
      {
-      "cpu": 0,
+      "cpu": 10,
       "held": false,
       "kind": "CronJob",
-      "memory": 0,
+      "memory": 266338304,
       "name": "report",
       "namespace": "batch",
-      "raised": true,
+      "raised": false,
       "share": 0
      },
      {
@@ -115,7 +115,7 @@
       "cpu": 40,
       "held": false,
       "kind": "DaemonSet",
-      "memory": 12582912,
+      "memory": 20971520,
       "name": "agent",
       "namespace": "kube-system",
       "raised": false,
@@ -132,10 +132,10 @@
       "share": 0
      },
      {
-      "cpu": 610,
+      "cpu": 670,
       "held": false,
       "kind": "StatefulSet",
-      "memory": 1176502272,
+      "memory": 1491075072,
       "name": "db",
       "namespace": "shop",
       "raised": false,

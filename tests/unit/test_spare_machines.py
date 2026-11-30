@@ -78,11 +78,11 @@ def web(name: str, node: str, **changes: Any) -> Pod:
 class WorkedFigureTest(unittest.TestCase):
     """The figure the plan works out by hand."""
 
-    def test_smaller_pods_then_spare_machines_save_292_split_134_and_158(self) -> None:
-        """Every pod peaks at 700m and 1000 MiB, so asks 910m and 1300 MiB: four fit a machine, and three do.
+    def test_smaller_pods_then_spare_machines_save_292_split_142_and_150(self) -> None:
+        """Every pod peaks at 700m and 1000 MiB, so asks 770m and 1100 MiB: five fit a machine, and three do.
 
-        $730 a month goes to $438. A frees 2000m and 4096 MiB, B 1000m and 12288 MiB: A's weight is half of 2/3 plus
-        half of 1/4, so $133.83 of $292, and B's $158.17; the dollar left goes to A's larger remainder.
+        $730 a month goes to $438. A frees 8 x 390m and 8 x 712 MiB, B 4 x 390m and 4 x 3272 MiB: A's weight is half of
+        2/3 plus half of 5696/18784, so $141.61 of $292, and B's $150.39; the dollar left goes to A's larger remainder.
         """
         today = worked_figure()
         after, steps = Pipeline([SmallerPods(peaks(today.pods, 700, 1000 * MEBIBYTE), ()), SpareMachines()]).run(today)
@@ -92,7 +92,7 @@ class WorkedFigureTest(unittest.TestCase):
         shares = {
             (result.name, result.cpu, result.memory, result.share) for result in workload_results(today, after, 292)
         }
-        self.assertEqual(shares, {("a", 2000, 4096 * MEBIBYTE, 134), ("b", 1000, 12288 * MEBIBYTE, 158)})
+        self.assertEqual(shares, {("a", 3120, 5696 * MEBIBYTE, 142), ("b", 1560, 13088 * MEBIBYTE, 150)})
 
 
 class FitAndPinningTest(unittest.TestCase):

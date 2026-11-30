@@ -147,24 +147,24 @@
       "share": 0
      },
      {
-      "cpu": 740,
+      "cpu": 780,
       "held": false,
       "kind": "Deployment",
-      "memory": 1602224128,
+      "memory": 1686110208,
       "name": "web",
       "namespace": "shop",
       "raised": false,
-      "share": 150
+      "share": 144
      },
      {
-      "cpu": 480,
+      "cpu": 560,
       "held": false,
       "kind": "Deployment",
-      "memory": 1056964608,
+      "memory": 1224736768,
       "name": "worker",
       "namespace": "shop",
       "raised": false,
-      "share": 98
+      "share": 104
      }
     ]
    }

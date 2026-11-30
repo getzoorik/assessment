@@ -119,8 +119,8 @@ class KubernetesGoldenTest(unittest.TestCase):
 class WorkedFigureTest(unittest.TestCase):
     """The figure the plan works out by hand, on a cluster read with kubectl."""
 
-    def test_a_public_cluster_goes_from_730_to_438_split_134_and_158_then_to_372_and_248(self) -> None:
-        """Step 1 saves $0, step 2 $292 split $134 and $158, step 3 $66: the System pool's three on F4s v2.
+    def test_a_public_cluster_goes_from_730_to_438_split_142_and_150_then_to_372_and_248(self) -> None:
+        """Step 1 saves $0, step 2 $292 split $142 and $150, step 3 $66: the System pool's three on F4s v2.
 
         Step 4 saves $0, since the cluster's one pool holds its pods on as few machines as it can already. Step 5 saves
         $124: A's 8 copies and B's 4 drop to 2 each at quiet times, on one F4s v2. Step 6 saves $0: a System pool stays
@@ -141,7 +141,7 @@ class WorkedFigureTest(unittest.TestCase):
         )
         lines = [(line.machine_type, line.today, line.after, line.quiet, line.cost_after) for line in cluster.lines]
         self.assertEqual(lines, [("Standard_D4s_v5", 5, 0, 0, 0), ("Standard_F4s_v2", 0, 3, 1, 248)])
-        self.assertEqual([(each.name, each.share) for each in cluster.workloads], [("a", 134), ("b", 158)])
+        self.assertEqual([(each.name, each.share) for each in cluster.workloads], [("a", 142), ("b", 150)])
         self.assertEqual([(each.name, each.copies, each.quiet) for each in cluster.apps], [("a", 8, 2), ("b", 4, 2)])
         self.assertEqual(cluster.cheaper_types, ())
 
@@ -314,9 +314,9 @@ class NodeKindsTest(unittest.TestCase):
         """Spot lines take the zones' average spot price; each node group drops a machine, and burst moves to m6i.large.
 
         The spot pools stay on m6i.large, the cheapest type that holds their pods at spot prices too. Then every pod
-        fits the room of the two spot machines, the cheapest per share: burst and apps-on-demand go, and neither spot
-        pool gains a machine. Burst's m6i.large, which step 3 added and step 4 emptied, is no line. No app has 3 copies,
-        and the machines left run spot already, so steps 5 and 6 save nothing.
+        fits one spot machine, the cheapest per share: the other machines go, and neither spot pool gains one. Burst's
+        m6i.large, which step 3 added and step 4 emptied, is no line. No app has 3 copies, and the machine left runs
+        spot already, so steps 5 and 6 save nothing.
         """
         cluster = only_cluster("eks-node-kinds")
         lines = [
@@ -329,7 +329,7 @@ class NodeKindsTest(unittest.TestCase):
                 ("Auto Scaling group", "workers-self", "m6i.large", "spot", 0.04, 1, 1),
                 ("NodePool", "burst", "m6i.xlarge", "regular", 0.2, 1, 0),
                 ("node group", "apps-on-demand", "m6i.large", "regular", 0.1, 2, 0),
-                ("node group", "apps-spot", "m6i.large", "spot", 0.04, 2, 1),
+                ("node group", "apps-spot", "m6i.large", "spot", 0.04, 2, 0),
             ],
         )
         figures = [(step.name, step.before, step.after) for step in cluster.steps]
@@ -337,14 +337,14 @@ class NodeKindsTest(unittest.TestCase):
             figures[2:],
             [
                 ("Cheaper machine types", 277, 204),
-                ("Packing across pools", 204, 58),
-                (FEWER, 58, 58),
-                ("Spot", 58, 58),
+                ("Packing across pools", 204, 29),
+                (FEWER, 29, 29),
+                ("Spot", 29, 29),
             ],
         )
-        self.assertEqual((cluster.today, cluster.after, cluster.not_machines), (379, 58, 1))
+        self.assertEqual((cluster.today, cluster.after, cluster.not_machines), (379, 29, 1))
         shares = {each.name: each.share for each in cluster.workloads}
-        self.assertEqual(shares, {"report": 0, "tools": 0, "web": 150, "worker": 98})
+        self.assertEqual(shares, {"report": 0, "tools": 0, "web": 161, "worker": 116})
 
     def test_where_the_instances_are_refused_only_the_node_that_needs_its_own_has_no_price(self) -> None:
         """The self-managed node is named with the reason; the rest go from 379 - 29 = 350 to the spot machine's 29."""
