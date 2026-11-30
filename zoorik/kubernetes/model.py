@@ -262,6 +262,9 @@ class ClusterResult:
     not_machines: int
     # Why the cluster's usage wasn't read, so its pods keep today's requests; None when it was.
     usage: Optional[str]
+    # Why the pods' volumes weren't read, so the pods with volume claims stay on their nodes; None when they were, or
+    # no pod stays for it.
+    volumes: Optional[str]
     # Why cheaper machine types couldn't be counted on the cluster; None when they could, or no pool could change.
     cheaper_types: Optional[str]
     # Why fewer copies at quiet times couldn't be counted on the cluster; None when they could.

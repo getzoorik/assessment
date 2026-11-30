@@ -124,6 +124,7 @@
      }
     ],
     "usage": null,
+    "volumes": null,
     "workloads": [
      {
       "cpu": 0,

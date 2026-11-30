@@ -25,6 +25,7 @@ from tests.replay.clusters import (
     large_cluster,
     pod,
     top,
+    without,
 )
 from tests.replay.invoke_script import missing_tools, run_script
 from tests.unit.clis import CloudTestCase, WatchingRunner
@@ -134,20 +135,24 @@ class InvokeReadTest(InvokeTestCase):
         self.assertEqual(TOO_LARGE, "its inventory is larger than command invoke can return (512 KB)")
 
     def test_a_kind_that_fails_makes_the_cluster_unreadable(self) -> None:
-        """A kind whose section is an error stops the read, named by its kind."""
-        logs = invoke_logs(invoke_text(SMALL, {"jobs": UNAVAILABLE}))
-        self.assertEqual(self.unreadable(logs), f"cannot list jobs.batch: {UNAVAILABLE_REASON}")
+        """Nodes, pods, ReplicaSets or Jobs whose section is an error stop the read, named by their kind."""
+        resources = {"nodes": "nodes", "pods": "pods", "replicasets": "replicasets.apps", "jobs": "jobs.batch"}
+        for name, resource in resources.items():
+            with self.subTest(name=name):
+                logs = invoke_logs(invoke_text(SMALL, {name: UNAVAILABLE}))
+                self.assertEqual(self.unreadable(logs), f"cannot list {resource}: {UNAVAILABLE_REASON}")
 
     def test_forbidden_is_named(self) -> None:
         """A kind the identity may not list names the access it needs."""
         logs = invoke_logs(invoke_text(SMALL, {"nodes": FORBIDDEN.replace("\n", " ")}))
         self.assertEqual(self.unreadable(logs), FORBIDDEN_REASON)
 
-    def test_an_autoscaler_list_that_fails_leaves_the_cluster_read(self) -> None:
-        """An autoscalers' section that is an error gives its reason, and the cluster is read without them."""
-        read = self.invoke(invoke_logs(invoke_text(SMALL, {AUTOSCALERS.name: FORBIDDEN.replace("\n", " ")})))
-        self.assertEqual(read.scaling, Scaling((), f"cannot list {AUTOSCALERS.resource}: {ACCESS_DENIED}"))
-        self.assertEqual(len(read.pods), 8)
+    def test_a_kind_the_cluster_is_read_without_gives_why(self) -> None:
+        """Volume kinds, LimitRanges or autoscalers whose section is an error give why, as in the direct read."""
+        for kind in OPTIONAL_KINDS:
+            with self.subTest(kind=kind.name):
+                read = self.invoke(invoke_logs(invoke_text(SMALL, {kind.name: FORBIDDEN.replace("\n", " ")})))
+                self.assertEqual(read, without(expected(SMALL), kind, f"cannot list {kind.resource}: {ACCESS_DENIED}"))
 
     def test_missing_metrics_give_no_usage_named(self) -> None:
         """When no sample answered, the kinds are read and the usage says why."""

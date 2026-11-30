@@ -1,0 +1,116 @@
+{
+ "console": [
+  "Cluster cluster-disks (westeurope): 4 nodes, 4 pods"
+ ],
+ "result": {
+  "after": 292,
+  "clusters": [
+   {
+    "apps": [],
+    "bare_pods": 0,
+    "cheaper_types": null,
+    "cluster": {
+     "account": "sub-one",
+     "cloud": "azure",
+     "name": "cluster-disks",
+     "region": "westeurope"
+    },
+    "fewer_copies": null,
+    "lines": [
+     {
+      "after": 2,
+      "capacity": "regular",
+      "cost_after": 292,
+      "cost_today": 584,
+      "hourly": 0.2,
+      "kind": "node pool",
+      "machine_type": "Standard_D4s_v5",
+      "note": "",
+      "pool": "system",
+      "quiet": 2,
+      "spot": null,
+      "spot_note": "",
+      "today": 4
+     }
+    ],
+    "not_machines": 0,
+    "steps": [
+     {
+      "after": 584,
+      "assumption": "",
+      "before": 584,
+      "name": "Smaller pods",
+      "row": "smaller pods and spare machines (packing included)"
+     },
+     {
+      "after": 292,
+      "assumption": "",
+      "before": 584,
+      "name": "Spare machines",
+      "row": "smaller pods and spare machines (packing included)"
+     },
+     {
+      "after": 292,
+      "assumption": "",
+      "before": 292,
+      "name": "Cheaper machine types",
+      "row": "cheaper machine types"
+     },
+     {
+      "after": 292,
+      "assumption": "",
+      "before": 292,
+      "name": "Packing across pools",
+      "row": "smaller pods and spare machines (packing included)"
+     },
+     {
+      "after": 292,
+      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
+      "before": 292,
+      "name": "Fewer copies at quiet times",
+      "row": "fewer copies at quiet times"
+     },
+     {
+      "after": 292,
+      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "before": 292,
+      "name": "Spot",
+      "row": "spot"
+     }
+    ],
+    "usage": null,
+    "volumes": "cannot list persistentvolumes: access denied (it needs cluster-wide read access; see github.com/getzoorik/assessment#access-it-needs)",
+    "workloads": [
+     {
+      "cpu": 180,
+      "held": false,
+      "kind": "StatefulSet",
+      "memory": 239075328,
+      "name": "db",
+      "namespace": "shop",
+      "raised": false,
+      "share": 146
+     },
+     {
+      "cpu": 180,
+      "held": false,
+      "kind": "Deployment",
+      "memory": 239075328,
+      "name": "web",
+      "namespace": "shop",
+      "raised": false,
+      "share": 146
+     }
+    ]
+   }
+  ],
+  "not_assessed": [],
+  "saving": 292,
+  "subscriptions": {
+   "sub-one": "subscription-one"
+  },
+  "today": 584,
+  "unread": []
+ },
+ "started": "Nothing in your cloud was changed."
+}

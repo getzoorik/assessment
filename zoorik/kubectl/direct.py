@@ -91,7 +91,7 @@ class DirectKubeApi:
         self._cache = os.path.join(host.temp_root, "cache")
 
     def read(self, window: SampleWindow) -> Snapshot:
-        """Read every kind and sample usage over window; a kind that can't be read makes the cluster unreadable."""
+        """Read every kind and sample usage over window; fail when one of KINDS can't be read."""
         if self._kubeconfig.entra_id:
             self._convert()
         checked = self._kubectl(["get", "--raw", "/version"], VERSION_REQUEST_TIMEOUT, VERSION_TIMEOUT)

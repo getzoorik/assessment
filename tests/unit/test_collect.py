@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from tests.unit.fleet import api_pod
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.kubectl.api import Scaling, Snapshot
+from zoorik.kubectl.api import Scaling, Snapshot, Storage
 from zoorik.kubectl.objects import (
     AffinityTerm,
     CsiNode,
@@ -41,6 +41,7 @@ from zoorik.pricing.machines import Capacity
 AKS_CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
 EKS_CLUSTER = ClusterId(AWS, "123456789012", "eu-west-1", "cluster-two")
 TYPE_LABEL = "node.kubernetes.io/instance-type"
+NO_VOLUMES = Storage((), (), (), None)
 
 
 def node(name: str, labels: Mapping[str, str], provider_id: Optional[str] = None) -> Node:
@@ -52,7 +53,7 @@ def node(name: str, labels: Mapping[str, str], provider_id: Optional[str] = None
 
 def snapshot(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> Snapshot:
     """Make a snapshot of nodes and pods, with any other kind given by name."""
-    made = Snapshot(tuple(nodes), tuple(pods), (), (), (), (), (), Scaling((), None), Usage({}, None))
+    made = Snapshot(tuple(nodes), tuple(pods), (), NO_VOLUMES, (), Scaling((), None), Usage({}, None))
     return replace(made, **kinds)
 
 
@@ -331,7 +332,7 @@ class PoolsTest(unittest.TestCase):
             },
         )
         drivers = CsiNode("aks-db-0", {"disk.csi.azure.com": 8, "file.csi.azure.com": None})
-        collected = collect(AKS_CLUSTER, aks_read([labelled], csi_nodes=(drivers,)))
+        collected = collect(AKS_CLUSTER, aks_read([labelled], storage=Storage((), (), (drivers,), None)))
         made = collected.state.machines[0]
         self.assertEqual(
             (made.zone, made.attach, made.labels["kubernetes.azure.com/accelerator"]),
@@ -395,7 +396,7 @@ class PodsTest(unittest.TestCase):
             PersistentVolumeClaim("shop", "data-db-1", None),
             PersistentVolumeClaim("shop", "data-cache-0", "pv-zonal"),
         )
-        collected = self.collected(pods, claims=claims, volumes=(local, zonal))
+        collected = self.collected(pods, storage=Storage(claims, (local, zonal), (), None))
         stays = {pod.source.name: pod.stays for pod in collected.state.pods}
         self.assertEqual(
             stays, {"db-0": LOCAL_VOLUME, "db-1": VOLUME_UNKNOWN, "cache-0": None, "app-1": NAMESPACES_BY_LABEL}

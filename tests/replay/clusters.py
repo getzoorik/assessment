@@ -9,16 +9,16 @@ import base64
 import gzip
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, List, Mapping, Optional, Sequence, Union
 
 from tests.replay.recording import Call
 from tests.replay.redact import narrow_pod_items
 from tests.replay.scenarios import az_call, call
 from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster
-from zoorik.kubectl.api import PAGE_SIZE, Snapshot, snapshot
+from zoorik.kubectl.api import PAGE_SIZE, Scaling, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
-from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS, PODS, Json, Kind, slim
+from zoorik.kubectl.objects import AUTOSCALERS, KINDS, LIMIT_RANGES, OPTIONAL_KINDS, PODS, Json, Kind, slim
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, MEBIBYTE, SampleWindow, Usage, peaks, top_table
 
 KUBECONFIG = "<temp>/kube/one.yaml"
@@ -541,6 +541,15 @@ def kept_snapshot(cluster: Cluster, usage: Usage) -> Snapshot:
     items = {kind.name: kept(kind, cluster.objects[kind.name]) for kind in KINDS}
     optional = {kind.name: kept(kind, cluster.objects[kind.name]) for kind in OPTIONAL_KINDS}
     return snapshot(items, optional, usage)
+
+
+def without(read: Snapshot, kind: Kind, reason: str) -> Snapshot:
+    """Give the snapshot as it is when one of OPTIONAL_KINDS can't be read, for reason."""
+    if kind is LIMIT_RANGES:
+        return replace(read, limit_ranges=(), usage=Usage({}, reason))
+    if kind is AUTOSCALERS:
+        return replace(read, scaling=Scaling((), reason))
+    return replace(read, storage=Storage((), (), (), reason))
 
 
 def peak_table(samples: Sequence[Sample]) -> str:

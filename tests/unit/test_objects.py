@@ -423,7 +423,7 @@ class ReadTest(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            self.read.claims,
+            self.read.storage.claims,
             (
                 PersistentVolumeClaim("shop", "data-db-0", "pv-data-db-0"),
                 PersistentVolumeClaim("shop", "waiting", None),
@@ -431,7 +431,7 @@ class ReadTest(unittest.TestCase):
         )
         zone = Requirement("topology.disk.csi.azure.com/zone", "In", ("westeurope-2",))
         self.assertEqual(
-            self.read.volumes,
+            self.read.storage.volumes,
             (
                 PersistentVolume(
                     "pv-data-db-0", "disk.csi.azure.com", "Premium_LRS", (NodeSelectorTerm((zone,), ()),), False
@@ -442,7 +442,7 @@ class ReadTest(unittest.TestCase):
             ),
         )
         self.assertEqual(
-            self.read.csi_nodes,
+            self.read.storage.csi_nodes,
             (
                 CsiNode("node-one", {"disk.csi.azure.com": 8, "file.csi.azure.com": None}),
                 CsiNode("node-two", {"disk.csi.azure.com": 8}),

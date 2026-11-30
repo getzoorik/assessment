@@ -142,6 +142,14 @@ class NotInTheSavingTest(unittest.TestCase):
             f"{ACCESS_DENIED}; 4 machines not on spot at quiet times: no spot price for Standard_D4s_v5 in westeurope",
         )
 
+    def test_unread_volumes_are_named_once_with_what_they_leave_in_place(self) -> None:
+        """The pods with volume claims stay on their machines, and the row says why."""
+        cluster = clusters_of("aks-volumes-not-read").clusters[0]
+        self.assertEqual(
+            cluster_issues(cluster),
+            f"pods with volume claims left in place: cannot list persistentvolumes: {ACCESS_DENIED}",
+        )
+
     def test_a_cluster_with_every_step_counted_names_nothing(self) -> None:
         """The quiet-hours cluster read in full, on spot at quiet times, has no reason to give."""
         self.assertEqual(cluster_issues(clusters_of("aks-quiet-hours").clusters[0]), "")

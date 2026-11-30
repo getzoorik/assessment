@@ -69,7 +69,10 @@ In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, Persist
 - **LimitRanges:** namespace, type, min, max and maxLimitRequestRatio;
 - **HorizontalPodAutoscalers:** namespace, and the kind and name of the object each one scales.
 
-A cluster whose HorizontalPodAutoscalers can't be listed is still read: it gets no step 5, and the report says why.
+A cluster whose nodes, pods, ReplicaSets or Jobs can't be read is named as not assessed. It is assessed without the other kinds, and the report gives the reason:
+- without its volume claims, its volumes or its CSINodes, every pod with a volume claim stays on its machine;
+- without its LimitRanges, its pods keep today's requests (no step 1);
+- without its HorizontalPodAutoscalers, no app runs fewer copies at quiet times (no step 5).
 
 It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, annotations or pod IPs.
 
@@ -243,7 +246,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 **Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead. These pods keep their machines:
 - a pod with no controller, since nothing would recreate it;
 - a pod whose volume is bound to its node;
-- a pod whose volume claim is not bound to a volume the run read;
+- a pod whose volume claim is not bound to a volume the run read, which is every pod with a volume claim where the cluster's volumes can't be read;
 - a pod whose required affinity selects namespaces by label.
 
 **Step 1, smaller pods.**
@@ -370,7 +373,7 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
-- in an assessed cluster: machines with no list price, usage that couldn't be read, pods with no controller, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or a node the allocatable rules don't reproduce), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
+- in an assessed cluster: machines with no list price, usage or LimitRanges that couldn't be read, pods with no controller, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or a node the allocatable rules don't reproduce), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size with fewer than 8 data-disk slots;

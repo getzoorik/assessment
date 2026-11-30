@@ -109,6 +109,7 @@
      }
     ],
     "usage": null,
+    "volumes": null,
     "workloads": [
      {
       "cpu": 1320,

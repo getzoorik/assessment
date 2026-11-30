@@ -259,7 +259,7 @@ def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Mac
     system = {each.pool for members in lines.values() for _, each in members if each.system}
     attach = {
         csi.name: {driver: count for driver, count in csi.drivers.items() if count is not None}
-        for csi in read.snapshot.csi_nodes
+        for csi in read.snapshot.storage.csi_nodes
     }
     machines: List[Machine] = []
     pools: Dict[str, Tuple[Membership, List[Line]]] = {}
@@ -338,8 +338,8 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
     machines, pools = machines_and_pools(cluster, read)
     by_name = {machine.name: machine for machine in machines}
     owners = {(owned.kind, owned.namespace, owned.name): owned.controller for owned in snapshot.owners}
-    claims = {(claim.namespace, claim.name): claim.volume_name for claim in snapshot.claims}
-    volumes = {volume.name: volume for volume in snapshot.volumes}
+    claims = {(claim.namespace, claim.name): claim.volume_name for claim in snapshot.storage.claims}
+    volumes = {volume.name: volume for volume in snapshot.storage.volumes}
     pods: List[Pod] = []
     for source in snapshot.pods:
         machine = None if source.node is None else by_name.get(source.node)

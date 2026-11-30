@@ -16,7 +16,9 @@ from tests.replay.clusters import (
     SAMPLES,
     Cluster,
     autoscaler,
+    claim,
     container,
+    csi_node,
     direct_calls,
     invoke_logs,
     invoke_text,
@@ -28,6 +30,7 @@ from tests.replay.clusters import (
     pod,
     small_objects,
     top,
+    volume,
 )
 from tests.replay.disks import skus
 from tests.replay.recording import TEMP, Body, Call, Failure, Fetch
@@ -51,7 +54,7 @@ from tests.replay.scenarios import (
 from zoorik.cloud.aws import AWS, AwsScope
 from zoorik.cloud.azure import AZURE, AzureScope
 from zoorik.kubectl.api import PAGE_SIZE
-from zoorik.kubectl.objects import AUTOSCALERS, Json
+from zoorik.kubectl.objects import AUTOSCALERS, VOLUMES, Json, Kind
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 
@@ -85,6 +88,10 @@ REFUSED_AWS = "An error occurred (AccessDeniedException) when calling the operat
 REFUSED_AUTOSCALERS = (
     'Error from server (Forbidden): horizontalpodautoscalers.autoscaling is forbidden: User "someone" cannot list '
     'resource "horizontalpodautoscalers" in API group "autoscaling" at the cluster scope\n'
+)
+REFUSED_VOLUMES = (
+    'Error from server (Forbidden): persistentvolumes is forbidden: User "someone" cannot list resource '
+    '"persistentvolumes" in API group "" at the cluster scope\n'
 )
 TIMED_OUT = "Unable to connect to the server: dial tcp 192.0.2.10:443: i/o timeout\n"
 
@@ -319,6 +326,45 @@ def quiet_hours() -> Cluster:
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
 
 
+def with_disks() -> Cluster:
+    """Make a System pool of four machines, with a db pod that has a disk on two of them and a web pod on the others.
+
+    Each pod asks 1000m and 1 GiB and peaks at 700m and 700 MiB. A machine's disk driver takes eight disks.
+    """
+    replica_set = "web-5d8f9c7b6"
+    owners = {"db": owner("StatefulSet", "db"), "web": owner("ReplicaSet", replica_set)}
+    layout = {"node-1": "db-0", "node-2": "db-1", "node-3": "web-0", "node-4": "web-1"}
+    pods = []
+    for machine, name in layout.items():
+        app = name.split("-")[0]
+        disk = {"name": "data", "persistentVolumeClaim": {"claimName": f"data-{name}"}}
+        pods.append(
+            pod(
+                "shop",
+                name,
+                machine,
+                [container("app", {"cpu": "1", "memory": "1Gi"})],
+                owners=[owners[app]],
+                spec={"volumes": [disk]} if app == "db" else {},
+            )
+        )
+    disks = [name for name in layout.values() if name.startswith("db")]
+    source = {"csi": {"driver": "disk.csi.azure.com", "volumeHandle": "disk"}}
+    drivers = [{"name": "disk.csi.azure.com", "nodeID": "node", "allocatable": {"count": 8}}]
+    objects: Dict[str, List[Json]] = {
+        "nodes": [aks_node(machine) for machine in layout],
+        "pods": pods,
+        "replicasets": [owned("shop", replica_set, [owner("Deployment", "web")])],
+        "jobs": [],
+        "persistentvolumeclaims": [claim("shop", f"data-{name}", f"pv-{name}") for name in disks],
+        "persistentvolumes": [volume(f"pv-{name}", source) for name in disks],
+        "csinodes": [csi_node(machine, drivers) for machine in layout],
+        "limitranges": [],
+        "horizontalpodautoscalers": [],
+    }
+    return Cluster(objects, (top(*(f"shop  {name}  app  700m  700Mi" for name in layout.values())),))
+
+
 def azure_scenario(name: str, calls: Sequence[Call], fetches: Sequence[Fetch] = ()) -> KubernetesScenario:
     """Make an Azure scenario run without --no-invoke."""
     return KubernetesScenario(name, AZURE_SCOPE, None, False, calls, fetches)
@@ -359,19 +405,19 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     return azure_scenario("aks-public", calls, (CANDIDATE_PRICES,))
 
 
-def quiet_hours_reads(refused: bool) -> List[Call]:
-    """Make the answers for reading the quiet-hours cluster, with its autoscalers' list refused when refused.
+def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) -> List[Call]:
+    """Make the answers for reading a public cluster called name, with one kind's list refused when refused names it.
 
     The region offers D4s v5 alone, so step 3 has no cheaper type to count.
     """
-    name = "cluster-quiet"
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     path = kubeconfig("aks", SUB, GROUP, name)
-    reads = direct_calls(quiet_hours(), kubeconfig=path)
-    if refused:
-        autoscalers = kubectl("get", "--raw", f"{AUTOSCALERS.path}?limit={PAGE_SIZE}", kubeconfig=path)
-        refusal = call(autoscalers, exit_code=1, stderr=REFUSED_AUTOSCALERS)
-        reads = [refusal if each.argv == autoscalers else each for each in reads]
+    reads = direct_calls(cluster, kubeconfig=path)
+    if refused is not None:
+        kind, error = refused
+        listing = kubectl("get", "--raw", f"{kind.path}?limit={PAGE_SIZE}", kubeconfig=path)
+        refusal = call(listing, exit_code=1, stderr=error)
+        reads = [refusal if each.argv == listing else each for each in reads]
     return [aks_list(record), credentials(name), *reads, skus(VM_TYPES[0])]
 
 
@@ -384,7 +430,7 @@ def aks_quiet_hours() -> KubernetesScenario:
     (0.5 x 4 + 0.5 x 3) x $0.20 is $511 for apps, a saving of $73. Those three run spot at $0.04 then: 730 x
     (0.5 x 4 x 0.20 + 0.5 x 3 x 0.04) is $336, a saving of $175.
     """
-    return azure_scenario("aks-quiet-hours", quiet_hours_reads(False), (MACHINE_PRICES,))
+    return azure_scenario("aks-quiet-hours", d4s_reads("cluster-quiet", quiet_hours(), None), (MACHINE_PRICES,))
 
 
 def aks_quiet_hours_not_counted() -> KubernetesScenario:
@@ -393,7 +439,18 @@ def aks_quiet_hours_not_counted() -> KubernetesScenario:
     Without its autoscalers no app is counted at fewer copies, and without a spot price apps' four machines stay
     regular at quiet times too; the cluster names both reasons.
     """
-    return azure_scenario("aks-quiet-hours-not-counted", quiet_hours_reads(True), (machine_prices(D4S_ITEMS[0]),))
+    calls = d4s_reads("cluster-quiet", quiet_hours(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
+    return azure_scenario("aks-quiet-hours-not-counted", calls, (machine_prices(D4S_ITEMS[0]),))
+
+
+def aks_volumes_not_read() -> KubernetesScenario:
+    """Read the cluster with disks with its volumes refused: $584 a month to $292, and the cluster names the reason.
+
+    After step 1 each pod asks 910m and 910 MiB, so four fit a machine. The two db pods stay on theirs, since their
+    disks aren't known, and the web pods join them. With the volumes read, one machine would hold all four: $146.
+    """
+    calls = d4s_reads("cluster-disks", with_disks(), (VOLUMES, REFUSED_VOLUMES))
+    return azure_scenario("aks-volumes-not-read", calls, (MACHINE_PRICES,))
 
 
 def aks_private() -> KubernetesScenario:
@@ -735,6 +792,7 @@ SCENARIOS = (
     aks_public(),
     aks_quiet_hours(),
     aks_quiet_hours_not_counted(),
+    aks_volumes_not_read(),
     aks_private(),
     aks_authorized_ranges(),
     aks_no_invoke(),

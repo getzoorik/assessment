@@ -252,7 +252,8 @@ CLAIMS = Kind(
 VOLUMES = Kind("persistentvolumes", "persistentvolumes", "/api/v1/persistentvolumes", "PersistentVolume", VOLUME)
 CSI_NODES = Kind("csinodes", "csinodes.storage.k8s.io", "/apis/storage.k8s.io/v1/csinodes", "CSINode", CSI_NODE)
 LIMIT_RANGES = Kind("limitranges", "limitranges", "/api/v1/limitranges", "LimitRange", LIMIT_RANGE)
-KINDS = (NODES, PODS, REPLICASETS, JOBS, CLAIMS, VOLUMES, CSI_NODES, LIMIT_RANGES)
+# A cluster is read only with every one of these: pods are placed against all of its nodes and pods.
+KINDS = (NODES, PODS, REPLICASETS, JOBS)
 AUTOSCALERS = Kind(
     "horizontalpodautoscalers",
     "horizontalpodautoscalers.autoscaling",
@@ -260,8 +261,8 @@ AUTOSCALERS = Kind(
     "HorizontalPodAutoscaler",
     AUTOSCALER,
 )
-# Only the copies at quiet times need the autoscalers, so a cluster where they can't be read is still read without them.
-OPTIONAL_KINDS = (AUTOSCALERS,)
+# A cluster where one of these can't be read is read without it, and only what needs it is left out of the saving.
+OPTIONAL_KINDS = (CLAIMS, VOLUMES, CSI_NODES, LIMIT_RANGES, AUTOSCALERS)
 
 
 # ---------------------------------------------------------------- keeping the allowed fields

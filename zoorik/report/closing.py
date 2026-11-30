@@ -2,9 +2,9 @@
 
 "Not in the saving yet" names everything the run couldn't read or count, each with its reason: a cloud, another Azure
 directory, a subscription or region not listed, a cluster not assessed, a cluster's machines with no list price, its
-pods left in place, its workloads kept at today's requests, its nodes that are not machines, its cheaper machine types
-and its fewer copies at quiet times when they can't be counted, its machines with no spot price, and each VM without a
-saving.
+pods left in place, why its usage or its volumes weren't read, its workloads kept at today's requests, its nodes that
+are not machines, its cheaper machine types and its fewer copies at quiet times when they can't be counted, its machines
+with no spot price, and each VM without a saving.
 """
 
 from dataclasses import dataclass
@@ -111,6 +111,8 @@ def cluster_issues(cluster: ClusterResult) -> str:
         issues.append(f"usage not read, so its pods keep today's requests: {cluster.usage}")
     if cluster.bare_pods:
         issues.append(f"{count(cluster.bare_pods, 'pod')} with no controller left in place")
+    if cluster.volumes is not None:
+        issues.append(f"pods with volume claims left in place: {cluster.volumes}")
     held = sum(1 for workload in cluster.workloads if workload.held)
     if held:
         them = "it" if held == 1 else "them"

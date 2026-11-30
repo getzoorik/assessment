@@ -3,8 +3,8 @@
 Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a pool whose
 type may change are read once, and each such pool's candidates are planned. Machines and candidates are priced at list
 prices, at spot for a pool on spot today, and at spot too for the quiet hours of step 6; the steps run on each cluster
-in order. A cluster that can't be read, a line that can't be priced, and a cluster whose cheaper machine types or
-fewer copies can't be counted are named with the reason.
+in order. A cluster that can't be read, a line that can't be priced, and a cluster whose usage or volumes can't be read
+or whose cheaper machine types or fewer copies can't be counted are named with the reason.
 """
 
 from collections import Counter
@@ -20,7 +20,7 @@ from zoorik.format import count
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.allocatable import ClusterNodes
 from zoorik.kubernetes.catalogue import AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
-from zoorik.kubernetes.collect import NO_CONTROLLER, Collected, collect
+from zoorik.kubernetes.collect import NO_CONTROLLER, VOLUME_UNKNOWN, Collected, collect
 from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Readers, Target
 from zoorik.kubernetes.model import (
     AppResult,
@@ -367,6 +367,7 @@ def assess(reading: Reading, prices: Mapping[PriceKey, Price], planned: Planned)
         ]
     )
     after, steps = pipeline.run(today)
+    unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)
     return ClusterResult(
         cluster=reading.cluster,
@@ -377,6 +378,7 @@ def assess(reading: Reading, prices: Mapping[PriceKey, Price], planned: Planned)
         bare_pods=sum(1 for pod in today.pods if pod.stays == NO_CONTROLLER),
         not_machines=reading.collected.not_machines,
         usage=snapshot.usage.reason,
+        volumes=snapshot.storage.reason if unknown else None,
         cheaper_types=planned if isinstance(planned, str) else None,
         fewer_copies=snapshot.scaling.reason,
     )

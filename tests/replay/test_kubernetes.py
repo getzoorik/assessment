@@ -6,8 +6,18 @@ import unittest
 from typing import Dict, List
 
 from tests.replay import golden
+from tests.replay.clusters import container, owner, pod
 from tests.replay.fake_cloud import FakeRun
-from tests.replay.kubernetes import SCENARIOS, WINDOW, KubernetesScenario
+from tests.replay.kubernetes import (
+    MACHINE_PRICES,
+    REFUSED_VOLUMES,
+    SCENARIOS,
+    WINDOW,
+    KubernetesScenario,
+    azure_scenario,
+    d4s_reads,
+    quiet_hours,
+)
 from tests.replay.replay import ReplayHttp, ReplayRunner
 from tests.replay.scenarios import FACTS
 from zoorik.cloud.aws import AwsCli
@@ -16,6 +26,7 @@ from zoorik.cloud.cli import Host
 from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
+from zoorik.kubectl.objects import VOLUMES
 from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, aws_clusters, azure_clusters
 from zoorik.kubernetes.discovery import INVOKE_OFF, NO_INVOKE, NO_NAME, PRIVATE_ENDPOINT, STOPPED_REASON, Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
@@ -172,6 +183,28 @@ class QuietHoursTest(unittest.TestCase):
             (apps.pool, apps.quiet, apps.spot, apps.spot_note),
             ("apps", 4, None, "no spot price for Standard_D4s_v5 in westeurope"),
         )
+
+
+class VolumesNotReadTest(unittest.TestCase):
+    """The cluster with disks, read with kubectl, with its volumes refused."""
+
+    def test_the_pods_with_volume_claims_stay_and_the_others_join_them(self) -> None:
+        """The web pods join the db pods, so two of four machines at $146 go: $584 to $292, and the reason is named."""
+        cluster = only_cluster("aks-volumes-not-read")
+        figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
+        self.assertEqual(figures, [("Spare machines", 584, 292)])
+        self.assertEqual(cluster.volumes, f"cannot list persistentvolumes: {ACCESS_DENIED}")
+
+    def test_no_reason_is_named_when_it_leaves_no_pod_in_place(self) -> None:
+        """Only a DaemonSet's pod has a disk, and it stays on its machine whether its volume is known or not."""
+        disk = {"name": "cache", "persistentVolumeClaim": {"claimName": "cache"}}
+        owners = [owner("DaemonSet", "agent")]
+        agent = pod("shop", "agent-1", "apps-1", [container("agent")], owners=owners, spec={"volumes": [disk]})
+        apps = quiet_hours()
+        cluster = dataclasses.replace(apps, objects={**apps.objects, "pods": [*apps.objects["pods"], agent]})
+        calls = d4s_reads("cluster-quiet", cluster, (VOLUMES, REFUSED_VOLUMES))
+        outcome = run(azure_scenario("aks-no-disks", calls, (MACHINE_PRICES,)))
+        self.assertIsNone(outcome.result.clusters[0].volumes)
 
 
 class ReadMethodTest(unittest.TestCase):

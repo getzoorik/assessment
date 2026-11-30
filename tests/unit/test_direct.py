@@ -22,6 +22,7 @@ from tests.replay.clusters import (
     list_calls,
     top,
     version_call,
+    without,
 )
 from tests.replay.fake_cloud import VirtualClock
 from tests.replay.recording import Call, Failure, call_key
@@ -29,7 +30,7 @@ from tests.replay.scenarios import call
 from tests.unit.clis import CloudTestCase, WatchingRunner
 from zoorik.cloud.cli import Host
 from zoorik.errors import ApiUnreachable, ClusterUnreadable, ToolNotInstalled, UnexpectedResponse
-from zoorik.kubectl.api import Scaling, Snapshot
+from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.direct import (
     DOCS,
     KUBECTL_REASONS,
@@ -39,7 +40,7 @@ from zoorik.kubectl.direct import (
     Kubeconfig,
     failure,
 )
-from zoorik.kubectl.objects import AUTOSCALERS, KINDS, NODES, OPTIONAL_KINDS, PODS, REPLICASETS
+from zoorik.kubectl.objects import KINDS, NODES, OPTIONAL_KINDS, PODS
 from zoorik.kubectl.usage import NO_DATA, ContainerKey, SampleWindow, Usage, top_table, usage_of
 from zoorik.system.process import Completed
 
@@ -174,21 +175,28 @@ class DirectReadTest(CloudTestCase):
         )
 
     def test_a_kind_that_fails_makes_the_cluster_unreadable(self) -> None:
-        """A kind that fails stops the read with no snapshot, and no sample is taken."""
-        before = [list_calls(kind, SMALL.objects[kind.name]) for kind in (NODES, PODS, REPLICASETS)]
-        jobs = call(kubectl("get", "--raw", "/apis/batch/v1/jobs?limit=500"), exit_code=1, stderr=UNAVAILABLE)
-        calls = [version_call(), *(page for pages in before for page in pages), jobs, *direct_calls(SMALL)[-3:]]
-        self.assertEqual(self.unreadable(calls), f"cannot list jobs.batch: {UNAVAILABLE_REASON}")
-        self.assertEqual(len(self.runner.runs), len(calls) - len(SAMPLES))
+        """Nodes, pods, ReplicaSets or Jobs that fail stop the read with no snapshot: no other call is made."""
+        for index, name in enumerate(("nodes", "pods", "replicasets.apps", "jobs.batch")):
+            with self.subTest(name=name):
+                calls = direct_calls(SMALL)
+                # The version check comes first, then each kind's one page.
+                calls[index + 1] = call(calls[index + 1].argv, exit_code=1, stderr=UNAVAILABLE)
+                self.assertEqual(self.unreadable(calls), f"cannot list {name}: {UNAVAILABLE_REASON}")
+                self.assertEqual(len(self.runner.runs), index + 2)
 
-    def test_an_autoscaler_list_that_fails_leaves_the_cluster_read(self) -> None:
-        """Autoscalers that can't be listed give the reason, and the cluster is read without them."""
-        path = f"{AUTOSCALERS.path}?limit=500"
-        failed = call(kubectl("get", "--raw", path), exit_code=1, stderr=FORBIDDEN)
-        read = self.read([failed if made.argv[-1] == path else made for made in direct_calls(SMALL)])
-        reason = f"cannot list {AUTOSCALERS.resource}: access denied (it needs cluster-wide read access; {DOCS})"
-        self.assertEqual(read.scaling, Scaling((), reason))
-        self.assertEqual((len(read.pods), len(read.usage.peaks)), (8, 5))
+    def test_a_kind_the_cluster_is_read_without_gives_why(self) -> None:
+        """Volume kinds, LimitRanges or autoscalers that can't be listed give why, and the cluster is read without them.
+
+        One volume kind that can't be listed leaves all three out, and without the LimitRanges no pod can be sized.
+        """
+        whole = kept_snapshot(SMALL, usage_of([top_table(sample) for sample in SAMPLES], None))
+        for kind in OPTIONAL_KINDS:
+            with self.subTest(kind=kind.name):
+                path = f"{kind.path}?limit=500"
+                failed = call(kubectl("get", "--raw", path), exit_code=1, stderr=FORBIDDEN)
+                read = self.read([failed if made.argv[-1] == path else made for made in direct_calls(SMALL)])
+                reason = f"cannot list {kind.resource}: access denied (it needs cluster-wide read access; {DOCS})"
+                self.assertEqual(read, without(whole, kind, reason))
 
     def test_a_page_that_fails_makes_the_cluster_unreadable(self) -> None:
         """A later page that fails stops the read as the first page would."""
