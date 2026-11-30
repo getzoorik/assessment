@@ -64,7 +64,8 @@ zoorik/
   metrics/         what VMs and their disks did in the last 14 days: model.py, azure.py and aws.py
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
                    pools.py, model.py and assessment.py
-  account/         the account part: azure_inventory.py (the account's disks and VMs) and model.py
+  account/         the account part: azure_inventory.py and aws_inventory.py (the account's disks and VMs),
+                   reading.py (what the two share) and model.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
@@ -139,6 +140,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `MachineCatalogue`: the machine types a region offers | `zoorik/kubernetes/catalogue.py` |
 | `VmInventory`: the VMs and their data disks | `zoorik/disks/assessment.py` |
 | `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |
+| `AccountInventory`: the account's disks and VMs | `zoorik/account/model.py` |
 | `UseMetrics`: what a VM did, and a disk's busiest minute of each hour | `zoorik/metrics/model.py` |
 | `DiskPrices`: a disk's monthly list price | `zoorik/pricing/disks.py` |
 

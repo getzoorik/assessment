@@ -2,6 +2,7 @@
 
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Dict, List, Sequence
 from unittest import mock
@@ -12,16 +13,19 @@ from zoorik.cloud.aws import (
     INSTANCE_TYPES_TIMEOUT,
     PRICE_LIST_TIMEOUT,
     AttachedVolume,
+    AutoScalingGroup,
     AwsCli,
     AwsScope,
     CloudWatchSeries,
     EbsVolume,
     Ec2Instance,
     EksCluster,
+    InstanceFacts,
     Invocation,
     Maxima,
     PriceDimension,
     SpotPrice,
+    VolumeHolder,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
@@ -53,6 +57,22 @@ INSTANCES = aws(
     "Name=instance-state-name,Values=pending,running,stopping,stopped",
     "--region",
     "eu-west-1",
+)
+
+NO_FACTS = InstanceFacts(
+    launched="",
+    operation="",
+    zone="",
+    outpost="",
+    tenancy="",
+    placement_group="",
+    reservation="",
+    hibernation=False,
+    enclave=False,
+    managed=False,
+    ena=False,
+    boot_mode="",
+    root_on_host=False,
 )
 
 
@@ -210,9 +230,106 @@ class Ec2Test(CloudTestCase):
                 tags=None,
                 lifecycle=None,
                 root_device="/dev/xvda",
-                volumes=(AttachedVolume("/dev/xvda", "vol-root"), AttachedVolume("/dev/sdf", "vol-data")),
+                volumes=(AttachedVolume("/dev/xvda", "vol-root", ""), AttachedVolume("/dev/sdf", "vol-data", "")),
                 interfaces=1,
+                facts=NO_FACTS,
             ),
+        )
+
+    def facts(self, **changes: object) -> InstanceFacts:
+        """Read the facts of an instance whose record has changes."""
+        host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [instance("i-one", **changes)]}]})])
+        (found,) = AwsCli(host, StartedCommands()).instances("eu-west-1").read
+        return found.facts
+
+    def test_an_instance_says_how_it_is_bought_and_what_it_may_become(self) -> None:
+        """Each fact from its own field; a placement may leave any of its own out."""
+        found = self.facts(
+            LaunchTime="2025-01-15T08:00:00+00:00",
+            UsageOperation="RunInstances:0002",
+            Placement={"AvailabilityZone": "eu-west-1a", "Tenancy": "host", "GroupName": "placement-one"},
+            OutpostArn="arn:aws:outposts:eu-west-1:123456789012:outpost/op-01",
+            CapacityReservationId="cr-01",
+            HibernationOptions={"Configured": True},
+            EnclaveOptions={"Enabled": True},
+            Operator={"Managed": True, "Principal": "eks.amazonaws.com"},
+            EnaSupport=True,
+            CurrentInstanceBootMode="uefi",
+            RootDeviceType="instance-store",
+        )
+        expected = InstanceFacts(
+            launched="2025-01-15T08:00:00+00:00",
+            operation="RunInstances:0002",
+            zone="eu-west-1a",
+            outpost="arn:aws:outposts:eu-west-1:123456789012:outpost/op-01",
+            tenancy="host",
+            placement_group="placement-one",
+            reservation="cr-01",
+            hibernation=True,
+            enclave=True,
+            managed=True,
+            ena=True,
+            boot_mode="uefi",
+            root_on_host=True,
+        )
+        self.assertEqual(found, expected)
+
+    def test_what_an_instance_says_no_to(self) -> None:
+        """A false is as good as nothing, and an EBS root volume isn't the host's."""
+        found = self.facts(
+            Placement={},
+            HibernationOptions={"Configured": False},
+            EnclaveOptions={"Enabled": False},
+            Operator={"Managed": False},
+            EnaSupport=False,
+            RootDeviceType="ebs",
+        )
+        self.assertEqual(found, NO_FACTS)
+
+    def test_an_instance_is_named_by_its_name_tag_or_by_its_id(self) -> None:
+        """An instance with no tags, with no Name tag, and with an empty one."""
+        for tags, name in (
+            (None, "i-one"),
+            ([{"Key": "env", "Value": "dev"}], "i-one"),
+            ([{"Key": "Name", "Value": ""}], "i-one"),
+            ([{"Key": "Name", "Value": "web"}], "web"),
+        ):
+            host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [instance("i-one", Tags=tags)]}]})])
+            (found,) = AwsCli(host, StartedCommands()).instances("eu-west-1").read
+            with self.subTest(tags):
+                self.assertEqual(found.name, name)
+
+    def test_an_eks_node_is_told_by_its_tags(self) -> None:
+        """EKS tags its own nodes; another node names its cluster, and is EKS's only if the region has that cluster."""
+        for tags, clusters, node in (
+            ({"eks:cluster-name": "one"}, None, True),
+            ({"eks:eks-cluster-name": "one"}, None, True),
+            ({"aws:eks:cluster-name": "one"}, None, True),
+            ({"kubernetes.io/cluster/one": "owned"}, ["one", "two"], True),
+            ({"kubernetes.io/cluster/other": "owned"}, ["one", "two"], False),
+            ({"kubernetes.io/cluster/other": "", "kubernetes.io/cluster/two": ""}, ["one", "two"], True),
+            ({"Name": "eks:cluster-name"}, None, False),
+        ):
+            record = instance("i-one", Tags=[{"Key": key, "Value": value} for key, value in tags.items()])
+            calls = [answer(INSTANCES, {"Reservations": [{"Instances": [record]}]})]
+            if clusters is not None:
+                calls.append(answer(aws("eks", "list-clusters", "--region", "eu-west-1"), {"clusters": clusters}))
+            host, _ = self.host(calls)
+            cli = AwsCli(host, StartedCommands())
+            (found,) = cli.instances("eu-west-1").read
+            with self.subTest(tags):
+                self.assertIs(cli.eks_node("eu-west-1", found), node)
+
+    def test_auto_scaling_groups_are_read_by_their_names(self) -> None:
+        """One that mixes instances says so; one that can't be read is left out."""
+        fixed: Dict[str, object] = {"AutoScalingGroupName": "web", "MinSize": 2, "MaxSize": 5}
+        mixed = {**fixed, "AutoScalingGroupName": "jobs", "MixedInstancesPolicy": {"LaunchTemplate": {}}}
+        listing = aws("autoscaling", "describe-auto-scaling-groups", "--region", "eu-west-1")
+        host, _ = self.host([answer(listing, {"AutoScalingGroups": [fixed, {**fixed, "MinSize": None}, mixed]})])
+        web = AutoScalingGroup("web", 2, 5, mixed=False)
+        self.assertEqual(
+            AwsCli(host, StartedCommands()).auto_scaling_groups("eu-west-1"),
+            {"web": web, "jobs": replace(web, name="jobs", mixed=True)},
         )
 
     def test_instances_are_read_once_per_region(self) -> None:
@@ -225,7 +342,7 @@ class Ec2Test(CloudTestCase):
     def test_what_an_instance_leaves_out_is_read_as_none(self) -> None:
         """A root device it doesn't name, a tag with no value, and a mapping of no EBS volume; or no mappings at all."""
         mappings = [
-            {"DeviceName": "/dev/xvda", "Ebs": {"VolumeId": "vol-root"}},
+            {"DeviceName": "/dev/xvda", "Ebs": {"VolumeId": "vol-root", "AttachTime": "2025-01-15T08:00:00+00:00"}},
             {"DeviceName": "/dev/sdb", "VirtualName": "ephemeral0"},
             {"DeviceName": "/dev/sdc", "Ebs": {"Status": "attaching"}},
         ]
@@ -234,7 +351,8 @@ class Ec2Test(CloudTestCase):
         host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [odd, bare]}]})])
         first, second = AwsCli(host, StartedCommands()).instances("eu-west-1").read
         self.assertEqual((first.root_device, first.tags), (None, {"Name": ""}))
-        self.assertEqual((first.volumes, second.volumes), ((AttachedVolume("/dev/xvda", "vol-root"),), ()))
+        root = AttachedVolume("/dev/xvda", "vol-root", "2025-01-15T08:00:00+00:00")
+        self.assertEqual((first.volumes, second.volumes), ((root,), ()))
 
     def test_an_instance_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """So does a reservation without its instances: the first and the third of three instances are read."""
@@ -260,6 +378,17 @@ class Ec2Test(CloudTestCase):
             "Iops": 3000,
             "Throughput": 125,
             "MultiAttachEnabled": False,
+            "AvailabilityZone": "eu-west-1b",
+            "OutpostArn": "arn:aws:outposts:eu-west-1:123456789012:outpost/op-01",
+            "State": "in-use",
+            "CreateTime": "2025-01-15T08:00:00+00:00",
+            "Tags": [{"Key": "Name", "Value": "data"}],
+            "Operator": {"Managed": True},
+            "Attachments": [
+                {"InstanceId": "i-one", "DeleteOnTermination": True},
+                {"InstanceId": "i-two", "DeleteOnTermination": False},
+                {"InstanceOwningService": "ecs.amazonaws.com"},
+            ],
         }
         st1: Dict[str, object] = {
             "VolumeId": "vol-two",
@@ -268,11 +397,31 @@ class Ec2Test(CloudTestCase):
             "MultiAttachEnabled": False,
         }
         found = self.volumes([gp3, st1])
-        self.assertEqual(
-            found.read,
-            (EbsVolume("vol-one", "gp3", 100, 3000, 125, False), EbsVolume("vol-two", "st1", 500, None, None, False)),
+        one = EbsVolume(
+            id="vol-one",
+            volume_type="gp3",
+            size_gib=100,
+            iops=3000,
+            throughput=125,
+            multi_attach=False,
+            zone="eu-west-1b",
+            outpost="arn:aws:outposts:eu-west-1:123456789012:outpost/op-01",
+            state="in-use",
+            created="2025-01-15T08:00:00+00:00",
+            tags={"Name": "data"},
+            managed=True,
+            holders=(VolumeHolder("i-one", own=True), VolumeHolder("i-two", own=False), VolumeHolder("", own=False)),
         )
+        two = EbsVolume("vol-two", "st1", 500, None, None, False, "", "", "", "", {}, False, ())
+        self.assertEqual(found.read, (one, two))
         self.assertEqual(found.unreadable, ())
+
+    def test_a_regions_volumes_are_read_once(self) -> None:
+        """Both the disk part and the account part ask for them."""
+        host, _ = self.host([answer(aws("ec2", "describe-volumes", "--region", "eu-west-1"), {"Volumes": []})])
+        cli = AwsCli(host, StartedCommands())
+        none: Listed[EbsVolume] = Listed((), ())
+        self.assertEqual([cli.volumes("eu-west-1") for _ in range(2)], [none, none])
 
     def test_a_volume_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """The second of three doesn't say whether it is shared, so a pool can't take it as its instance's own."""

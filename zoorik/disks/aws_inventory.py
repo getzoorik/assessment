@@ -17,10 +17,6 @@ from zoorik.disks.model import DataDisk, Disk, Inventory, NotAssessed, ScopeRead
 from zoorik.errors import AssessmentError
 from zoorik.system.workers import parallel
 
-# EKS tags each node with one of these keys; a self-managed node carries kubernetes.io/cluster/<name> instead.
-EKS_TAG_KEYS = ("eks:cluster-name", "eks:eks-cluster-name", "aws:eks:cluster-name")
-CLUSTER_TAG = "kubernetes.io/cluster/"
-NAME_TAG = "Name"
 NO_VOLUME = "volume details not readable"
 NO_SSM = "Systems Manager does not manage it (no SSM agent reporting)"
 NO_ID = "an instance with no id"
@@ -78,7 +74,7 @@ class AwsInventory:
         volumes = self._cli.volumes(region)
         others, named = self._without_eks_nodes(region, [each for each in instances.read if has_data(each)])
         kept = [instance for instance in others if instance.root_device is not None]
-        named += [self._named(region, instance_name(each), NO_ROOT) for each in others if each.root_device is None]
+        named += [self._named(region, each.name, NO_ROOT) for each in others if each.root_device is None]
         for row in instances.unreadable:
             named.append(self._named(region, row.record.known_text("InstanceId") or NO_ID, row.reason))
         by_id = {volume.id: volume for volume in volumes.read}
@@ -98,20 +94,13 @@ class AwsInventory:
         kept: List[Ec2Instance] = []
         unsure: List[NotAssessed] = []
         for instance in instances:
-            keys = () if instance.tags is None else tuple(instance.tags)
-            if any(key in EKS_TAG_KEYS for key in keys):
-                continue
-            clusters = [key[len(CLUSTER_TAG) :] for key in keys if key.startswith(CLUSTER_TAG)]
-            if not clusters:
-                kept.append(instance)
-                continue
             try:
-                eks = self._cli.cluster_names(region)
+                node = self._cli.eks_node(region, instance)
             except AssessmentError as error:
                 reason = f"could not tell whether they are EKS nodes: {error}"
-                unsure.append(self._named(region, instance_name(instance), reason))
+                unsure.append(self._named(region, instance.name, reason))
                 continue
-            if not any(cluster in eks for cluster in clusters):
+            if not node:
                 kept.append(instance)
         return kept, unsure
 
@@ -150,12 +139,6 @@ def linux(instance: Ec2Instance) -> bool:
     return instance.platform is None or instance.platform.lower() != "windows"
 
 
-def instance_name(instance: Ec2Instance) -> str:
-    """Name the instance by its Name tag, or by its id when it has none."""
-    name = None if instance.tags is None else instance.tags.get(NAME_TAG)
-    return name if name else instance.id
-
-
 def make_vm(reads: RegionReads, instance: Ec2Instance, channel: Optional[str]) -> Vm:
     """Build one instance with its data volumes, its type's EBS limits and how the run reaches inside it."""
     data = data_disks(instance, reads.volumes, reads.region)
@@ -168,7 +151,7 @@ def make_vm(reads: RegionReads, instance: Ec2Instance, channel: Optional[str]) -
         facts_note = ""
     return Vm(
         id=instance.id,
-        name=instance_name(instance),
+        name=instance.name,
         cloud=AWS,
         account=reads.account,
         region=reads.region,

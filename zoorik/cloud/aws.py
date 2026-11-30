@@ -87,6 +87,10 @@ SPOT_PRODUCT = "Linux/UNIX"
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
 NITRO_ATTACHMENTS = 28
+# EKS tags each node with one of these keys; a self-managed node carries kubernetes.io/cluster/<name> instead.
+EKS_TAG_KEYS = ("eks:cluster-name", "eks:eks-cluster-name", "aws:eks:cluster-name")
+CLUSTER_TAG = "kubernetes.io/cluster/"
+NAME_TAG = "Name"
 
 
 @dataclass(frozen=True)
@@ -114,6 +118,35 @@ class AttachedVolume:
 
     device: str
     volume: str
+    # When it was attached, in UTC; "" when not given.
+    attached: str
+
+
+@dataclass(frozen=True)
+class InstanceFacts:
+    """What says how an instance is bought and what it may become; a text is "" where AWS doesn't give it."""
+
+    # When it was last started, in UTC.
+    launched: str
+    # What is charged for it, such as RunInstances:0002 for Windows.
+    operation: str
+    zone: str
+    # The Outpost it is on, by its ARN.
+    outpost: str
+    # default, dedicated or host.
+    tenancy: str
+    placement_group: str
+    # The capacity reservation it is in, by its id.
+    reservation: str
+    hibernation: bool
+    enclave: bool
+    # A service of AWS's manages it (Operator.Managed).
+    managed: bool
+    ena: bool
+    # legacy-bios or uefi.
+    boot_mode: str
+    # Its root volume is its host's, and no EBS volume.
+    root_on_host: bool
 
 
 @dataclass(frozen=True)
@@ -133,6 +166,32 @@ class Ec2Instance:
     root_device: Optional[str]
     volumes: Tuple[AttachedVolume, ...]
     interfaces: int
+    facts: InstanceFacts
+
+    @property
+    def name(self) -> str:
+        """Name the instance by its Name tag, or by its id when it has none."""
+        return (self.tags or {}).get(NAME_TAG) or self.id
+
+
+@dataclass(frozen=True)
+class VolumeHolder:
+    """What a volume is attached to, and whether the volume is deleted with it."""
+
+    # An instance, by its id; "" for what a service of AWS's runs out of sight, such as a container of Fargate's.
+    instance: str
+    own: bool
+
+
+@dataclass(frozen=True)
+class AutoScalingGroup:
+    """One Auto Scaling group: what says whether its instances change by themselves."""
+
+    name: str
+    least: int
+    most: int
+    # It may have instances of several types, or on spot and on demand.
+    mixed: bool
 
 
 @dataclass(frozen=True)
@@ -146,6 +205,17 @@ class EbsVolume:
     iops: Optional[int]
     throughput: Optional[int]
     multi_attach: bool
+    zone: str
+    # The Outpost it is on, by its ARN; "" for none.
+    outpost: str
+    # Such as in-use, or available for a volume that nothing holds.
+    state: str
+    # When it was created, in UTC.
+    created: str
+    tags: Mapping[str, str]
+    # A service of AWS's manages it (Operator.Managed).
+    managed: bool
+    holders: Tuple[VolumeHolder, ...]
 
 
 @dataclass(frozen=True)
@@ -241,6 +311,7 @@ class AwsCli:
         self._started = started
         self._cluster_names: Memo[str, Tuple[str, ...]] = Memo(self._read_cluster_names)
         self._instances: Memo[str, Listed[Ec2Instance]] = Memo(self._read_instances)
+        self._volumes: Memo[str, Listed[EbsVolume]] = Memo(self._read_volumes)
         self._instance_types: Memo[str, Dict[str, InstanceType]] = Memo(self._read_instance_types)
         self._type_zones: Memo[str, Dict[str, Tuple[str, ...]]] = Memo(self._read_type_zones)
 
@@ -282,9 +353,26 @@ class AwsCli:
         return self._instances.get(region)
 
     def volumes(self, region: str) -> Listed[EbsVolume]:
-        """Read the EBS volumes of a region."""
-        answer = self._cli.read(["aws", "ec2", "describe-volumes", "--region", region])
-        return listed(Record(answer, "aws ec2 describe-volumes").records("Volumes"), _volume)
+        """Read the EBS volumes of a region; read once per run."""
+        return self._volumes.get(region)
+
+    def auto_scaling_groups(self, region: str) -> Mapping[str, AutoScalingGroup]:
+        """Read the Auto Scaling groups of a region, by their names; one that can't be read is left out."""
+        answer = self._cli.read(["aws", "autoscaling", "describe-auto-scaling-groups", "--region", region])
+        groups = Record(answer, "aws autoscaling describe-auto-scaling-groups").records("AutoScalingGroups")
+        return {group.name: group for group in listed(groups, _auto_scaling_group).read}
+
+    def eks_node(self, region: str, instance: Ec2Instance) -> bool:
+        """Tell whether an instance is an EKS cluster's node, from its tags.
+
+        A node that EKS doesn't tag itself has its cluster's name in a tag, as the nodes of other clusters do; so the
+        region's EKS clusters are read for one.
+        """
+        keys = tuple(instance.tags or {})
+        if any(key in EKS_TAG_KEYS for key in keys):
+            return True
+        clusters = [key[len(CLUSTER_TAG) :] for key in keys if key.startswith(CLUSTER_TAG)]
+        return bool(clusters) and any(cluster in self.cluster_names(region) for cluster in clusters)
 
     def instance_types(self, region: str) -> Mapping[str, InstanceType]:
         """Read every instance type of a region, by name; read once per run."""
@@ -419,6 +507,11 @@ class AwsCli:
         found = listed((record for records in lists.read for record in records), _instance)
         return Listed(found.read, (*lists.unreadable, *found.unreadable))
 
+    def _read_volumes(self, region: str) -> Listed[EbsVolume]:
+        """Read the EBS volumes of a region, each record apart."""
+        answer = self._cli.read(["aws", "ec2", "describe-volumes", "--region", region])
+        return listed(Record(answer, "aws ec2 describe-volumes").records("Volumes"), _volume)
+
     def _read_instance_types(self, region: str) -> Dict[str, InstanceType]:
         """Read every instance type of a region."""
         answer = self._cli.read(["aws", "ec2", "describe-instance-types", "--region", region], INSTANCE_TYPES_TIMEOUT)
@@ -488,26 +581,64 @@ def _series(record: Record) -> CloudWatchSeries:
 
 def _instance(record: Record) -> Ec2Instance:
     """Read one instance of aws ec2 describe-instances."""
-    tags = record.optional_records("Tags")
     volumes = [_attached_volume(mapping) for mapping in record.optional_records("BlockDeviceMappings") or ()]
     return Ec2Instance(
         id=record.text("InstanceId"),
         instance_type=record.text("InstanceType"),
         state=record.record("State").text("Name"),
         platform=record.optional_text("Platform"),
-        tags=None if tags is None else {tag.text("Key"): tag.optional_text("Value") or "" for tag in tags},
+        tags=_tags(record),
         lifecycle=record.optional_text("InstanceLifecycle"),
         root_device=record.optional_text("RootDeviceName"),
         volumes=tuple(volume for volume in volumes if volume is not None),
         interfaces=len(record.records("NetworkInterfaces")),
+        facts=_instance_facts(record),
     )
+
+
+def _instance_facts(record: Record) -> InstanceFacts:
+    """Read how an instance is bought and what it may become."""
+    placement = record.optional_record("Placement")
+    return InstanceFacts(
+        launched=_text(record, "LaunchTime"),
+        operation=_text(record, "UsageOperation"),
+        zone=_text(placement, "AvailabilityZone"),
+        outpost=_text(record, "OutpostArn"),
+        tenancy=_text(placement, "Tenancy"),
+        placement_group=_text(placement, "GroupName"),
+        reservation=_text(record, "CapacityReservationId"),
+        hibernation=_says(record.optional_record("HibernationOptions"), "Configured"),
+        enclave=_says(record.optional_record("EnclaveOptions"), "Enabled"),
+        managed=_says(record.optional_record("Operator"), "Managed"),
+        ena=_says(record, "EnaSupport"),
+        boot_mode=_text(record, "CurrentInstanceBootMode"),
+        root_on_host=_text(record, "RootDeviceType") == "instance-store",
+    )
+
+
+def _tags(record: Record) -> Optional[Dict[str, str]]:
+    """Read the tags of an instance or a volume; None for one that has none."""
+    tags = record.optional_records("Tags")
+    return None if tags is None else {tag.text("Key"): tag.optional_text("Value") or "" for tag in tags}
+
+
+def _text(record: Optional[Record], key: str) -> str:
+    """Read a text that AWS may leave out, as ""."""
+    return "" if record is None else record.optional_text(key) or ""
+
+
+def _says(record: Optional[Record], key: str) -> bool:
+    """Read a true or false that AWS may leave out, as false."""
+    return record is not None and record.optional_flag(key) is True
 
 
 def _attached_volume(record: Record) -> Optional[AttachedVolume]:
     """Read one block device mapping of an instance; None for one that maps no EBS volume."""
     ebs = record.optional_record("Ebs")
     volume = None if ebs is None else ebs.optional_text("VolumeId")
-    return None if volume is None else AttachedVolume(record.text("DeviceName"), volume)
+    if ebs is None or volume is None:
+        return None
+    return AttachedVolume(record.text("DeviceName"), volume, _text(ebs, "AttachTime"))
 
 
 def _volume(record: Record) -> EbsVolume:
@@ -519,6 +650,26 @@ def _volume(record: Record) -> EbsVolume:
         iops=record.optional_integer("Iops"),
         throughput=record.optional_integer("Throughput"),
         multi_attach=record.flag("MultiAttachEnabled"),
+        zone=_text(record, "AvailabilityZone"),
+        outpost=_text(record, "OutpostArn"),
+        state=_text(record, "State"),
+        created=_text(record, "CreateTime"),
+        tags=_tags(record) or {},
+        managed=_says(record.optional_record("Operator"), "Managed"),
+        holders=tuple(
+            VolumeHolder(_text(held, "InstanceId"), _says(held, "DeleteOnTermination"))
+            for held in record.optional_records("Attachments") or ()
+        ),
+    )
+
+
+def _auto_scaling_group(record: Record) -> AutoScalingGroup:
+    """Read one group of aws autoscaling describe-auto-scaling-groups."""
+    return AutoScalingGroup(
+        name=record.text("AutoScalingGroupName"),
+        least=record.integer("MinSize"),
+        most=record.integer("MaxSize"),
+        mixed=record.optional_record("MixedInstancesPolicy") is not None,
     )
 
 

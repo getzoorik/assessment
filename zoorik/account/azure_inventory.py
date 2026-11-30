@@ -5,9 +5,8 @@ leaves out only what can't be known without it, and is named once.
 """
 
 import re
-from collections import Counter
 from dataclasses import astuple, dataclass
-from typing import Callable, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
+from typing import FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.account.model import (
     AccountDisk,
@@ -21,6 +20,7 @@ from zoorik.account.model import (
     Power,
     Stays,
 )
+from zoorik.account.reading import Unread, left_out, made_since, unreadable
 from zoorik.cloud.azure import (
     AzureCli,
     AzureScope,
@@ -42,7 +42,6 @@ from zoorik.cloud.premium_v2 import takes_premium_v2
 from zoorik.console import Progress
 from zoorik.environment import Labels, non_production, tag_texts
 from zoorik.errors import AssessmentError
-from zoorik.format import count
 from zoorik.metrics.model import METRIC_DAYS, OS_DISK, MetricKey
 from zoorik.pricing.disks import DiskSpec
 from zoorik.pricing.machines import Capacity
@@ -78,29 +77,10 @@ GENERATIONS = {"V1": Feature.GENERATION_1, "V2": Feature.GENERATION_2}
 POWERS = {"PowerState/running": Power.ON, "PowerState/starting": Power.ON, "PowerState/stopped": Power.STOPPED}
 STATES = {"Attached": DiskState.ATTACHED, "Reserved": DiskState.ATTACHED, "Unattached": DiskState.FREE}
 
-Value = TypeVar("Value")
 # The region's VM sizes and disk types as each subscription gets them, or why they couldn't be read.
 Skus = Mapping[Tuple[str, str], Union[RegionSkus, AssessmentError]]
 # A subscription's id and a resource group's name in it, "" for the subscription itself, in lowercase.
 Holder = Tuple[str, str]
-
-
-class Unread:
-    """What couldn't be read, for the disks and for the VMs, each once."""
-
-    def __init__(self) -> None:
-        """Start with everything read."""
-        self.disks: List[str] = []
-        self.machines: List[str] = []
-
-    def attempt(self, what: str, read: Callable[[], Value], *lists: List[str]) -> Optional[Value]:
-        """Give what read gives; when it fails, None, and why in each of the lists."""
-        try:
-            return read()
-        except AssessmentError as error:
-            for each in lists:
-                each.append(f"{what} not read: {error}")
-            return None
 
 
 @dataclass(frozen=True)
@@ -222,12 +202,6 @@ class AzureAccount:
         return dict(zip(keys, found))
 
 
-def made_since(created: str, start: str) -> bool:
-    """Tell whether a resource was created since start, or may have been; both times are in UTC."""
-    seconds = len("2026-01-05T09:00:00")
-    return not created or created[:seconds] >= start[:seconds]
-
-
 def joined(lists: Iterable[Listed[VmRecord]]) -> Listed[VmRecord]:
     """Join several lists of VMs."""
     parts = tuple(lists)
@@ -239,17 +213,6 @@ def joined(lists: Iterable[Listed[VmRecord]]) -> Listed[VmRecord]:
 def in_cluster(reads: Reads, vm: VmRecord) -> bool:
     """Tell whether a VM is an AKS cluster's node."""
     return cluster_node(reads.service(vm.subscription, vm.resource_group))
-
-
-def left_out(what: str, n: int, reason: str) -> Tuple[str, ...]:
-    """Say how many things aren't counted, and why; nothing when there are none."""
-    return (f"{count(n, what)} not counted: {reason}",) if n else ()
-
-
-def unreadable(what: str, rows: Iterable[Unreadable]) -> Tuple[str, ...]:
-    """Say how many things' rows can't be read, by the reason."""
-    reasons = Counter(row.reason for row in rows)
-    return tuple(text for reason, n in sorted(reasons.items()) for text in left_out(what, n, reason))
 
 
 def in_cluster_group(reads: Reads, row: Unreadable) -> bool:
