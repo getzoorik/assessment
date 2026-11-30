@@ -38,7 +38,7 @@ from zoorik.kubectl.direct import (
     failure,
 )
 from zoorik.kubectl.objects import AUTOSCALERS, KINDS, NODES, OPTIONAL_KINDS, PODS, REPLICASETS
-from zoorik.kubectl.usage import SampleWindow, Usage, top_table, usage_of
+from zoorik.kubectl.usage import ContainerKey, SampleWindow, Usage, top_table, usage_of
 from zoorik.system.process import Completed
 
 # One minute: a sample at the start, one at 30 s and one at 60 s, as many as the small cluster has.
@@ -48,6 +48,8 @@ UNAVAILABLE_REASON = "from server (ServiceUnavailable): the server is currently 
 METRICS_NOT_FOUND = (
     "Error from server (NotFound): the server could not find the requested resource (get pods.metrics.k8s.io)\n"
 )
+# What a sample gives that kubectl doesn't answer in time.
+TIMED_OUT = Failure("CommandTimedOut", "no answer from kubectl within 180 s")
 CONVERT = ["kubelogin", "convert-kubeconfig", "-l", "azurecli", "--kubeconfig", KUBECONFIG]
 VERSION = kubectl("get", "--raw", "/version", request_timeout="20s")
 
@@ -217,11 +219,21 @@ class DirectReadTest(CloudTestCase):
         read = self.read(direct_calls(Cluster(SMALL.objects, samples)))
         self.assertEqual(read.usage, usage_of([top_table(SAMPLES[0]), top_table(SAMPLES[2])], None))
 
-    def test_an_unparsable_top_line_raises(self) -> None:
-        """A top answer with a line that is not a container's use is refused."""
-        samples = [SAMPLES[0], top("shop  web-6d4b75cb6d-abcde  app  120m"), SAMPLES[2]]
-        with self.assertRaises(UnexpectedResponse):
-            self.read(direct_calls(Cluster(SMALL.objects, samples)))
+    def test_a_sample_with_no_answer_in_time_is_skipped(self) -> None:
+        """The first and the last sample time out, so the peaks are the second's; when all do, the usage says why."""
+        calls = direct_calls(SMALL)
+        first, _, last = (dataclasses.replace(made, outcome=TIMED_OUT) for made in calls[-3:])
+        read = self.read([*calls[:-3], first, calls[-2], last])
+        self.assertEqual(read.usage, usage_of([top_table(SAMPLES[1])], None))
+        self.assertEqual(self.read([*calls[:-3], first, first, last]).usage, Usage({}, TIMED_OUT.reason))
+
+    def test_a_container_whose_top_line_cant_be_read_has_no_reading_in_that_sample(self) -> None:
+        """Its peak is that of the other samples, and the other containers of the sample keep theirs."""
+        odd = top("shop  web-6d4b75cb6d-abcde  app  <unknown>  <unknown>", "shop  db-0  db  400m  1500Mi")
+        samples = [SAMPLES[0], odd, SAMPLES[2]]
+        usage = self.read(direct_calls(Cluster(SMALL.objects, samples))).usage
+        self.assertEqual(usage.peaks[ContainerKey("shop", "web-6d4b75cb6d-abcde", "app")].cpu, 150)
+        self.assertEqual(usage.peaks[ContainerKey("shop", "db-0", "db")].cpu, 400)
 
 
 class FailureTest(CloudTestCase):

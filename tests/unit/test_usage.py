@@ -3,7 +3,6 @@
 import unittest
 
 from tests.replay.clusters import SAMPLES, top
-from zoorik.errors import UnexpectedResponse
 from zoorik.kubectl.usage import (
     MEBIBYTE,
     NO_DATA,
@@ -47,22 +46,18 @@ class TopTableTest(unittest.TestCase):
         table = top_table(top("shop web-6d4b75cb6d-abcde app 120m 300Mi", "shop web-6d4b75cb6d-abcde app 150m 200Mi"))
         self.assertEqual(table, {WEB_APP: Peak(150, 300 * MEBIBYTE)})
 
-    def test_a_line_that_does_not_parse_is_unexpected(self) -> None:
-        """A header, a missing column or a unit kubectl top never writes is refused, without the line's names."""
+    def test_a_line_that_is_not_a_containers_use_is_left_out(self) -> None:
+        """A header, a missing or added column, an unknown or a unit kubectl top never writes gives no reading."""
         lines = (
             "NAMESPACE  POD  NAME  CPU(cores)  MEMORY(bytes)",
             "shop  web-6d4b75cb6d-abcde  app  120m",
             "shop  web-6d4b75cb6d-abcde  app  1  200Mi",
             "shop  web-6d4b75cb6d-abcde  app  120m  200M",
             "shop  web-6d4b75cb6d-abcde  app  120m  200Mi  extra",
+            "shop  web-6d4b75cb6d-abcde  app  <unknown>  <unknown>",
         )
-        for line in lines:
-            with self.subTest(line=line), self.assertRaises(UnexpectedResponse) as raised:
-                top_table(top("kube-system agent-x2k4p agent 4m 40Mi", line))
-            self.assertEqual(
-                str(raised.exception),
-                "unexpected answer: kubectl top gave a line that is not a container's CPU and memory",
-            )
+        report = "batch  report-28100000-x7k2p  report  900m  700Mi"
+        self.assertEqual(top_table(top(*lines, report)), {REPORT: Peak(900, 700 * MEBIBYTE)})
 
 
 class PeaksTest(unittest.TestCase):

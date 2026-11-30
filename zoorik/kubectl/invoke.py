@@ -38,13 +38,12 @@ LIST = (
     f'g(){{ kubectl get "$1" -A -o json --chunk-size={PAGE_SIZE} --request-timeout={REQUEST_TIMEOUT} >"$d/j" '
     f'&& jq -c "$2" "$d/j"; }}'
 )
-# Keeps each container's highest CPU and memory over the samples. kubectl top always writes CPU in m and memory in Mi;
-# any other line passes through, for the reader to refuse.
+# Keeps each container's highest CPU and memory over the samples. kubectl top always writes CPU in m and memory in Mi,
+# so any other line is left out.
 PEAK_AWK = (
     'NF == 5 && $4 ~ /^[0-9]+m$/ && $5 ~ /^[0-9]+Mi$/ { k = $1 " " $2 " " $3; '
     "c = substr($4, 1, length($4) - 1) + 0; m = substr($5, 1, length($5) - 2) + 0; "
-    "if (!(k in cpu) || c > cpu[k]) cpu[k] = c; if (!(k in mem) || m > mem[k]) mem[k] = m; next } "
-    "NF > 0 { print } "
+    "if (!(k in cpu) || c > cpu[k]) cpu[k] = c; if (!(k in mem) || m > mem[k]) mem[k] = m } "
     'END { for (k in cpu) printf "%s %dm %dMi\\n", k, cpu[k], mem[k] }'
 )
 

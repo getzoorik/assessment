@@ -40,7 +40,7 @@ from zoorik.kubectl.invoke import (
     sections_of,
 )
 from zoorik.kubectl.objects import AUTOSCALERS, KINDS, OPTIONAL_KINDS
-from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow, Usage, peaks, top_table, usage_of
+from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, NO_DATA, SampleWindow, Usage, peaks, top_table, usage_of
 
 # Azure gives back at most 512 KB of a command invoke's logs.
 LOGS_LIMIT = 512 * 1024
@@ -194,11 +194,10 @@ class InvokeReadTest(InvokeTestCase):
         ):
             self.invoke(invoke_logs("\n".join(lines) + "\n"))
 
-    def test_an_unparsable_top_line_raises(self) -> None:
-        """The script passes on any line that is not a container's use, and the read refuses it."""
+    def test_a_line_that_is_not_a_containers_use_is_left_out(self) -> None:
+        """A usage section whose only line can't be read gives no peak, and says metrics-server gave no data."""
         logs = invoke_logs(with_usage(invoke_text(SMALL), "shop  web-6d4b75cb6d-abcde  app  120m"))
-        with self.assertRaises(UnexpectedResponse):
-            self.invoke(logs)
+        self.assertEqual(self.invoke(logs).usage, Usage({}, NO_DATA))
 
     def test_a_cluster_sized_like_a_large_one_stays_under_the_limit(self) -> None:
         """200 nodes and 2,000 pods with 6,000 containers, at the default window, fit in one answer."""
@@ -267,24 +266,22 @@ class ScriptTest(InvokeTestCase):
                 self.assertEqual(self.invoke(self.logs, window).usage, usage_of(answered, None))
 
     def test_the_peak_is_the_same_for_both_readers_on_the_same_samples(self) -> None:
-        """The awk in the cluster and usage.py here keep the same peaks, skipping the same failed sample."""
-        samples: Sequence[Sample] = [SAMPLES[0], TopFailure("error: context deadline exceeded\n"), SAMPLES[2]]
+        """The awk in the cluster and usage.py here skip the same failed sample, and the same lines of the last one."""
+        odd = SAMPLES[2] + top("shop web-6d4b75cb6d-abcde app <unknown> <unknown>", "shop db-0 db 900m 2048Mi 0Mi")
+        samples: Sequence[Sample] = [SAMPLES[0], TopFailure("error: context deadline exceeded\n"), odd]
         cluster = Cluster(SMALL.objects, samples)
         self.run_in_folder(cluster, SHORT_WINDOW)
+        self.assertEqual(len(sections_of(self.logs)["usage"].splitlines()), 5)
         self.assertEqual(self.invoke(self.logs, SHORT_WINDOW).usage, self.direct(cluster, SHORT_WINDOW).usage)
 
     def test_failures_read_the_same_through_the_script(self) -> None:
-        """Forbidden, missing metrics and an unparsable top line give what the direct read gives."""
+        """Forbidden and missing metrics give what the direct read gives."""
         self.run_in_folder(SMALL, SHORT_WINDOW, {"nodes": FORBIDDEN})
         self.assertEqual(self.unreadable(self.logs), FORBIDDEN_REASON)
         no_metrics = Cluster(SMALL.objects, [TopFailure(METRICS_MISSING)] * len(SAMPLES))
         self.run_in_folder(no_metrics, SHORT_WINDOW)
         self.assertEqual(self.invoke(self.logs, SHORT_WINDOW).usage, NO_METRICS)
         self.assertEqual(self.direct(no_metrics, SHORT_WINDOW).usage, NO_METRICS)
-        unparsable = Cluster(SMALL.objects, [SAMPLES[0], top("shop  web-6d4b75cb6d-abcde  app  120m"), SAMPLES[2]])
-        self.run_in_folder(unparsable, SHORT_WINDOW)
-        with self.assertRaises(UnexpectedResponse):
-            self.invoke(self.logs, SHORT_WINDOW)
 
     def test_a_large_cluster_through_the_script_stays_under_the_limit(self) -> None:
         """The script's own answer for 200 nodes and 2,000 pods with 6,000 containers fits in 512 KB."""

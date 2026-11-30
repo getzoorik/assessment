@@ -4,7 +4,6 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Mapping, NamedTuple, Optional, Sequence
 
-from zoorik.errors import UnexpectedResponse
 from zoorik.format import SECONDS_PER_MINUTE
 
 # One sample at the start of the window, then one every 30 seconds to its end.
@@ -63,25 +62,21 @@ class Usage:
 
 
 def top_table(text: str) -> Dict[ContainerKey, Peak]:
-    """Read one kubectl top pods -A --containers --no-headers answer; a container listed twice keeps its highest."""
+    """Read one kubectl top pods -A --containers --no-headers answer; a container listed twice keeps its highest.
+
+    A line that is not a container's CPU and memory is left out.
+    """
     table: Dict[ContainerKey, Peak] = {}
     for line in text.splitlines():
         columns = line.split()
-        if not columns:
-            continue
         if len(columns) != TOP_COLUMNS:
-            raise _unreadable()
+            continue
         cpu, memory = CPU_TEXT.fullmatch(columns[3]), MEMORY_TEXT.fullmatch(columns[4])
         if cpu is None or memory is None:
-            raise _unreadable()
+            continue
         key = ContainerKey(columns[0], columns[1], columns[2])
         table[key] = higher(table.get(key), Peak(int(cpu.group(1)), int(memory.group(1)) * MEBIBYTE))
     return table
-
-
-def _unreadable() -> UnexpectedResponse:
-    """Make the failure for a line that is not a container's use; the line names workloads, so it stays out."""
-    return UnexpectedResponse("unexpected answer: kubectl top gave a line that is not a container's CPU and memory")
 
 
 def higher(seen: Optional[Peak], sample: Peak) -> Peak:

@@ -73,7 +73,7 @@ A cluster whose HorizontalPodAutoscalers can't be listed is still read: it gets 
 
 It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, annotations or pod IPs.
 
-**Usage,** with `kubectl top pods -A --containers`: one sample at the start, then one every 30 seconds for the sample window (5 minutes, or `--sample-minutes`). It keeps each container's peak.
+**Usage,** with `kubectl top pods -A --containers`: one sample at the start, then one every 30 seconds for the sample window (5 minutes, or `--sample-minutes`). It keeps each container's peak. A sample that fails or gives no answer in time is skipped, and so is a line that isn't a container's CPU and memory.
 
 **EKS nodes whose labels don't give their pool or how they are bought** (self-managed nodes): `aws ec2 describe-instances` gives each one's Auto Scaling group and whether it runs on spot.
 

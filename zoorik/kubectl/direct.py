@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 from zoorik.cloud.cli import Host, Reason, reason_row, summary
 from zoorik.cloud.fields import parse_json
-from zoorik.errors import ApiUnreachable, AssessmentError, ClusterUnreadable, ToolNotInstalled
+from zoorik.errors import ApiUnreachable, AssessmentError, ClusterUnreadable, CommandTimedOut, ToolNotInstalled
 from zoorik.kubectl.api import PAGE_SIZE, REQUEST_TIMEOUT, Snapshot, snapshot
 from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS, Json, Kind, slim_page
 from zoorik.kubectl.usage import SAMPLE_INTERVAL, ContainerKey, Peak, SampleWindow, Usage, top_table, usage_of
@@ -140,13 +140,20 @@ class DirectKubeApi:
             return str(error)
 
     def _usage(self, window: SampleWindow) -> Usage:
-        """Take the window's samples, SAMPLE_INTERVAL seconds apart from its start; a sample that fails is skipped."""
+        """Take the window's samples, SAMPLE_INTERVAL seconds apart from its start.
+
+        A sample that fails, or gives no answer in time, is skipped.
+        """
         tables: List[Dict[ContainerKey, Peak]] = []
         last_failure: Optional[str] = None
         start = self._clock.monotonic()
         for index in range(window.samples):
             self._clock.sleep(max(0.0, start + index * SAMPLE_INTERVAL - self._clock.monotonic()))
-            completed = self._kubectl(TOP, REQUEST_TIMEOUT, TOP_TIMEOUT)
+            try:
+                completed = self._kubectl(TOP, REQUEST_TIMEOUT, TOP_TIMEOUT)
+            except CommandTimedOut as error:
+                last_failure = str(error)
+                continue
             if completed.exit == 0:
                 tables.append(top_table(completed.stdout))
             else:
