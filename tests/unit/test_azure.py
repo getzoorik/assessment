@@ -85,7 +85,7 @@ def disk_row(disk: str, **changes: object) -> Dict[str, object]:
         "sizeGb": 128,
         "iops": None,
         "mbps": None,
-        "ade": None,
+        "ade": "",
         "maxShares": None,
     }
     row.update(changes)
@@ -563,6 +563,17 @@ class ResourceGraphTest(CloudTestCase):
         (left_out,) = found.unreadable
         self.assertEqual(left_out.reason, "its record can't be read: sizeGb is not a whole number")
 
+    def test_a_disk_with_azure_disk_encryption_says_so(self) -> None:
+        """Resource Graph writes a true in either case, a false, or nothing for a disk with no such settings."""
+        rows = [disk_row(f"disk-{said}", ade=said) for said in ("true", "True", "false", "")]
+        host, _ = self.host([graph_call(DISK_QUERY, ["sub-one"], {"data": rows})])
+        found = AzureCli(host, StartedCommands()).managed_disks(["sub-one"])
+        self.assertEqual([disk.ade for disk in found.read], [True, True, False, False])
+
+    def test_the_query_gives_azure_disk_encryption_as_a_text(self) -> None:
+        """Resource Graph gives tobool's true as 1, which no record could be read with."""
+        self.assertIn("ade = tostring(properties.encryptionSettingsCollection.enabled)", DISK_QUERY)
+
     def test_a_managed_group_that_cannot_be_read_fails_them_all(self) -> None:
         """The group may be a cluster's, whose VMs would count twice."""
         rows = [{"subscriptionId": "sub-one", "name": "group-nodes", "managedBy": None}]
@@ -583,7 +594,9 @@ class ResourceGraphTest(CloudTestCase):
         cli = AzureCli(host, StartedCommands())
         self.assertEqual(
             cli.managed_disks(["sub-one"]),
-            Listed((DiskRecord(DISK_ID, "sub-one", "westeurope", "Premium_LRS", "P10", 128, *[None] * 4),), ()),
+            Listed(
+                (DiskRecord(DISK_ID, "sub-one", "westeurope", "Premium_LRS", "P10", 128, None, None, False, None),), ()
+            ),
         )
         self.assertEqual(
             cli.managed_groups(["sub-one"]),

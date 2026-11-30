@@ -174,7 +174,7 @@ def data_disk(ref: DataDiskRef, disks: Mapping[str, DiskRecord]) -> DataDisk:
         tier=record.tier,
         iops=record.iops,
         mbps=record.mbps,
-        ade=record.ade is True,
+        ade=record.ade,
         shared=record.max_shares is not None and record.max_shares > 1,
     )
     return DataDisk(ref.lun, record.size_gb, disk, "", "")

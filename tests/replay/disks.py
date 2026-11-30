@@ -145,7 +145,7 @@ def disk_row(name: str, size_gb: int, tier: str, sku: str = "Premium_LRS", share
         "sizeGb": size_gb,
         "iops": iops,
         "mbps": mbps,
-        "ade": None,
+        "ade": "",
         "maxShares": shares,
     }
 

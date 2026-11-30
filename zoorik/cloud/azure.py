@@ -109,12 +109,13 @@ VM_QUERY = """resources
     availabilitySet = tostring(properties.availabilitySet.id),
     dataDisks = properties.storageProfile.dataDisks
 | order by id asc"""
+# A true or false is read as a text: Resource Graph gives one it made itself as 1 or 0.
 DISK_QUERY = """resources
 | where type =~ 'microsoft.compute/disks'
 | project id, subscriptionId, location, sku = tostring(sku.name), tier = tostring(properties.tier),
     sizeGb = toint(properties.diskSizeGB),
     iops = tolong(properties.diskIOPSReadWrite), mbps = tolong(properties.diskMBpsReadWrite),
-    ade = tobool(properties.encryptionSettingsCollection.enabled), maxShares = toint(properties.maxShares)
+    ade = tostring(properties.encryptionSettingsCollection.enabled), maxShares = toint(properties.maxShares)
 | order by id asc"""
 # Resource Graph keeps each change of a resource's properties for 14 days.
 CHANGES_QUERY = """resourcechanges
@@ -236,8 +237,8 @@ class DiskRecord:
     size_gb: Optional[int]
     iops: Optional[int]
     mbps: Optional[int]
-    # encryptionSettingsCollection.enabled; None when the disk has no Azure Disk Encryption settings.
-    ade: Optional[bool]
+    # Azure Disk Encryption is on (encryptionSettingsCollection.enabled).
+    ade: bool
     # None for a disk that is not shared.
     max_shares: Optional[int]
 
@@ -726,9 +727,14 @@ def _disk(row: Record) -> DiskRecord:
         size_gb=row.optional_integer("sizeGb"),
         iops=row.optional_integer("iops"),
         mbps=row.optional_integer("mbps"),
-        ade=row.optional_flag("ade"),
+        ade=_flag(row, "ade"),
         max_shares=row.optional_integer("maxShares"),
     )
+
+
+def _flag(row: Record, key: str) -> bool:
+    """Read a true or false that a query gives as a text; it isn't true where the resource doesn't say."""
+    return row.text(key).lower() == "true"
 
 
 def _resource_metrics(record: Record, dimension: str) -> ResourceMetrics:
