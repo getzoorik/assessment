@@ -78,7 +78,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **Self-managed EKS nodes:** `aws ec2 describe-instances` gives each node's Auto Scaling group and whether it runs on spot.
 
-**Machine types,** for each region with a node pool whose type may change (step 3): for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk and Ultra Disk support, data-disk slots and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, GPUs, network interfaces and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
+**Machine types,** for each region with a node pool whose type may change (step 3): for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk and Ultra Disk support, data-disk slots and zones), without those whose record can't be read; for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, GPUs, network interfaces and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
 
 **Machine prices,** for today's machines and the types step 3 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`.
 

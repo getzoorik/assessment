@@ -151,10 +151,7 @@ def with_limits(vm: Vm, skus: Union[RegionSkus, AssessmentError]) -> Vm:
     """Give the VM what its size allows, or the reason that isn't known."""
     if isinstance(skus, AssessmentError):
         return replace(vm, facts_note=str(skus))
-    try:
-        limits = azure_limits(vm, skus)
-    except UnexpectedResponse as error:
-        return replace(vm, facts_note=str(error))
+    limits = azure_limits(vm, skus)
     if limits is None:
         return replace(vm, facts_note=f"{vm.size} not listed in {vm.region}")
     return replace(vm, limits=limits)

@@ -212,8 +212,8 @@ NOT_FOR_SUBSCRIPTION = {
     "reasonCode": "NotAvailableForSubscription",
 }
 # The region's VM sizes. Step 3 may move a pool to D4s v5 or F4s v2. The others are left out: B4ms bursts, D4ps v5 is
-# Arm64, NC4as T4 v3 has a GPU, A1 v2 is below AKS's minimum, E4s v5 is not offered in zone 1, and the subscription may
-# not use D4as v5.
+# Arm64, NC4as T4 v3 has a GPU, A1 v2 is below AKS's minimum, E4s v5 is not offered in zone 1, the subscription may not
+# use D4as v5, and E8s v5's memory and the SKU without a name can't be read.
 VM_TYPES = (
     vm_type(D4S, "standardDSv5Family", sized(4, 16)),
     vm_type(F4S, "standardFSv2Family", sized(4, 8)),
@@ -223,6 +223,8 @@ VM_TYPES = (
     vm_type("Standard_A1_v2", "standardAv2Family", {**sized(1, 2), "PremiumIO": "False", "MaxDataDiskCount": "2"}),
     vm_type("Standard_E4s_v5", "standardESv5Family", sized(4, 32), zones=("2", "3")),
     vm_type("Standard_D4as_v5", "standardDASv5Family", sized(4, 16), restrictions=[NOT_FOR_SUBSCRIPTION]),
+    vm_type("Standard_E8s_v5", "standardESv5Family", {**sized(8, 64), "MemoryGB": "n/a"}),
+    {**vm_type("", "standardDSv5Family", sized(8, 32)), "name": None},
 )
 
 

@@ -3,7 +3,7 @@
 import json
 import os
 from datetime import datetime, timezone
-from typing import Dict, List, Optional, Tuple, Type
+from typing import Dict, FrozenSet, List, Optional, Tuple, Type
 
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, az, failing
@@ -19,6 +19,7 @@ from zoorik.cloud.azure import (
     AccessProfile,
     AksCluster,
     AzureCli,
+    ComputeSku,
     DataDiskRef,
     DiskRecord,
     ManagedGroup,
@@ -634,10 +635,75 @@ class ComputeSkusTest(CloudTestCase):
         self.assertIs(skus.vm_sizes["standard_nc6s_v3"].gpu, True)
         self.assertEqual(skus.disk_types["PremiumV2_LRS"].zones, frozenset({"1", "2", "3"}))
 
-    def test_a_capability_of_another_form_is_unexpected(self) -> None:
-        """A capability the run reads as a number or a flag, written otherwise, raises UnexpectedResponse."""
-        odd = self.sku("virtualMachines", "Standard_X", capabilities=[{"name": "vCPUsAvailable", "value": "four"}])
-        host, _ = self.host([rest_get(self.URL, {"value": [odd]})])
-        size = AzureCli(host, StartedCommands()).compute_skus("sub-one", "westeurope").vm_sizes["standard_x"]
-        with self.assertRaisesRegex(UnexpectedResponse, "the vCPUsAvailable capability of Standard_X"):
-            _ = size.vcpus
+    def sizes(self, *items: object) -> Dict[str, ComputeSku]:
+        """Read the region's VM sizes from one page of SKUs; an empty link is no next page."""
+        host, _ = self.host([rest_get(self.URL, {"value": list(items), "nextLink": ""})])
+        return dict(AzureCli(host, StartedCommands()).compute_skus("sub-one", "westeurope").vm_sizes)
+
+    def size(self, **changes: object) -> ComputeSku:
+        """Read one VM size with changes to its record."""
+        (read,) = self.sizes(self.sku("virtualMachines", "Standard_X", **changes)).values()
+        return read
+
+    def test_a_capability_of_another_form_is_not_listed(self) -> None:
+        """A capability the run reads as a number or a flag, written otherwise, reads as one the SKU doesn't list."""
+        for value in ("four", "12a", "4.5", "-4", "", "\N{SUPERSCRIPT TWO}"):
+            with self.subTest(value):
+                listed = [{"name": name, "value": value} for name in ("vCPUsAvailable", "MaxDataDiskCount")]
+                read = self.size(capabilities=listed)
+                self.assertEqual((read.vcpus, read.max_data_disks), (None, None))
+        for value in ("n/a", "", "NaN", "Infinity"):
+            with self.subTest(value):
+                self.assertIsNone(self.size(capabilities=[{"name": "MemoryGB", "value": value}]).memory_gb)
+        odd = self.size(capabilities=[{"name": name, "value": "yes"} for name in ("PremiumIO", "UltraSSDAvailable")])
+        self.assertEqual((odd.premium_io, odd.ultra_ssd), (None, False))
+
+    def test_a_capability_without_its_name_or_its_value_is_not_listed(self) -> None:
+        """The capabilities beside it are; a SKU without capabilities lists none."""
+        partial = [{"name": "PremiumIO"}, {"value": "64"}, {"name": "MaxDataDiskCount", "value": "8"}]
+        self.assertEqual(self.size(capabilities=partial).capabilities, {"MaxDataDiskCount": "8"})
+        self.assertEqual(self.size(capabilities=None).capabilities, {})
+
+    def test_a_sku_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """Of five SKUs, one has no resource type, one no name and one zones that are no list: two sizes are read."""
+        whole = [self.sku("virtualMachines", name) for name in ("Standard_D2s_v5", "Standard_D4s_v5")]
+        no_kind = self.sku("virtualMachines", "Standard_D8s_v5", resourceType=None)
+        no_name = {**self.sku("virtualMachines", ""), "name": None}
+        wrong = self.sku("virtualMachines", "Standard_D32s_v5", locationInfo=[{"zones": "1"}])
+        read = self.sizes(whole[0], no_kind, no_name, wrong, whole[1])
+        self.assertEqual(sorted(read), ["standard_d2s_v5", "standard_d4s_v5"])
+
+    def test_a_sku_without_its_location_is_offered_nowhere(self) -> None:
+        """Neither in a zone nor in the region; with a location that lists no zones, it is offered in the region."""
+        cases: List[Tuple[object, bool]] = [(None, False), ([], False), ([{"location": "westeurope"}], True)]
+        for locations, offered in cases:
+            with self.subTest(locations=locations):
+                read = self.size(locationInfo=locations)
+                self.assertEqual((read.zones, read.offered), (frozenset(), offered))
+
+    def test_zone_details_without_their_zones_or_capabilities_name_no_ultra_disk(self) -> None:
+        """Only the detail that gives both names a zone that offers Ultra Disk."""
+        ultra = [{"name": "UltraSSDAvailable", "value": "True"}]
+        details = [{"capabilities": ultra}, {"Name": ["1"]}, {"Name": ["2"], "capabilities": ultra}]
+        read = self.size(locationInfo=[{"zones": ["1", "2", "3"], "zoneDetails": details}])
+        self.assertEqual(read.ultra_ssd_zones, {"2"})
+
+    def test_a_restriction_that_leaves_a_part_out_restricts_more_never_less(self) -> None:
+        """Without its zones a zone restriction takes every zone; without a known type, a restriction takes the region.
+
+        A SKU without restrictions has none.
+        """
+        everywhere: FrozenSet[str] = frozenset({"1", "2", "3"})
+        nowhere: FrozenSet[str] = frozenset()
+        cases: List[Tuple[str, object, FrozenSet[str], bool]] = [
+            ("no restrictions", None, everywhere, True),
+            ("a zone", [{"type": "Zone", "restrictionInfo": {"zones": ["3"]}}], frozenset({"1", "2"}), True),
+            ("no zones", [{"type": "Zone", "restrictionInfo": {}}], nowhere, True),
+            ("no info", [{"type": "Zone"}], nowhere, True),
+            ("another type", [{"type": "Tenant", "restrictionInfo": {"zones": ["3"]}}], nowhere, False),
+            ("no type", [{"restrictionInfo": {"zones": ["3"]}}], nowhere, False),
+        ]
+        for name, restrictions, zones, offered in cases:
+            with self.subTest(name):
+                read = self.size(restrictions=restrictions)
+                self.assertEqual((read.zones, read.offered), (zones, offered))

@@ -5,6 +5,7 @@ Optional only where Azure documents that it may leave it out or send null.
 """
 
 import json
+import math
 import re
 import urllib.parse
 from dataclasses import dataclass
@@ -257,14 +258,12 @@ class ComputeSku:
 
     @property
     def memory_gb(self) -> Optional[float]:
-        """Give the size's memory, in GB as Azure lists it."""
-        text = self.capabilities.get("MemoryGB")
-        if text is None:
-            return None
+        """Give the size's memory, in GB as Azure lists it; None when the SKU lists no such number."""
         try:
-            return float(text)
+            memory = float(self.capabilities.get("MemoryGB", ""))
         except ValueError:
-            raise self._unexpected("MemoryGB") from None
+            return None
+        return memory if math.isfinite(memory) else None
 
     @property
     def architecture(self) -> Optional[str]:
@@ -308,26 +307,14 @@ class ComputeSku:
         return self._flag("UltraSSDAvailable") is True
 
     def _integer(self, name: str) -> Optional[int]:
-        """Read a whole-number capability; None when the SKU doesn't list it."""
-        text = self.capabilities.get(name)
-        if text is None:
-            return None
-        if not text.isdigit():
-            raise self._unexpected(name)
-        return int(text)
+        """Read a whole-number capability; None when the SKU lists no such number."""
+        text = self.capabilities.get(name, "")
+        return int(text) if text.isdecimal() else None
 
     def _flag(self, name: str) -> Optional[bool]:
-        """Read a True or False capability; None when the SKU doesn't list it."""
+        """Read a True or False capability; None when the SKU lists neither."""
         text = self.capabilities.get(name)
-        if text is None:
-            return None
-        if text not in ("True", "False"):
-            raise self._unexpected(name)
-        return text == "True"
-
-    def _unexpected(self, name: str) -> UnexpectedResponse:
-        """Make the failure for a capability of the wrong form."""
-        return UnexpectedResponse(f"unexpected answer: the {name} capability of {self.name} is not of its form")
+        return text == "True" if text in ("True", "False") else None
 
 
 @dataclass(frozen=True)
@@ -495,17 +482,21 @@ class AzureCli:
         return self._skus.get((subscription, region))
 
     def _read_skus(self, key: Tuple[str, str]) -> RegionSkus:
-        """Read the Compute SKUs of one subscription and region, following every page."""
+        """Read the Compute SKUs of one subscription and region, following every page.
+
+        A SKU that can't be read is left out, as one the region doesn't list.
+        """
         subscription, region = key
         url: Optional[str] = (
             f"/subscriptions/{subscription}/providers/Microsoft.Compute/skus?api-version={SKUS_API}&%24filter="
             + urllib.parse.quote(f"location eq '{region}'")
         )
         skus: List[ComputeSku] = []
-        while url is not None:
+        while url:
             page = Record(self._rest("get", url, timeout=SKUS_TIMEOUT), "Compute SKUs")
             # Only VM sizes and disk types are read; the region lists other kinds of SKU too.
-            skus.extend(_sku(item) for item in page.records("value") if item.text("resourceType") in _SKU_KINDS)
+            items = (item for item in page.records("value") if item.known_text("resourceType") in _SKU_KINDS)
+            skus.extend(listed(items, _sku).read)
             url = page.optional_text("nextLink")
         return RegionSkus(
             vm_sizes={sku.name.lower(): sku for sku in skus if sku.resource_type == "virtualMachines"},
@@ -636,43 +627,62 @@ def _disk(row: Record) -> DiskRecord:
     )
 
 
-def _capabilities(records: Sequence[Record]) -> Dict[str, str]:
-    """Read a list of capabilities, each a name and a value."""
-    return {capability.text("name"): capability.text("value") for capability in records}
+def _records(record: Record, key: str) -> List[Record]:
+    """Read a list of objects that Azure may leave out, as none."""
+    found = record.optional_records(key)
+    return [] if found is None else found
+
+
+def _texts(record: Record, key: str) -> Set[str]:
+    """Read a list of texts that Azure may leave out, as none."""
+    found = record.optional_texts(key)
+    return set() if found is None else set(found)
+
+
+def _capabilities(record: Record) -> Dict[str, str]:
+    """Read a record's capabilities; one without its name or its value isn't listed."""
+    found: Dict[str, str] = {}
+    for capability in _records(record, "capabilities"):
+        name, value = capability.optional_text("name"), capability.optional_text("value")
+        if name is not None and value is not None:
+            found[name] = value
+    return found
 
 
 def _ultra_ssd_zones(info: Record) -> Set[str]:
     """Give the zones of one location that offer Ultra Disk with a SKU; zoneDetails lists only zones with extras."""
     zones: Set[str] = set()
-    details = info.optional_records("zoneDetails")
-    for detail in () if details is None else details:
-        if _capabilities(detail.records("capabilities")).get("UltraSSDAvailable") == "True":
-            zones.update(detail.texts("Name"))
+    for detail in _records(info, "zoneDetails"):
+        if _capabilities(detail).get("UltraSSDAvailable") == "True":
+            zones |= _texts(detail, "Name")
     return zones
 
 
 def _sku(item: Record) -> ComputeSku:
-    """Read one Compute SKU: its capabilities, and the zones and region it is offered in to the subscription."""
+    """Read one Compute SKU: its capabilities, and the zones and region it is offered in to the subscription.
+
+    A SKU that lists no location is offered nowhere. A restriction of zones that names none of them restricts them all,
+    and any other restriction, the whole region.
+    """
+    locations = _records(item, "locationInfo")
     zones: Set[str] = set()
     ultra_zones: Set[str] = set()
-    for info in item.records("locationInfo"):
-        listed = info.optional_texts("zones")
-        if listed is not None:
-            zones.update(listed)
+    for info in locations:
+        zones |= _texts(info, "zones")
         ultra_zones |= _ultra_ssd_zones(info)
-    offered = True
-    for restriction in item.records("restrictions"):
-        kind = restriction.text("type")
-        if kind == "Location":
+    offered = bool(locations)
+    for restriction in _records(item, "restrictions"):
+        if restriction.optional_text("type") == "Zone":
+            named = restriction.optional_record("restrictionInfo")
+            restricted = set() if named is None else _texts(named, "zones")
+            zones = zones - restricted if restricted else set()
+        else:
             zones, offered = set(), False
-        elif kind == "Zone":
-            zones -= set(restriction.record("restrictionInfo").texts("zones"))
-    capabilities = _capabilities(item.records("capabilities"))
     return ComputeSku(
         resource_type=item.text("resourceType"),
         name=item.text("name"),
         family=item.optional_text("family"),
-        capabilities=capabilities,
+        capabilities=_capabilities(item),
         zones=frozenset(zones),
         offered=offered,
         ultra_ssd_zones=frozenset(ultra_zones),

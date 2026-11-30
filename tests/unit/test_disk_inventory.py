@@ -105,7 +105,7 @@ class AzureInventoryTest(CloudTestCase):
         )
 
     def test_limits_that_cannot_be_read_are_named(self) -> None:
-        """A size the region doesn't list, a capability not of its form, and SKUs that can't be read, each say so."""
+        """A size the region doesn't list, or lists without a readable slot count, and SKUs that can't be read."""
         vms = [
             vm_row("vm-one", [attached(0, "data-one", 512)]),
             vm_row("vm-big", [attached(0, "data-two", 512)], size="Standard_E4s_v5"),
@@ -113,10 +113,7 @@ class AzureInventoryTest(CloudTestCase):
         malformed = {**D8S, "capabilities": [{"name": "MaxDataDiskCount", "value": "sixteen"}]}
         cases: List[Tuple[Call, List[str]]] = [
             (skus(), ["", "Standard_E4s_v5 not listed in westeurope"]),
-            (
-                skus(malformed),
-                ["unexpected answer: the MaxDataDiskCount capability of Standard_D8s_v5 is not of its form"],
-            ),
+            (skus(malformed), ["Standard_D8s_v5 not listed in westeurope"]),
             (az_failure(SKUS_ARGS, REFUSED_AZURE), ["access denied", "access denied"]),
         ]
         for answer, notes in cases:
