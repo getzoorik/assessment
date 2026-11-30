@@ -27,14 +27,14 @@ from zoorik.report.blocks import (
 from zoorik.report.figures import assumption, less, saving_cell, titled
 from zoorik.report.parts import APART, Discount, Parts
 from zoorik.report.pdf import GREEN_INK, MM, MUTED, Span, Spans, Style
-from zoorik.savings import COMES_WITH_IT, DIRECT
+from zoorik.savings import DIRECT, INDIRECT
 
 # The product that makes the saving on clusters, and the one that makes it on disks.
 KUBERNETES_BY, DISKS_BY = "Coral", "Amoeba"
 # What each way a row is saved means, for the ways the rows have.
 HOW = {
     DIRECT: "Direct: the product makes the change.",
-    COMES_WITH_IT: "Comes with it: the cost goes when that change is made.",
+    INDIRECT: "Indirect: the cost goes with a change the product makes.",
 }
 NONE_FOUND = "No saving found yet"
 SAME_DISCOUNT = "the discount stays the same on what is left"

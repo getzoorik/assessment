@@ -19,10 +19,10 @@ from zoorik.report.part_one import (
 )
 from zoorik.report.parts import APART, Discount, Parts
 from zoorik.report.pdf import GREEN_INK, Span
-from zoorik.savings import COMES_WITH_IT, DIRECT
+from zoorik.savings import DIRECT, INDIRECT
 
 SPARE = saving("spare machines", 292)
-SPOT = saving("spot", 66, assumption="20% of the machines run on spot", todo=COMES_WITH_IT)
+SPOT = saving("spot", 66, assumption="20% of the machines run on spot", todo=INDIRECT)
 POOL = saving("VM data disks into one pool", 176)
 MANUAL = saving("stopped VMs", 137.24, todo="Deallocate them.")
 BOTH = f"{KUBERNETES_BY} and {DISKS_BY}"
@@ -151,7 +151,7 @@ class SavedTest(unittest.TestCase):
         text = table_of(parts_of(kubernetes=[SPARE, SPOT], disks=[POOL]))
         assumption = "Assumption: 20% of the machines run on spot"
         self.assertIn(f"Spare machines {KUBERNETES_BY}, direct \u2212$292", text)
-        self.assertIn(f"Spot {assumption} {KUBERNETES_BY}, comes with it \u2212$66", text)
+        self.assertIn(f"Spot {assumption} {KUBERNETES_BY}, indirect \u2212$66", text)
         self.assertIn(f"VM data disks into one pool {DISKS_BY}, direct \u2212$176", text)
 
     def test_the_lines_add_up_to_the_headline(self) -> None:
@@ -166,12 +166,12 @@ class SavedTest(unittest.TestCase):
         self.assertIn(f"1 What {KUBERNETES_BY} saves ", table_of(parts_of(kubernetes=[SPARE])))
         self.assertEqual(products(parts_of(disks=[POOL])), f"{DISKS_BY} saves")
 
-    def test_what_direct_and_comes_with_it_mean_is_said_when_a_line_has_it(self) -> None:
+    def test_what_direct_and_indirect_mean_is_said_when_a_line_has_it(self) -> None:
         """Both ways are explained when both are there, else the one that is."""
-        direct, comes_with_it = HOW[DIRECT], HOW[COMES_WITH_IT]
+        direct, indirect = HOW[DIRECT], HOW[INDIRECT]
         self.assertEqual(direct, "Direct: the product makes the change.")
-        self.assertEqual(comes_with_it, "Comes with it: the cost goes when that change is made.")
+        self.assertEqual(indirect, "Indirect: the cost goes with a change the product makes.")
         said: List[str] = [table_of(parts_of(kubernetes=rows)) for rows in ([SPARE, SPOT], [SPARE], [SPOT])]
-        self.assertIn(f"{direct} {comes_with_it}", said[0])
+        self.assertIn(f"{direct} {indirect}", said[0])
         self.assertEqual([direct in each for each in said], [True, True, False])
-        self.assertEqual([comes_with_it in each for each in said], [True, False, True])
+        self.assertEqual([indirect in each for each in said], [True, False, True])

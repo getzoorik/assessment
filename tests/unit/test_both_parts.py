@@ -14,7 +14,7 @@ from zoorik.report.names import Names
 from zoorik.report.part_one import page_one, saved_section
 from zoorik.report.part_two import items_section, manual_section
 from zoorik.report.parts import DISKS_ROW, Discount, gather
-from zoorik.savings import COMES_WITH_IT, DIRECT, Item, Kind, Place, Saving
+from zoorik.savings import DIRECT, INDIRECT, Item, Kind, Place, Saving
 
 SUBSCRIPTIONS = {"sub-one": "subscription-one"}
 AKS = Place(AZURE, "sub-one", "westeurope", "cluster-one")
@@ -57,7 +57,7 @@ KUBERNETES = (
     Saving(
         "pods that nothing recreates",
         "they are created again on other machines",
-        COMES_WITH_IT,
+        INDIRECT,
         (Item(Kind.CLUSTER, "cluster-two", EKS, "", 146.0),),
     ),
     Saving("spot", "", DIRECT, (Item(Kind.CLUSTER, "cluster-one", AKS, "", 318.0),)),
