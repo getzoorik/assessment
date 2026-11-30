@@ -238,7 +238,7 @@ kubectl create clusterrolebinding zoorik-assess-read --clusterrole=zoorik-assess
 
 Each cluster's saving is worked out in steps. Each step works on what the step before left.
 
-**Machines and pools.** Each node belongs to the pool that provisions it: its Karpenter NodePool, its AKS node pool, its EKS managed node group, or else its Auto Scaling group. Its machine type, zone, CPU architecture and operating system come from its labels, and whether it runs on spot from its labels or, for an EKS node whose labels don't say, from its EC2 instance. An AKS pool is a system pool when any of its nodes' labels says so. Fargate nodes, virtual nodes and the nodes AKS hosts in a subscription of its own (the managed system nodes of AKS Automatic) are not machines: they are counted, and their pods are left out.
+**Machines and pools.** Each node belongs to the pool that provisions it: its Karpenter NodePool, its AKS node pool, its EKS managed node group, or else its Auto Scaling group. Its machine type, zone, CPU architecture and operating system come from its labels, and whether it runs on spot from its labels or, for an EKS node whose labels don't say, from its EC2 instance. An AKS pool is a system pool when any of its nodes' labels says so. Fargate nodes, virtual nodes and the nodes AKS hosts in a subscription of its own (the managed system nodes of AKS Automatic) are not machines, and neither is a node that gives pods no CPU, no memory or no pod slots: they are counted, and their pods are left out.
 
 **Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead. These pods keep their machines:
 - a pod with no controller, since nothing would recreate it;

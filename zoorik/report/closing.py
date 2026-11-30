@@ -26,6 +26,8 @@ BOOKING = "cal.com/zoorik/talk"
 FINE_PRINT = "An estimate, not a quote. The run read your accounts and sent nothing."
 # Why another directory's subscriptions are not read.
 OTHER = "the run reads the directory az is signed in to"
+# Why some nodes are not counted.
+NOT_MACHINES = "Fargate, virtual and AKS-hosted nodes, and nodes that give pods no room, are not machines"
 WITH_TODAY = (Column(0.2115), Column(0.6883), Column(0.1002, "r"))
 WITHOUT_TODAY = (Column(0.2115), Column(0.7885))
 
@@ -114,8 +116,7 @@ def cluster_issues(cluster: ClusterResult) -> str:
         them = "it" if held == 1 else "them"
         issues.append(f"{count(held, 'workload')} kept at today's requests: the machines have no room to raise {them}")
     if cluster.not_machines:
-        nodes = count(cluster.not_machines, "node")
-        issues.append(f"{nodes} not counted: Fargate, virtual and AKS-hosted nodes are not machines")
+        issues.append(f"{count(cluster.not_machines, 'node')} not counted: {NOT_MACHINES}")
     if cluster.cheaper_types is not None:
         issues.append(f"cheaper machine types not counted: {cluster.cheaper_types}")
     if cluster.fewer_copies is not None:

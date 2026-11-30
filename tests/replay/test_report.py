@@ -129,7 +129,7 @@ class NotInTheSavingTest(unittest.TestCase):
     def test_nodes_that_are_not_machines_are_counted_with_why(self) -> None:
         """One node is named in the singular, and three in the plural."""
         cluster = clusters_of("aks-public").clusters[0]
-        why = "not counted: Fargate, virtual and AKS-hosted nodes are not machines"
+        why = "not counted: Fargate, virtual and AKS-hosted nodes, and nodes that give pods no room, are not machines"
         self.assertEqual(cluster_issues(replace(cluster, not_machines=1)), f"1 node {why}")
         self.assertEqual(cluster_issues(replace(cluster, not_machines=3)), f"3 nodes {why}")
 

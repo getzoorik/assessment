@@ -64,6 +64,7 @@ from zoorik.kubectl.objects import (
     jq_filter,
     label_keys,
     read_limit_range,
+    read_node,
     read_volume,
     slim,
     slim_page,
@@ -277,6 +278,25 @@ class ReadTest(unittest.TestCase):
                 kubelet_version="v1.30.4",
             ),
         )
+
+    def test_a_node_that_gives_no_status_is_read_with_none(self) -> None:
+        """A node with no status, an empty one or an empty nodeInfo gives no room and no version."""
+
+        def without(status: Dict[str, Json]) -> Node:
+            """Read a node that gives this much of its status."""
+            return read_node(Record(slim({"metadata": {"name": "node-one"}, **status}, NODE, "node"), "node"))
+
+        cases: List[Dict[str, Json]] = [
+            {},
+            {"status": {}},
+            {"status": {"nodeInfo": {}}},
+            {"status": {"capacity": None}},
+        ]
+        for status in cases:
+            with self.subTest(status=status):
+                self.assertEqual(without(status), Node("node-one", {}, (), None, {}, {}, ""))
+        version = without({"status": {"nodeInfo": {"kubeletVersion": "v1.30.4"}}})
+        self.assertEqual(version, Node("node-one", {}, (), None, {}, {}, "v1.30.4"))
 
     def test_a_limit_range_with_no_limits_is_read_with_none(self) -> None:
         """A LimitRange with no spec, an empty one or null limits, as the API stores an empty list, limits nothing."""

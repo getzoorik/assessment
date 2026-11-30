@@ -1,10 +1,10 @@
 """One cluster as the steps see it: its pools by what provisions their machines, and the pods on those machines.
 
 A node's pool is its Karpenter NodePool, its AKS node pool or its EKS managed node group; an EKS node none of them
-label belongs to its Auto Scaling group. Fargate, virtual and AKS-hosted nodes are not machines: they are counted, and
-their pods left out. A machine's type, zone, CPU architecture and OS come from its labels, and so does how it is bought;
-what an EKS node's labels leave out of its pool and of how it is bought, its EC2 instance says. A pod's workload is the
-top controller found above it.
+label belongs to its Auto Scaling group. Fargate, virtual and AKS-hosted nodes, and nodes that give pods no room, are
+not machines: they are counted, and their pods left out. A machine's type, zone, CPU architecture and OS come from its
+labels, and so does how it is bought; what an EKS node's labels leave out of its pool and of how it is bought, its EC2
+instance says. A pod's workload is the top controller found above it.
 """
 
 from dataclasses import dataclass
@@ -15,7 +15,20 @@ from zoorik.cloud.azure import node_subscription
 from zoorik.cloud.keys import AWS
 from zoorik.kubectl.objects import Node, OwnerRef, PersistentVolume
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Line, LineKey, Machine, Pod, Pool, Workload
+from zoorik.kubectl.quantity import CPU
+from zoorik.kubernetes.model import (
+    MEMORY,
+    PODS,
+    ClusterId,
+    ClusterRead,
+    ClusterState,
+    Line,
+    LineKey,
+    Machine,
+    Pod,
+    Pool,
+    Workload,
+)
 from zoorik.kubernetes.placement import (
     ARCH_LABEL,
     OS_LABEL,
@@ -42,6 +55,8 @@ RESERVATION_TYPE_LABEL = "karpenter.k8s.aws/capacity-reservation-type"
 INTERRUPTIBLE_LABEL = "karpenter.k8s.aws/capacity-reservation-interruptible"
 # Fargate nodes and virtual nodes run each pod on capacity of their own, which no pool's machines hold.
 NOT_MACHINES = (("eks.amazonaws.com/compute-type", "fargate"), ("type", "virtual-kubelet"))
+# Every pod takes some of each, so a node that gives none of one holds no pod.
+NEEDED = (CPU, MEMORY, PODS)
 # EC2 tags an Auto Scaling group's instances with its name.
 GROUP_TAG = "aws:autoscaling:groupName"
 LINUX = "linux"
@@ -102,18 +117,19 @@ class Collected:
     not_machines: int
 
 
-def fargate_or_virtual(node: Node) -> bool:
-    """Tell whether a node is a Fargate or virtual node."""
-    return any(node.labels.get(key) == value for key, value in NOT_MACHINES)
+def holds_pods(node: Node) -> bool:
+    """Tell whether pods run in a node's own room: it isn't a Fargate or virtual node, and gives them some."""
+    elsewhere = any(node.labels.get(key) == value for key, value in NOT_MACHINES)
+    return not elsewhere and all(node.allocatable.get(resource, 0) > 0 for resource in NEEDED)
 
 
 def not_machine(cluster: ClusterId, node: Node) -> bool:
-    """Tell whether a node is not a machine of the cluster's: a Fargate or virtual node, or one AKS hosts.
+    """Tell whether a node is not a machine of the cluster's: Fargate, virtual, with no room for pods, or AKS-hosted.
 
     The VM of a node AKS hosts is in a subscription other than the cluster's, which no VM of the user's nodes is.
     """
     subscription = None if node.provider_id is None else node_subscription(node.provider_id)
-    return fargate_or_virtual(node) or subscription not in (None, cluster.account.lower())
+    return not holds_pods(node) or subscription not in (None, cluster.account.lower())
 
 
 def bought(labels: Mapping[str, str]) -> Optional[str]:
@@ -134,7 +150,7 @@ def bought(labels: Mapping[str, str]) -> Optional[str]:
 
 def unmarked(node: Node) -> bool:
     """Tell whether an EKS machine's labels leave out its pool or how it is bought, so its EC2 instance says."""
-    return not fargate_or_virtual(node) and bought(node.labels) is None
+    return holds_pods(node) and bought(node.labels) is None
 
 
 def instance_id(node: Node) -> Optional[str]:

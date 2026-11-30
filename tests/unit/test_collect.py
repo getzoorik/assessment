@@ -21,7 +21,7 @@ from zoorik.kubectl.objects import (
     Requirement,
 )
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubectl.usage import Usage
+from zoorik.kubectl.usage import ContainerKey, Peak, Usage
 from zoorik.kubernetes.collect import (
     LOCAL_VOLUME,
     NAMESPACES_BY_LABEL,
@@ -33,6 +33,9 @@ from zoorik.kubernetes.collect import (
 )
 from zoorik.kubernetes.model import ClusterId, ClusterRead, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
+from zoorik.kubernetes.steps import Pipeline
+from zoorik.kubernetes.steps.smaller_pods import SmallerPods
+from zoorik.kubernetes.steps.spare_machines import SpareMachines
 from zoorik.pricing.machines import Capacity
 
 AKS_CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
@@ -416,6 +419,51 @@ class PodsTest(unittest.TestCase):
         self.assertEqual(
             (collected.state.pods[0].os, collected.state.pods[0].arch, collected.not_machines), ("linux", "amd64", 1)
         )
+
+    def test_a_node_that_gives_pods_no_room_is_not_a_machine(self) -> None:
+        """One that gives no CPU, no memory or no pods holds no pod, so it is counted, and its pods are left out.
+
+        On EKS it needs no instance, as it needs no pool and no price.
+        """
+        room = {"cpu": 4000, "memory": 16 * 2**30, "pods": 110}
+        cases: List[Dict[str, int]] = [
+            {},
+            {**room, "cpu": 0},
+            {**room, "memory": 0},
+            {**room, "pods": 0},
+            {"cpu": 4000, "memory": 16 * 2**30},
+        ]
+        labels = {"kubernetes.azure.com/agentpool": "apps"}
+        for given in cases:
+            with self.subTest(given=given):
+                blank = replace(node("aks-apps-1", labels), allocatable=given)
+                pods = [api_pod("web-1", node="aks-apps-0"), api_pod("web-2", node="aks-apps-1")]
+                collected = collect(AKS_CLUSTER, aks_read([node("aks-apps-0", labels), blank], pods))
+                self.assertEqual([machine.name for machine in collected.state.machines], ["aks-apps-0"])
+                self.assertEqual([pod.source.name for pod in collected.state.pods], ["web-1"])
+                self.assertEqual(collected.not_machines, 1)
+                self.assertFalse(unmarked(replace(node("self-1", {}, provider(1)), allocatable=given)))
+
+    def test_a_node_that_gives_pods_no_room_frees_no_machine(self) -> None:
+        """Each of 4 machines at $0.20 an hour runs a DaemonSet's pod and two web pods of 1300m: $584, before and after.
+
+        The DaemonSet's pods peak at 800m, so each asks 1040m, which leaves 2960m: room for two web pods, no third. A
+        fifth node that gives no room runs a pod of the DaemonSet too. As a machine it would hold the DaemonSet at 100m,
+        and three web pods would fit each machine: $730 to $438.
+        """
+        names = [f"aks-apps-{index}" for index in range(5)]
+        labels = {"kubernetes.azure.com/agentpool": "apps"}
+        nodes = [*(node(name, labels) for name in names[:4]), replace(node(names[4], labels), allocatable={})]
+        logs = [api_pod(f"logs-{name}", 100, controller=("DaemonSet", "logs"), node=name) for name in names]
+        web = [api_pod(f"web-{index}", 1300, node=names[index // 2]) for index in range(8)]
+        state = collect(AKS_CLUSTER, aks_read(nodes, [*logs, *web])).state
+        priced = tuple(
+            replace(pool, lines=tuple(replace(line, hourly=0.2) for line in pool.lines)) for pool in state.pools
+        )
+        found = {ContainerKey("shop", pod.name, "app"): Peak(800, 2**20) for pod in logs}
+        found.update({ContainerKey("shop", pod.name, "app"): Peak(1000, 2**20) for pod in web})
+        _, steps = Pipeline([SmallerPods(found, ()), SpareMachines()]).run(replace(state, pools=priced))
+        self.assertEqual([(step.before, step.after) for step in steps], [(584, 584), (584, 584)])
 
     def test_a_node_aks_hosts_is_not_a_machine(self) -> None:
         """Its VM is in a subscription other than the cluster's, written in any case; its pod is left out.

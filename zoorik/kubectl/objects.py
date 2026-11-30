@@ -398,6 +398,7 @@ class Node:
     provider_id: Optional[str]
     capacity: Mapping[str, int]
     allocatable: Mapping[str, int]
+    # "" when the node doesn't give it.
     kubelet_version: str
 
 
@@ -631,8 +632,10 @@ def _resources(record: Optional[Record], key: str) -> Dict[str, int]:
 
 
 def read_node(record: Record) -> Node:
-    """Read one node, as slim kept it."""
-    metadata, spec, status = record.record("metadata"), record.optional_record("spec"), record.record("status")
+    """Read one node, as slim kept it; a node that has not registered fully gives less of its status."""
+    metadata, spec, status = record.record("metadata"), record.optional_record("spec"), record.optional_record("status")
+    info = None if status is None else status.optional_record("nodeInfo")
+    version = None if info is None else info.optional_text("kubeletVersion")
     return Node(
         name=metadata.text("name"),
         labels=_texts(metadata, "labels"),
@@ -641,9 +644,9 @@ def read_node(record: Record) -> Node:
             for item in _records(spec, "taints")
         ),
         provider_id=None if spec is None else spec.optional_text("providerID"),
-        capacity=resources(status.text_map("capacity")),
-        allocatable=resources(status.text_map("allocatable")),
-        kubelet_version=status.record("nodeInfo").text("kubeletVersion"),
+        capacity=_resources(status, "capacity"),
+        allocatable=_resources(status, "allocatable"),
+        kubelet_version="" if version is None else version,
     )
 
 
