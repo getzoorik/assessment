@@ -6,7 +6,7 @@ from dataclasses import replace
 from typing import AbstractSet, Any, List, Optional, Sequence
 from unittest import mock
 
-from tests.unit.fleet import GIB, api_pod, disk, machine, placed, taint
+from tests.unit.fleet import GIB, api_pod, disk, machine, placed, pool, state, taint
 from zoorik.kubectl.objects import (
     AffinityTerm,
     Container,
@@ -22,7 +22,7 @@ from zoorik.kubectl.objects import (
 from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes import placement
 from zoorik.kubernetes.catalogue import AZURE_DISK, EBS, PREMIUM, ULTRA
-from zoorik.kubernetes.model import UNBOUNDED, Machine, Pod
+from zoorik.kubernetes.model import ONE_POOL, UNBOUNDED, Machine, Pod
 from zoorik.kubernetes.placement import (
     HOSTNAME,
     OS_LABEL,
@@ -34,14 +34,17 @@ from zoorik.kubernetes.placement import (
     bound_to_one_node,
     empty_room,
     fits_machine,
+    gpu_label,
     mark_of,
     marks,
+    overheads,
     pod_request,
     pool_overhead,
     requests_of,
     requirement_holds,
     selects_namespaces_by_label,
     term_of,
+    type_label,
 )
 
 NONE = Overhead({}, frozenset())
@@ -236,6 +239,34 @@ class FitTest(unittest.TestCase):
         pod = placed(api_pod("a"), "m1")
         self.assertFalse(fits(pod, machine("m2", labels={OS_LABEL: "windows"})))
         self.assertFalse(fits(pod, machine("m3", labels={"kubernetes.io/arch": "arm64"})))
+
+    def test_a_machine_unsure_of_a_label_takes_no_pod_whose_rules_read_it(self) -> None:
+        """Even where the pod must be kept off the label, which the machine's labels don't hold."""
+        absent = (NodeSelectorTerm((Requirement("disktype", "DoesNotExist", ()),), ()),)
+        source = api_pod("a", node_affinity=absent)
+        new = machine("m2", unsure=frozenset({"disktype"}))
+        self.assertTrue(fits(placed(source, "m1", reads=frozenset({"disktype"})), machine("m2")))
+        self.assertFalse(fits(placed(source, "m1", reads=frozenset({"disktype"})), new))
+        self.assertTrue(fits(placed(source, "m1", reads=frozenset({"team"})), new))
+
+    def test_the_labels_of_a_type_and_of_a_gpu(self) -> None:
+        """A type's labels come with it; some of them only a machine with a GPU has."""
+        keys = {
+            "node.kubernetes.io/instance-type": (True, False),
+            "kubernetes.azure.com/sku-cpu": (True, False),
+            "kubernetes.azure.com/sku-memory": (True, False),
+            "karpenter.k8s.aws/instance-family": (True, False),
+            "karpenter.azure.com/sku-family": (True, False),
+            "feature.node.kubernetes.io/cpu-model.id": (True, False),
+            "kubernetes.azure.com/accelerator": (True, True),
+            "karpenter.k8s.aws/instance-gpu-name": (True, True),
+            "eks.amazonaws.com/instance-gpu-count": (True, True),
+            "karpenter.azure.com/sku-gpu-name": (True, True),
+            "karpenter.azure.com/sku-gpu-manufacturer": (True, True),
+            "topology.kubernetes.io/zone": (False, False),
+            "team": (False, False),
+        }
+        self.assertEqual({key: (type_label(key), gpu_label(key)) for key in keys}, keys)
 
 
 class SpreadTest(unittest.TestCase):
@@ -520,6 +551,19 @@ class MachineTest(unittest.TestCase):
         overhead = pool_overhead([*daemons, *statics])
         self.assertEqual(dict(overhead.requests), {"cpu": 400, "memory": 320 * MEBIBYTE, "pods": 3})
         self.assertEqual(empty_room(machine("m1"), overhead).free["cpu"], 3600)
+
+    def test_a_machine_a_step_makes_runs_every_open_machines_daemon_sets(self) -> None:
+        """Those of pool a (100m) and of pool b (200m), and not that of the closed machine of pool b (400m)."""
+        pools = [pool(name) for name in "ab"]
+        machines = [machine("m1", pool=pools[0].id), machine("m2", pool=pools[1].id)]
+        machines.append(machine("m3", pool=pools[1].id, open=False))
+        pods = [
+            placed(api_pod(f"agent-{n}", cpu, controller=("DaemonSet", f"agent-{n}")), each.name, each.pool)
+            for n, (cpu, each) in enumerate(zip((100, 200, 400), machines))
+        ]
+        found = overheads(state(pools, machines, pods))
+        cpu = {each: overhead.requests["cpu"] for each, overhead in found.items()}
+        self.assertEqual(cpu, {pools[0].id: 100, pools[1].id: 600, ONE_POOL.id: 300})
 
     def test_a_volume_bound_to_a_node_names_its_hostname(self) -> None:
         """A local volume's required node affinity names the node's hostname; a zone doesn't bind it to one node."""

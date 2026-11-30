@@ -1,4 +1,4 @@
-"""Steps 2 and 4: pods packed onto as few of a set of machines as hold them, when that costs less.
+"""Steps 2 and 3: pods packed onto as few of a set of machines as hold them, when that costs less.
 
 Spare machines packs each pool's pods onto its own machines. One big pool packs the pods of every open machine onto the
 open machines of the whole cluster, with those that an earlier step removed among them. A pod that may not move keeps
@@ -6,12 +6,12 @@ its machine, and so does one that finds no other. A cluster with machines in Sys
 which opens first.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import AbstractSet, Iterable, List, Mapping, Sequence, Tuple
 
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Resources
+from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Pod, Resources
 from zoorik.kubernetes.packing import Job, pack
 from zoorik.kubernetes.placement import Placed, demand_of, empty_room, overheads
 from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, fleet_month
@@ -29,34 +29,53 @@ def per_share(machine: Machine, room: Resources, demand: Resources) -> Rank:
     return (0, Fraction(fleet_month([machine])) / smallest, machine.name)
 
 
-def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
-    """Give the state with machines' pods on as few of machines as hold them; as it was when that doesn't cost less."""
+@dataclass(frozen=True)
+class Sides:
+    """A state as a packing of some of its machines sees it: the pods that may move, those that stay, and the rest."""
+
+    moving: Tuple[Pod, ...]
+    # Those on the other machines, and those that keep their machine.
+    fixed: Tuple[Placed, ...]
+    # The machines outside the packing.
+    others: Tuple[Machine, ...]
+
+
+def sides(state: ClusterState, machines: Sequence[Machine]) -> Sides:
+    """Give a state as a packing of machines sees it."""
     names = {machine.name for machine in machines}
     running = {machine.name: machine for machine in state.machines}
     pods = [pod for pod in state.pods if not pod.overhead]
-    moving = tuple(pod for pod in pods if pod.node in names and pod.stays is None)
-    fixed = tuple(Placed(pod, running[pod.node]) for pod in pods if pod.node not in names or pod.stays is not None)
-    others = tuple(machine for machine in state.machines if machine.name not in names)
+    return Sides(
+        moving=tuple(pod for pod in pods if pod.node in names and pod.stays is None),
+        fixed=tuple(Placed(pod, running[pod.node]) for pod in pods if pod.node not in names or pod.stays is not None),
+        others=tuple(machine for machine in state.machines if machine.name not in names),
+    )
+
+
+def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
+    """Give the state with machines' pods on as few of machines as hold them; as it was when that doesn't cost less."""
+    among = sides(state, machines)
+    running = {machine.name: machine for machine in state.machines}
     overhead = overheads(state)
-    demand = demand_of(moving)
+    demand = demand_of(among.moving)
     ranked = sorted(machines, key=lambda each: per_share(each, empty_room(each, overhead[each.pool]).free, demand))
-    opened = first_opened(ranked, {placed.machine.name for placed in fixed}, others)
+    opened = first_opened(ranked, {placed.machine.name for placed in among.fixed}, among.others)
     first = {machine.name for machine in opened}
     packing = pack(
         Job(
-            pods=moving,
-            homes={pod.key: running[pod.node] for pod in moving},
-            fixed=fixed,
+            pods=among.moving,
+            homes={pod.key: running[pod.node] for pod in among.moving},
+            fixed=among.fixed,
             opened=tuple(opened),
             candidates=tuple(machine for machine in ranked if machine.name not in first),
             templates=(),
-            others=others,
+            others=among.others,
             overheads=overhead,
         )
     )
     if packing is None:
         return state
-    left = (*others, *packing.machines)
+    left = (*among.others, *packing.machines)
     return moved(state, left, packing.where) if fleet_month(left) < fleet_month(state.machines) else state
 
 

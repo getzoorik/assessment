@@ -1,4 +1,4 @@
-"""The machine types a region offers, as step 3 compares them: Azure's VM sizes and AWS's instance types.
+"""The machine types a region offers, as step 4 compares them: Azure's VM sizes and AWS's instance types.
 
 Each keeps its size, architecture, zones and disks; an AWS type also keeps the VPC CNI's max pods, and the EBS CSI
 driver's slots follow the driver's rule.
@@ -6,7 +6,7 @@ driver's slots follow the driver's rule.
 
 import unittest
 from dataclasses import replace
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Set, Tuple
 from unittest import mock
 
 from tests.unit.fleet import disk
@@ -14,11 +14,14 @@ from zoorik.cloud.aws import AwsCli, InstanceType
 from zoorik.cloud.azure import AzureCli, ComputeSku, RegionSkus
 from zoorik.kubectl.objects import PersistentVolume
 from zoorik.kubernetes.catalogue import (
+    AUTO_MODE_NODE,
     AZURE_DISK,
     DATA_DISKS,
     EBS,
+    NODE,
     OWN,
     PREMIUM,
+    PROVISIONED_NODE,
     SHARED,
     ULTRA,
     AwsCatalogue,
@@ -40,6 +43,7 @@ SIZE_CAPABILITIES = {
     "MemoryGB": "16",
     "CpuArchitectureType": "x64",
     "PremiumIO": "True",
+    "EncryptionAtHostSupported": "True",
     "MaxDataDiskCount": "8",
     "UltraSSDAvailable": "True",
 }
@@ -68,6 +72,7 @@ def instance_type(name: str = "m6i.large", **changes: Any) -> InstanceType:
         architectures=("x86_64",),
         burstable=False,
         gpu=False,
+        hvm=True,
         max_attachments=None,
         attachment_limit=None,
         ebs_nvme="required",
@@ -82,7 +87,7 @@ def instance_type(name: str = "m6i.large", **changes: Any) -> InstanceType:
 
 
 class AzureTypeTest(unittest.TestCase):
-    """A VM size as step 3 compares it."""
+    """A VM size as step 4 compares it."""
 
     def test_a_size_keeps_its_zones_disks_and_ultra_disk_as_aks_names_them(self) -> None:
         """Zones become AKS zone labels; Premium SSD, Ultra Disk and the data-disk slots come from its capabilities."""
@@ -103,6 +108,7 @@ class AzureTypeTest(unittest.TestCase):
                 attach={AZURE_DISK: Slots(DATA_DISKS, 8)},
                 store=False,
                 pods=None,
+                lacks=frozenset(),
             ),
         )
 
@@ -125,6 +131,33 @@ class AzureTypeTest(unittest.TestCase):
         kind = azure_type(REGION, size({**SIZE_CAPABILITIES, "vCPUs": "16"}, name="Standard_E16-4as_v5"))
         assert kind is not None
         self.assertEqual(kind.vcpus, 4)
+
+    def test_a_size_that_aks_takes_for_no_node_lacks_it(self) -> None:
+        """One below 2 vCPUs or 4 GiB, one without encryption at host, and a confidential one can be no node.
+
+        Node auto-provisioning makes no constrained size and no isolated one, and an agent pool takes both.
+        """
+        cases: Mapping[str, Tuple[Mapping[str, str], Set[str]]] = {
+            "Standard_D4s_v5": ({}, set()),
+            "Standard_A2_v2": ({"vCPUs": "2", "vCPUsAvailable": "2", "MemoryGB": "4"}, set()),
+            "Standard_A1_v2": ({"vCPUs": "1", "vCPUsAvailable": "1", "MemoryGB": "4"}, {NODE}),
+            "Standard_F2s_v2": ({"vCPUs": "2", "vCPUsAvailable": "2", "MemoryGB": "3.5"}, {NODE}),
+            "Standard_D4_v2": ({"EncryptionAtHostSupported": "False"}, {NODE}),
+            "Standard_DC4as_v5": ({}, {NODE}),
+            "Standard_EC4as_v5": ({}, {NODE}),
+            "Standard_E16-4as_v5": ({"vCPUs": "16"}, {PROVISIONED_NODE}),
+            "Standard_E64i_v3": ({}, {PROVISIONED_NODE}),
+            "Standard_E64is_v3": ({}, {PROVISIONED_NODE}),
+        }
+        for name, (capabilities, lacks) in cases.items():
+            with self.subTest(name):
+                kind = azure_type(REGION, size({**SIZE_CAPABILITIES, **capabilities}, name=name))
+                assert kind is not None
+                self.assertEqual(kind.lacks, lacks)
+        unsaid = {key: value for key, value in SIZE_CAPABILITIES.items() if key != "EncryptionAtHostSupported"}
+        kind = azure_type(REGION, size(unsaid))
+        assert kind is not None
+        self.assertEqual(kind.lacks, {NODE})
 
     def test_an_n_series_size_has_gpus_whatever_it_lists(self) -> None:
         """A GPU size that lists no GPUs, in any letter case, is one; a size of another series isn't."""
@@ -172,12 +205,32 @@ class DiskNeedsTest(unittest.TestCase):
 
 
 class AwsTypeTest(unittest.TestCase):
-    """An instance type as step 3 compares it, with the VPC CNI's max pods and the EBS CSI driver's slots."""
+    """An instance type as step 4 compares it, with the VPC CNI's max pods and the EBS CSI driver's slots."""
 
     def test_a_type_with_gpus_has_them(self) -> None:
         """An instance type with GPU details is a GPU type; one without isn't."""
         kinds = (aws_type(instance_type(gpu=gpu), "amd64", ("eu-west-1a",)) for gpu in (False, True))
         self.assertEqual([kind.gpu for kind in kinds], [False, True])
+
+    def test_a_type_that_eks_takes_for_no_node_lacks_it(self) -> None:
+        """A type without HVM and the first Graviton can be no node; Auto Mode's are of its families and of 2 vCPUs."""
+        cases: Mapping[str, Tuple[InstanceType, Set[str]]] = {
+            "m6i.large": (instance_type(), set()),
+            "m5.metal": (instance_type("m5.metal", vcpus=96), set()),
+            "no HVM": (instance_type("m4.large", hvm=False), {NODE}),
+            "a1.large": (instance_type("a1.large"), {NODE, AUTO_MODE_NODE}),
+            "m3.large": (instance_type("m3.large"), {AUTO_MODE_NODE}),
+            "m7a.medium": (instance_type("m7a.medium", vcpus=1), {AUTO_MODE_NODE}),
+            "t3.small": (instance_type("t3.small"), {AUTO_MODE_NODE}),
+        }
+        found = {name: aws_type(kind, "amd64", ()).lacks for name, (kind, _) in cases.items()}
+        self.assertEqual(found, {name: lacks for name, (_, lacks) in cases.items()})
+
+    def test_the_smallest_sizes_of_a_family_are_no_auto_mode_nodes(self) -> None:
+        """A nano, micro or small size lacks it whatever its family and its vCPUs; a medium one doesn't."""
+        sizes = ("nano", "micro", "small", "medium")
+        found = [AUTO_MODE_NODE in aws_type(instance_type(f"m6g.{each}"), "arm64", ()).lacks for each in sizes]
+        self.assertEqual(found, [True, True, True, False])
 
     def test_a_type_with_instance_store_has_it(self) -> None:
         """An instance type with instance-store disks has instance store; one without hasn't."""

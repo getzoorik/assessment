@@ -8,14 +8,14 @@ keeps its pods and takes no other.
 """
 
 from dataclasses import replace
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.keys import HELD_TAINTS, PLATFORM_DOMAINS, POOL_LABELS, ROLE_LABELS, TOPOLOGY_DOMAINS
-from zoorik.kubectl.objects import NodeSelectorTerm, Requirement, Taint
+from zoorik.kubectl.objects import DO_NOT_SCHEDULE, NodeSelectorTerm, Requirement, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.catalogue import GPU_RESOURCES, MachineType
 from zoorik.kubernetes.collect import LINUX, LONE_NODE
-from zoorik.kubernetes.model import ClusterState, Machine
+from zoorik.kubernetes.model import ClusterState, Machine, Pod
 from zoorik.kubernetes.placement import OS_LABEL, requirement_holds
 
 
@@ -91,11 +91,25 @@ class Pools:
         return {True} in met and {True, False} not in met
 
 
-def closed(machine: Machine, types: Mapping[str, MachineType]) -> bool:
-    """Tell whether a machine stays as it is: one with no price, with a GPU, or of another OS than Linux."""
+def read_labels(pod: ApiPod) -> FrozenSet[str]:
+    """Name the node labels a pod's rules read: its node selection's, and what it must spread, join or keep apart by."""
+    keys = set(pod.node_selector)
+    keys.update(item.key for term in pod.node_affinity or () for item in term.match_expressions)
+    keys.update(item.topology_key for item in pod.spread if item.when_unsatisfiable == DO_NOT_SCHEDULE)
+    keys.update(item.topology_key for item in (*pod.affinity, *pod.anti_affinity))
+    return frozenset(keys)
+
+
+def special(machine: Machine, types: Mapping[str, MachineType]) -> bool:
+    """Tell whether a machine has a GPU, or runs another OS than Linux."""
     kind = None if machine.machine_type is None else types.get(machine.machine_type.lower())
     gpu = (kind is not None and kind.gpu) or any(machine.allocatable.get(resource) for resource in GPU_RESOURCES)
-    return machine.rate is None or machine.labels.get(OS_LABEL) != LINUX or gpu
+    return machine.labels.get(OS_LABEL) != LINUX or gpu
+
+
+def closed(machine: Machine, types: Mapping[str, MachineType]) -> bool:
+    """Tell whether a machine stays as it is: one with no price, with a GPU, or of another OS than Linux."""
+    return machine.rate is None or special(machine, types)
 
 
 def one_pool(state: ClusterState, types: Mapping[str, MachineType]) -> ClusterState:
@@ -104,11 +118,16 @@ def one_pool(state: ClusterState, types: Mapping[str, MachineType]) -> ClusterSt
     types are the machine types of the cluster's region, by name in lowercase.
     """
     pools = Pools(state)
+
+    def free(pod: Pod) -> Pod:
+        source = pools.freed(pod.source)
+        return replace(pod, source=source, reads=read_labels(source))
+
     return replace(
         state,
         machines=tuple(
             replace(machine, taints=pools.taints(machine), open=not closed(machine, types))
             for machine in state.machines
         ),
-        pods=tuple(replace(pod, source=pools.freed(pod.source)) for pod in state.pods),
+        pods=tuple(map(free, state.pods)),
     )

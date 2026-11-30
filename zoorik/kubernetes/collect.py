@@ -54,8 +54,11 @@ GROUP_CAPACITY_LABEL = "eks.amazonaws.com/capacityType"
 # Karpenter's labels on a machine whose capacity was reserved on AWS.
 RESERVATION_TYPE_LABEL = "karpenter.k8s.aws/capacity-reservation-type"
 INTERRUPTIBLE_LABEL = "karpenter.k8s.aws/capacity-reservation-interruptible"
+# How EKS runs a node that is in no node group.
+COMPUTE_TYPE_LABEL = "eks.amazonaws.com/compute-type"
+AUTO_MODE = "auto"
 # Fargate nodes and virtual nodes run each pod on capacity of their own, which no pool's machines hold.
-NOT_MACHINES = (("eks.amazonaws.com/compute-type", "fargate"), ("type", "virtual-kubelet"))
+NOT_MACHINES = ((COMPUTE_TYPE_LABEL, "fargate"), ("type", "virtual-kubelet"))
 # Every pod takes some of each, so a node that gives none of one holds no pod.
 NEEDED = (CPU, MEMORY, PODS)
 # EC2 tags an Auto Scaling group's instances with its name.

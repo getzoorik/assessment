@@ -54,10 +54,11 @@ class Job:
 
 @dataclass(frozen=True)
 class Packing:
-    """A packing that holds every pod: the machines of the set, and each pod's machine by pod key."""
+    """A packing that holds every pod: the set's machines, each pod's machine by pod key, and the rounds it took."""
 
     machines: Tuple[Machine, ...]
     where: Mapping[str, str]
+    rounds: int
 
 
 def largest_share(request: Resources, room: Resources) -> float:
@@ -152,11 +153,11 @@ def pack(job: Job) -> Optional[Packing]:
         room = largest(room, empty_room(machine, job.overheads[machine.pool]).free)
     pods = order(job.pods, room)
     stuck: List[Pod] = []
-    for _ in range(ROUNDS):
+    for rounds in range(1, ROUNDS + 1):
         attempt = Round(job, pods, stuck)
         found = attempt.run()
         if not found:
-            return Packing(attempt.machines(), attempt.where)
+            return Packing(attempt.machines(), attempt.where, rounds)
         stuck += found
     return None
 

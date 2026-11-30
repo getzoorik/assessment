@@ -66,18 +66,18 @@
       "row": "smaller pods, spare machines and one big pool"
      },
      {
-      "after": 730,
-      "assumption": "",
-      "before": 730,
-      "name": "Cheaper machine types",
-      "row": "cheaper machine types"
-     },
-     {
       "after": 584,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 730,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool"
+     },
+     {
+      "after": 584,
+      "assumption": "",
+      "before": 584,
+      "name": "Cheaper machine types",
+      "row": "cheaper machine types"
      },
      {
       "after": 584,

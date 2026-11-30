@@ -368,7 +368,7 @@ class WholeEstateTest(unittest.TestCase):
         figure = re.compile(r"\(?\u2212?\$[\d,]+\)?,?|\(?\d+%\)?")
         figures = [line for line in page if figure.fullmatch(line)]
         expected = ["$1,049", "(77%)", "$1,359", "$310", "\u2212$1,049", "$12,588", "77%"]
-        rows = ["\u2212$569", "\u2212$139", "\u2212$124", "$0", "\u2212$217"]
+        rows = ["\u2212$642", "\u2212$66", "\u2212$124", "$0", "\u2212$217"]
         self.assertEqual(figures, [*expected, *rows, "\u2212$1,049", "($1,109)", "($250),"])
 
 

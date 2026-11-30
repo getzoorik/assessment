@@ -707,6 +707,27 @@ class ComputeSkusTest(CloudTestCase):
         (read,) = self.sizes(self.sku("virtualMachines", "Standard_X", **changes)).values()
         return read
 
+    def test_a_size_says_what_its_machines_may_be(self) -> None:
+        """Encryption at host and fewer vCPUs are capabilities it lists; a DC- or EC-series size is confidential."""
+        capabilities = [
+            {"name": "vCPUs", "value": "8"},
+            {"name": "vCPUsAvailable", "value": "4"},
+            {"name": "EncryptionAtHostSupported", "value": "True"},
+        ]
+        size = self.size(capabilities=capabilities)
+        self.assertEqual((size.encryption_at_host, size.constrained, size.confidential), (True, True, False))
+        whole = [{"name": "vCPUs", "value": "4"}, {"name": "vCPUsAvailable", "value": "4"}]
+        size = self.size(capabilities=whole)
+        self.assertEqual((size.encryption_at_host, size.constrained), (False, False))
+        names = {
+            "Standard_DC4as_v5": True,
+            "standard_ec8ads_v5": True,
+            "Standard_D4s_v5": False,
+            "Standard_E4s_v5": False,
+        }
+        found = self.sizes(*(self.sku("virtualMachines", name) for name in names))
+        self.assertEqual({name: found[name.lower()].confidential for name in names}, names)
+
     def test_a_capability_of_another_form_is_not_listed(self) -> None:
         """A capability the run reads as a number or a flag, written otherwise, reads as one the SKU doesn't list."""
         for value in ("four", "12a", "4.5", "-4", "", "\N{SUPERSCRIPT TWO}"):

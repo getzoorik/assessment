@@ -12,7 +12,7 @@ from tests.unit.test_catalogue import instance_type
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.kubectl.objects import Node
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubernetes.allocatable import EPHEMERAL_STORAGE, ClusterNodes, PoolModel, TypeRoom, pool_model
+from zoorik.kubernetes.allocatable import EPHEMERAL_STORAGE, ClusterNodes, PoolModel, TypeRoom, part_room, pool_model
 from zoorik.kubernetes.catalogue import AZURE_DISK, DATA_DISKS, EBS, OWN, SHARED, EniPods, MachineType, Slots, ebs_slots
 from zoorik.kubernetes.collect import NODE_GROUP
 from zoorik.kubernetes.model import MEMORY, PODS, UNBOUNDED
@@ -67,6 +67,7 @@ def azure_size(name: str, vcpus: int, memory_gib: int, disks: int) -> MachineTyp
         attach={AZURE_DISK: Slots(DATA_DISKS, disks)},
         store=False,
         pods=None,
+        lacks=frozenset(),
     )
 
 
@@ -606,6 +607,39 @@ class AttachLimitTest(unittest.TestCase):
                 attach = {each.name: {driver: count} for each, (_, count) in zip(machines, nodes)}
                 cluster = ClusterNodes(cloud, state([pool()], machines, []), records, attach)
                 self.assertEqual(room(cluster, {**types, "new": kind}, "new").attach, {driver: expected})
+
+
+class PartRoomTest(unittest.TestCase):
+    """What a new machine gives whichever of several pools it joins: the least of what each would leave on it."""
+
+    def models(self, *clusters: ClusterNodes) -> List[PoolModel]:
+        """Give the models of clusters' pools, which must have one."""
+        found = [model_of(each, AZURE_TYPES) for each in clusters]
+        models = [each for each in found if isinstance(each, PoolModel)]
+        self.assertEqual(len(models), len(found))
+        return models
+
+    def test_the_least_of_each_resource_and_of_each_drivers_slots(self) -> None:
+        """One pool keeps more memory, the other shows fewer pods and a driver less: a new D4s v5 has none of either.
+
+        The kubelet of the first keeps 1,000,000 KiB more, and the second's nodes attach no files.
+        """
+        less = {**D4S_ALLOCATABLE, MEMORY: 12986964 * KIB}
+        few = {**D4S_ALLOCATABLE, PODS: 30}
+        first, second = aks_cluster(less), aks_cluster(few)
+        first = replace(first, attach={name: {AZURE_DISK: 8, FILES: 4} for name in first.nodes})
+        found = part_room(self.models(first, second), AZURE_TYPES[TYPE.lower()])
+        assert found is not None
+        self.assertEqual(found.allocatable, {CPU: 3860, MEMORY: 12986964 * KIB, PODS: 30})
+        self.assertEqual(found.attach, {AZURE_DISK: 8})
+
+    def test_a_type_that_one_of_the_pools_gives_no_room_on_has_none(self) -> None:
+        """Nodes that keep 3,912 MiB leave a size of 4 GiB nothing, whatever the other pool's leave on it."""
+        tiny = replace(AZURE_TYPES[D2S.lower()], name="tiny", memory_mib=4096)
+        all_of_it = aks_cluster({**D4S_ALLOCATABLE, MEMORY: (16393364 - 3912 * 1024) * KIB})
+        models = self.models(aks_cluster(), all_of_it)
+        self.assertEqual([each.room(tiny) is None for each in models], [False, True])
+        self.assertIsNone(part_room(models, tiny))
 
 
 class NoModelTest(unittest.TestCase):

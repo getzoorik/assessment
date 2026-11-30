@@ -196,13 +196,14 @@ def vm_type(
 
 
 def sized(vcpus: int, memory_gb: int, architecture: str = "x64") -> Dict[str, str]:
-    """Give a VM size's capabilities: its vCPUs, memory and architecture, with premium disks and 8 data disks."""
+    """Give a VM size's capabilities: vCPUs, memory, architecture, premium disks, host encryption, 8 data disks."""
     return {
         "vCPUs": str(vcpus),
         "vCPUsAvailable": str(vcpus),
         "MemoryGB": str(memory_gb),
         "CpuArchitectureType": architecture,
         "PremiumIO": "True",
+        "EncryptionAtHostSupported": "True",
         "MaxDataDiskCount": "8",
     }
 
@@ -213,7 +214,7 @@ NOT_FOR_SUBSCRIPTION = {
     "restrictionInfo": {"locations": [REGION]},
     "reasonCode": "NotAvailableForSubscription",
 }
-# The region's VM sizes. Step 3 may move a pool to D4s v5 or F4s v2. The others are left out: B4ms bursts, D4ps v5 is
+# The region's VM sizes. Step 4 may move machines to D4s v5 or F4s v2. The others are left out: B4ms bursts, D4ps v5 is
 # Arm64, NC4as T4 v3 has a GPU, A1 v2 is below AKS's minimum, E4s v5 is not offered in zone 1, the subscription may not
 # use D4as v5, and E8s v5's memory and the SKU without a name can't be read.
 VM_TYPES = (
@@ -370,7 +371,7 @@ def invoked(scenario: str, name: str, access: Mapping[str, object]) -> Kubernete
     """Make a scenario whose one cluster, with access settings that need command invoke, is read through it.
 
     The read takes longer than az waits for it, as it does over the default window. The cluster's nodes run 1.30.4 but
-    show the allocatable memory of AKS's reservation before 1.29, so step 3 goes by what they show.
+    show the allocatable memory of AKS's reservation before 1.29, so step 4 goes by what they show.
     """
     logs = invoke_logs(invoke_text(Cluster(small_objects(), SAMPLES[:1])))
     calls = [
@@ -389,9 +390,9 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
 
     Each pod asks 770m and 1100 MiB after step 1, so five fit a machine and the twelve need three; the System pool keeps
     three of its five machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share is $142 and B's
-    $150. Step 3: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve need three F4s v2 at $0.17 an
-    hour: $372, a saving of $66. Step 4 saves nothing more. Step 5: at quiet times A and B run 2 copies each,
-    and the four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is $248, a saving of $124. Step 6 saves nothing, as a
+    $150. Step 3 saves nothing more. Step 4: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve
+    need three F4s v2 at $0.17 an hour: $372, a saving of $66. Step 5: at quiet times A and B run 2 copies each, and the
+    four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is $248, a saving of $124. Step 6 saves nothing, as a
     System pool stays regular. The subscription's other clusters are others.
     """
     name = "cluster-public"
@@ -404,7 +405,7 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
 def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) -> List[Call]:
     """Make the answers for reading a public cluster called name, with one kind's list refused when refused names it.
 
-    The region offers D4s v5 alone, so step 3 has no cheaper type to count.
+    The region offers D4s v5 alone, so step 4 has no cheaper type to count.
     """
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     path = kubeconfig("aks", SUB, GROUP, name)
@@ -637,6 +638,7 @@ def ec2_type(name: str, size: Tuple[int, int], network: Tuple[int, int], **field
         "VCpuInfo": {"DefaultVCpus": vcpus},
         "MemoryInfo": {"SizeInMiB": memory},
         "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
+        "SupportedVirtualizationTypes": ["hvm"],
         "BurstablePerformanceSupported": False,
         "EbsInfo": {"NvmeSupport": "required", "MaximumEbsAttachments": 28, "AttachmentLimitType": "shared"},
         "NetworkInfo": {
@@ -650,7 +652,7 @@ def ec2_type(name: str, size: Tuple[int, int], network: Tuple[int, int], **field
     return record
 
 
-# The region's instance types. Step 3 may move a pool to m6i.large or m6i.xlarge, whose VPC CNI max pods are 29 and
+# The region's instance types. Step 4 may move machines to m6i.large or m6i.xlarge, whose VPC CNI max pods are 29 and
 # 58. The others are left out: t3.large bursts, m7g.large is arm64, g4dn.xlarge has a GPU, and r6i.large is offered
 # only in eu-west-1c, where no pool runs.
 EC2_TYPES = (
@@ -738,13 +740,12 @@ def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -
     """Read an EKS cluster with kubectl: managed on-demand and spot groups, a self-managed group, Karpenter and Fargate.
 
     Each kind of node is its own pool, priced as it is bought. web's and worker's pods each fit one machine of their
-    group after step 1, so each group drops one: $73 and $29 a month, so $379 goes to $277. Step 3 moves burst from an
-    m6i.xlarge to an m6i.large, which gives report's pod of 1 core and 2 GiB room enough, 1930m and 7051 MiB: $146 to
-    $73, so $277 goes to $204. Each other pool is on the cheapest type that holds its pods; the spot pools compare
-    candidates at spot prices. Step 4: the pods ask 1910m in all, which one spot machine, the cheapest per share, holds
-    of its 1930m, so every other machine goes: $204 to $29. The Fargate node is counted, and its pod left out. Only the
-    self-managed node's labels leave out its pool and how it is bought, so the region's instances are read for it: it is
-    spot, in the Auto Scaling group workers-self. The region's other instances are others.
+    group after step 1, so each group drops one: $73 and $29 a month, so $379 goes to $277. Step 3: the pods ask 1910m
+    in all, which one spot machine, the cheapest per share, holds of its 1930m, so every other machine goes: $277 to
+    $29. Step 4 saves nothing: at spot prices no other type costs less than an m6i.large. The Fargate node is counted,
+    and its pod left out. Only the self-managed node's labels leave out its pool and how it is bought, so the region's
+    instances are read for it: it is spot, in the Auto Scaling group workers-self. The region's other instances are
+    others.
     """
     worker = {
         **instance(1, "m6i.large", [], {"aws:autoscaling:groupName": "workers-self"}),
@@ -758,8 +759,8 @@ def eks_instances_refused() -> KubernetesScenario:
     """Read the same cluster where its region's instances are refused: only the self-managed node has no price.
 
     It is named with the reason and takes no part, so its $29 and its pod are left out: the cluster costs $379 - 29 =
-    $350. Each managed group drops a machine, $73 and $29, and burst moves to an m6i.large, $73: $350 to $175. The other
-    four pods ask 1660m in all, which the spot machine left holds, so burst and apps-on-demand go: $175 to $29.
+    $350. Each managed group drops a machine, $73 and $29: $350 to $248. The four pods left ask 1660m in all, which the
+    spot machine left holds, so burst and apps-on-demand go: $248 to $29.
     """
     return aws_scenario("eks-instances-refused", node_kinds_calls(aws_failure(instances_args(EU), REFUSED_AWS)))
 

@@ -154,6 +154,8 @@ class InstanceType:
     burstable: bool
     # It lists GPU details, however many GPUs they count: a type may have a part of one.
     gpu: bool
+    # It boots hardware virtual machines, the only ones EKS's machine images are.
+    hvm: bool
     # EbsInfo: AWS gives the attachment limit and its kind (shared or dedicated) for some types only.
     max_attachments: Optional[int]
     attachment_limit: Optional[str]
@@ -491,6 +493,7 @@ def _instance_type(record: Record) -> InstanceType:
         architectures=tuple(record.record("ProcessorInfo").texts("SupportedArchitectures")),
         burstable=record.flag("BurstablePerformanceSupported"),
         gpu=record.optional_record("GpuInfo") is not None,
+        hvm="hvm" in record.texts("SupportedVirtualizationTypes"),
         max_attachments=ebs.optional_integer("MaximumEbsAttachments"),
         attachment_limit=ebs.optional_text("AttachmentLimitType"),
         ebs_nvme=ebs.text("NvmeSupport"),

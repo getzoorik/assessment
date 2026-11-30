@@ -1,9 +1,10 @@
-"""The machine types a region offers a subscription or account, as step 3 compares them.
+"""The machine types a region offers a subscription or account, as step 4 compares them.
 
 Azure's come from the Compute SKUs of the subscription and region, AWS's from the region's instance types and the
 zones that offer each. A type keeps what the candidate filters and the allocatable model need: its vCPUs and nominal
-memory, its CPU architecture, whether it bursts or has GPUs, the zones it is offered in, the disks it takes, its CSI
-driver's attach slots and, on AWS, whether it has instance store and what the VPC CNI's max pods follow.
+memory, its CPU architecture, whether it bursts or has GPUs, the zones it is offered in, the nodes it can't be, the
+disks it takes, its CSI driver's attach slots and, on AWS, whether it has instance store and what the VPC CNI's max pods
+follow.
 """
 
 from dataclasses import dataclass
@@ -42,6 +43,36 @@ PREFIX_ADDRESSES = 16
 HOST_PODS = 2
 # The resources a machine's GPUs are to pods.
 GPU_RESOURCES = ("nvidia.com/gpu", "amd.com/gpu")
+# The nodes that a type may lack something to be: any, one that node auto-provisioning makes, one of EKS Auto Mode.
+NODE = "node"
+PROVISIONED_NODE = "node that node auto-provisioning makes"
+AUTO_MODE_NODE = "node of EKS Auto Mode"
+# AKS refuses a node size below 2 vCPUs and 4 GiB.
+AKS_MIN_VCPUS = 2
+AKS_MIN_MEMORY_MIB = 4096
+# Sizes that node auto-provisioning makes no machine of, besides the constrained ones.
+ISOLATED_SIZES = ("standard_e64i_v3", "standard_e64is_v3")
+# The arm64 family EKS's machine images don't run on.
+FIRST_GRAVITON = "a1"
+# EKS Auto Mode makes machines of these families, of more than one vCPU and of none of the smallest sizes. Those that
+# burst or have an accelerator aren't listed here.
+AUTO_MODE_FAMILIES = frozenset(
+    (
+        *("c9g", "c9gd", "c8a", "c8g", "c8gb", "c8gd", "c8gn", "c8i", "c8i-flex", "c8ib", "c8id", "c8in", "c8ine"),
+        *("c7a", "c7g", "c7gd", "c7gn", "c7i", "c7i-flex", "c6a", "c6g", "c6gd", "c6gn", "c6i", "c6id", "c6in"),
+        *("c5", "c5a", "c5ad", "c5d", "c5n", "c4"),
+        *("m9g", "m9gd", "m8a", "m8azn", "m8g", "m8gb", "m8gd", "m8gn", "m8i", "m8i-flex", "m8id", "m8idb", "m8idn"),
+        *("m8in", "m8ine", "m7a", "m7g", "m7gd", "m7i", "m7i-flex", "m6a", "m6g", "m6gd", "m6i", "m6id", "m6idn"),
+        *("m6in", "m5", "m5a", "m5ad", "m5d", "m5dn", "m5n", "m5zn", "m4"),
+        *("r9g", "r9gd", "r8a", "r8g", "r8gb", "r8gd", "r8gn", "r8i", "r8i-flex", "r8ib", "r8id", "r8in"),
+        *("r7a", "r7g", "r7gd", "r7i", "r7iz", "r6a", "r6g", "r6gd", "r6i", "r6id", "r6idn", "r6in"),
+        *("r5", "r5a", "r5ad", "r5b", "r5d", "r5dn", "r5n", "r4", "r3"),
+        *("z1d", "x8aedz", "x8g", "x8i", "x2gd", "x2idn", "x2iedn", "x2iezn", "hpc8a", "hpc7g"),
+        *("i8g", "i8ge", "i7i", "i7ie", "i4g", "is4gen", "im4gn", "i4i", "i3", "i3en", "d3", "d3en"),
+    )
+)
+AUTO_MODE_MIN_VCPUS = 2
+SMALLEST_SIZES = ("nano", "micro", "small")
 
 
 @dataclass(frozen=True)
@@ -96,6 +127,8 @@ class MachineType:
     store: bool
     # None on Azure, where the pool's nodes show it.
     pods: Optional[EniPods]
+    # The nodes it can't be.
+    lacks: FrozenSet[str]
 
     @property
     def gives(self) -> FrozenSet[str]:
@@ -150,16 +183,16 @@ def azure_zone(region: str, zone: str) -> str:
 
 
 def azure_type(region: str, sku: ComputeSku) -> Optional[MachineType]:
-    """Give a VM size as step 3 compares it; None when its SKU lacks its vCPUs, memory or a known architecture."""
+    """Give a VM size as step 4 compares it; None when its SKU lacks its vCPUs, memory or a known architecture."""
     vcpus, memory = sku.vcpus, sku.memory_gb
     architecture = None if sku.architecture is None else AZURE_ARCHITECTURES.get(sku.architecture)
     if vcpus is None or memory is None or architecture is None:
         return None
-    disks = sku.max_data_disks
+    disks, memory_mib = sku.max_data_disks, int(memory * MIB_PER_GIB)
     return MachineType(
         name=sku.name,
         vcpus=vcpus,
-        memory_mib=int(memory * MIB_PER_GIB),
+        memory_mib=memory_mib,
         architecture=architecture,
         burstable=sku.burstable,
         gpu=sku.gpu,
@@ -171,7 +204,24 @@ def azure_type(region: str, sku: ComputeSku) -> Optional[MachineType]:
         attach={} if disks is None else {AZURE_DISK: Slots(DATA_DISKS, disks)},
         store=False,
         pods=None,
+        lacks=azure_lacks(sku, vcpus, memory_mib),
     )
+
+
+def azure_lacks(sku: ComputeSku, vcpus: int, memory_mib: int) -> FrozenSet[str]:
+    """Name the nodes a VM size can't be.
+
+    AKS takes no size below its minimum, none without encryption at host for a pool that has it on, and no confidential
+    one for a pool with FIPS or Trusted Launch. The run doesn't read those settings, so such a size is no node. Node
+    auto-provisioning makes no constrained or isolated size.
+    """
+    lacks: Set[str] = set()
+    small = vcpus < AKS_MIN_VCPUS or memory_mib < AKS_MIN_MEMORY_MIB
+    if small or sku.confidential or not sku.encryption_at_host:
+        lacks.add(NODE)
+    if sku.constrained or sku.name.lower() in ISOLATED_SIZES:
+        lacks.add(PROVISIONED_NODE)
+    return frozenset(lacks)
 
 
 class AwsCatalogue:
@@ -198,7 +248,7 @@ def aws_architecture(architectures: Sequence[str]) -> Optional[str]:
 
 
 def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> MachineType:
-    """Give an instance type as step 3 compares it."""
+    """Give an instance type as step 4 compares it."""
     return MachineType(
         name=kind.name,
         vcpus=kind.vcpus,
@@ -214,7 +264,19 @@ def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> Mac
         attach={EBS: ebs_slots(kind)},
         store=kind.store_disks > 0,
         pods=EniPods(kind.max_interfaces, kind.ipv4_per_interface - 1),
+        lacks=aws_lacks(kind),
     )
+
+
+def aws_lacks(kind: InstanceType) -> FrozenSet[str]:
+    """Name the nodes an instance type can't be: EKS's machine images boot on neither a1 nor a type without HVM."""
+    family, _, size = kind.name.partition(".")
+    lacks: Set[str] = set()
+    if not kind.hvm or family == FIRST_GRAVITON:
+        lacks.add(NODE)
+    if family not in AUTO_MODE_FAMILIES or kind.vcpus < AUTO_MODE_MIN_VCPUS or size in SMALLEST_SIZES:
+        lacks.add(AUTO_MODE_NODE)
+    return frozenset(lacks)
 
 
 def ebs_slots(kind: InstanceType) -> Slots:

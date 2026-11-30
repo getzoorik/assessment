@@ -57,7 +57,7 @@
       "kind": "node pool",
       "machine_type": "Standard_F4s_v2",
       "note": "",
-      "pool": "system",
+      "pool": "one big pool",
       "quiet": 1,
       "spot": null,
       "spot_note": "",
@@ -81,18 +81,18 @@
       "row": "smaller pods, spare machines and one big pool"
      },
      {
+      "after": 438,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 438,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool"
+     },
+     {
       "after": 372,
       "assumption": "",
       "before": 438,
       "name": "Cheaper machine types",
       "row": "cheaper machine types"
-     },
-     {
-      "after": 372,
-      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 372,
-      "name": "One big pool",
-      "row": "smaller pods, spare machines and one big pool"
      },
      {
       "after": 248,

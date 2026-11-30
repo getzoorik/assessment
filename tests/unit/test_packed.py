@@ -1,4 +1,4 @@
-"""Steps 2 and 4, spare machines and one big pool, and the pipeline they run in: the figures worked out by hand."""
+"""Steps 2 and 3, spare machines and one big pool, and the pipeline they run in: the figures worked out by hand."""
 
 import unittest
 from dataclasses import replace

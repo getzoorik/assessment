@@ -134,7 +134,7 @@ class PackTest(unittest.TestCase):
         pods = [app("big", "m2", 5000), app("web", "m1", 3000), app("small", "m3", 1000)]
         found = packed(pods, machines, candidates=(machines[0], machines[2]))
         self.assertEqual(where(found), {"big": "m2", "small": "m2", "web": "m1"})
-        self.assertEqual(names(found), ["m2", "m1"])
+        self.assertEqual((names(found), found.rounds), (["m2", "m1"], 2))
 
     def test_a_pod_that_stayed_in_one_round_stays_in_the_next(self) -> None:
         """Nothing holds big's 5 cores, so it stays on m2. Then guard, which must keep away from it in the zone, stays.
@@ -147,7 +147,7 @@ class PackTest(unittest.TestCase):
             [app("big", "m2", 5000), guard, app("web", "m3", 3000)], machines, candidates=(machines[0], machines[2])
         )
         self.assertEqual(where(found), {"big": "m2", "guard": "m1", "web": "m1"})
-        self.assertEqual(names(found), ["m1", "m2"])
+        self.assertEqual((names(found), found.rounds), (["m1", "m2"], 3))
 
     def test_a_made_machine_counts_in_spread_once_it_is_made(self) -> None:
         """Three of web (1 core) on at least 2 machines: web-2 makes the second, and web-3 goes with web-1 (1 + 1 - 1).

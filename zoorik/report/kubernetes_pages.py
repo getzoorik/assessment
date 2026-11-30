@@ -10,7 +10,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.keys import PLATFORMS
 from zoorik.format import count, usd
-from zoorik.kubernetes.model import AppResult, ClusterResult, KubernetesResult, LineResult, WorkloadResult
+from zoorik.kubernetes.model import ONE_POOL, AppResult, ClusterResult, KubernetesResult, LineResult, WorkloadResult
 from zoorik.kubernetes.steps import SHARED_ROW
 from zoorik.pricing.machines import Capacity
 from zoorik.report.blocks import (
@@ -90,7 +90,7 @@ def pools_card(cluster: ClusterResult, names: Names) -> Card:
     for line in cluster.lines:
         pools.setdefault((line.kind, line.pool), []).append(line)
     rows = [
-        pool_row(Cell(names.name(Kind.POOL, pool, cluster.cluster.name), kind, bold=True), lines, cluster.cluster.cloud)
+        pool_row(Cell(pool_name(pool, cluster, names), kind, bold=True), lines, cluster.cluster.cloud)
         for (kind, pool), lines in pools.items()
     ]
     total: Optional[Row] = None
@@ -104,6 +104,11 @@ def pools_card(cluster: ClusterResult, names: Names) -> Card:
         ]
     head = ["Node pool", f"Machines\ntoday {ARROW} after", "Today", "After", "Change"]
     return Card.of(Table(POOL_COLUMNS, head, rows, total), Title("Node pools", "a month, at list prices"))
+
+
+def pool_name(pool: str, cluster: ClusterResult, names: Names) -> str:
+    """Name a pool; the run's own, of the machines a step makes, isn't the customer's to hide."""
+    return pool if pool == ONE_POOL.name else names.name(Kind.POOL, pool, cluster.cluster.name)
 
 
 def pool_row(name: Cell, lines: Sequence[LineResult], cloud: str) -> Row:

@@ -5,10 +5,10 @@ from typing import Dict, Mapping, Optional, Sequence, Tuple
 
 from tests.unit.fleet import GIB, TYPE, api_pod, machine, placed, pool, state, taint
 from tests.unit.test_cheaper_types import kind
-from zoorik.kubectl.objects import NodeSelectorTerm, Requirement, Taint
+from zoorik.kubectl.objects import AffinityTerm, LabelSelector, NodeSelectorTerm, Requirement, SpreadConstraint, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.collect import LONE_NODE, NODE_GROUP, NODE_POOL, TYPE_LABEL
+from zoorik.kubernetes.collect import AGENT_POOL_LABEL, LONE_NODE, NODE_GROUP, NODE_POOL, TYPE_LABEL
 from zoorik.kubernetes.model import ClusterState, Machine
 from zoorik.kubernetes.one_pool import closed, one_pool, platforms
 from zoorik.kubernetes.placement import OS_LABEL, ZONE_LABEL
@@ -156,6 +156,34 @@ class PoolsTest(unittest.TestCase):
                 pods = [api_pod("a", 1000), api_pod("b", 1000, node_affinity=terms(requirement))]
                 today = two(*in_pools(labels, hourly=(0.1, 0.2)), pods)
                 self.assertEqual(packed(today), (219, 73, {"a": "m1", "b": "m1"}))
+
+    def test_a_pod_reads_the_labels_its_own_rules_name(self) -> None:
+        """Its selector's, its node affinity's, and the topology keys it must spread, join or keep apart by.
+
+        Its pool's name is not its own, nor is a spread that isn't required.
+        """
+        selector = LabelSelector({"app": "web"}, ())
+
+        def spread(key: str, when: str) -> SpreadConstraint:
+            return SpreadConstraint(1, key, when, selector, None, None, None, ())
+
+        def near(key: str) -> AffinityTerm:
+            return AffinityTerm(selector, (), None, key, (), ())
+
+        in_zone = Requirement(ZONE_LABEL, "In", ("zone-1",))
+        source = api_pod(
+            "p",
+            node_selector={AGENT_POOL_LABEL: "a", "disktype": "fast"},
+            node_affinity=(NodeSelectorTerm((in_zone, Requirement(AGENT_POOL_LABEL, "Exists", ())), ()),),
+            spread=(spread("rack", "DoNotSchedule"), spread("row", "ScheduleAnyway")),
+            affinity=(near("room"),),
+            anti_affinity=(near("shelf"),),
+        )
+        m1 = machine("m1", labels={AGENT_POOL_LABEL: "a"})
+        [pod] = one_pool(state([pool()], [m1], [placed(source, "m1")]), {}).pods
+        self.assertEqual(pod.reads, {"disktype", ZONE_LABEL, "rack", "room", "shelf"})
+        [pod] = one_pool(state([pool()], [machine("m1")], [placed(source, "m1")]), {}).pods
+        self.assertEqual(pod.reads, {AGENT_POOL_LABEL, "disktype", ZONE_LABEL, "rack", "room", "shelf"})
 
 
 class TaintsTest(unittest.TestCase):

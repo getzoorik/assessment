@@ -74,8 +74,10 @@ class Pool:
     id: str
     name: str
     kind: str
-    # A pool a step adds beside another for a second machine type names that pool, whose DaemonSets it runs.
-    split_from: Optional[str] = None
+
+
+# The pool of the machines a step makes: it has every type, and runs all the cluster's DaemonSets.
+ONE_POOL = Pool("one big pool", "one big pool", "node pool")
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,8 @@ class Machine:
     note: str = ""
     # A closed machine keeps its pods and takes no other: one with no price, with a GPU, or not on Linux.
     open: bool = True
+    # The labels that a machine a step makes may have or not, whatever labels holds; none on a node.
+    unsure: FrozenSet[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -138,6 +142,8 @@ class Pod:
     raised: bool
     # Smaller pods would raise its workload, but a machine has no room for that, so it keeps today's requests.
     held: bool
+    # The node labels its own rules read, once its pools' are gone: a machine unsure of one of them takes it not.
+    reads: FrozenSet[str] = frozenset()
 
     @property
     def key(self) -> str:
@@ -269,7 +275,7 @@ class ClusterResult:
     # Why the pods' volumes weren't read, so the pods with volume claims stay on their nodes; None when they were, or
     # no pod stays for it.
     volumes: Optional[str]
-    # Why cheaper machine types couldn't be counted on some of the cluster's pools, each reason once.
+    # Why cheaper machine types couldn't be counted on some of the cluster's parts, each reason once.
     cheaper_types: Tuple[str, ...]
     # Why fewer copies at quiet times couldn't be counted on the cluster; None when they could.
     fewer_copies: Optional[str]

@@ -3,7 +3,8 @@
 A pod fits a machine when its request fits what the machine has left, its node selection and tolerations allow the
 machine, its DoNotSchedule spread holds as the scheduler counts it, its volumes reach the machine, which has their
 drivers and takes their kinds of disk, its required pod affinity and anti-affinity hold both ways, its host ports are
-free, and the machine runs the OS and CPU architecture of the pod's machine today.
+free, and the machine runs the OS and CPU architecture of the pod's machine today. A machine that a step makes takes no
+pod whose rules read a label it may have or not.
 """
 
 from collections import Counter
@@ -26,7 +27,7 @@ from zoorik.kubectl.objects import (
 )
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Machine, Pod, Resources
+from zoorik.kubernetes.model import MEMORY, ONE_POOL, PODS, ClusterState, Machine, Pod, Resources
 
 HOSTNAME = "kubernetes.io/hostname"
 OS_LABEL = "kubernetes.io/os"
@@ -37,12 +38,22 @@ TYPE_LABEL_KEYS = (
     "node.kubernetes.io/instance-type",
     "beta.kubernetes.io/instance-type",
     "kubernetes.azure.com/accelerator",
+    "kubernetes.azure.com/sku-cpu",
+    "kubernetes.azure.com/sku-memory",
 )
 TYPE_LABEL_PREFIXES = (
     "karpenter.k8s.aws/instance-",
     "eks.amazonaws.com/instance-",
     "karpenter.azure.com/sku-",
     "feature.node.kubernetes.io/",
+)
+# Those of them that only a machine with a GPU has.
+GPU_LABELS = (
+    "kubernetes.azure.com/accelerator",
+    "karpenter.k8s.aws/instance-gpu-",
+    "eks.amazonaws.com/instance-gpu-",
+    "karpenter.azure.com/sku-gpu-name",
+    "karpenter.azure.com/sku-gpu-manufacturer",
 )
 # Only these taint effects keep a pod off a machine; PreferNoSchedule is a preference.
 BLOCKING_EFFECTS = ("NoSchedule", "NoExecute")
@@ -126,6 +137,11 @@ def pod_request(pod: ApiPod, requests: Mapping[str, Resources], pod_level: Optio
 def type_label(key: str) -> bool:
     """Tell whether a label comes from the machine's type."""
     return key in TYPE_LABEL_KEYS or key.startswith(TYPE_LABEL_PREFIXES)
+
+
+def gpu_label(key: str) -> bool:
+    """Tell whether a label is one that only a machine with a GPU has."""
+    return key.startswith(GPU_LABELS)
 
 
 # ---------------------------------------------------------------- selectors
@@ -281,17 +297,25 @@ def attach_fits(volumes: Sequence[PersistentVolume], attach: Mapping[str, int], 
     return all(len(room.volumes.get(driver, ())) + len(names) <= attach.get(driver, 0) for driver, names in new.items())
 
 
+def allows(machine: Machine, pod: Pod) -> bool:
+    """Tell whether the machine takes the pod by its labels and taints alone, whatever room and disks it has."""
+    return (
+        machine.unsure.isdisjoint(pod.reads)
+        and node_selected(pod.source, machine.labels, machine.name)
+        and tolerated(pod.source.tolerations, machine.taints)
+        and volumes_reach(pod.volumes, machine.labels, machine.name)
+        and same_platform(pod, machine.labels)
+    )
+
+
 def fits_machine(pod: Pod, machine: Machine, room: Room) -> bool:
     """Tell whether the pod fits the machine by the rules that need no other pod: all but spread and pod affinity."""
     return (
         resources_fit(pod.request, room)
         and attach_fits(pod.volumes, machine.attach, room)
         and pod.needs <= machine.gives
-        and node_selected(pod.source, machine.labels, machine.name)
-        and tolerated(pod.source.tolerations, machine.taints)
-        and volumes_reach(pod.volumes, machine.labels, machine.name)
         and not host_ports(pod.source) & room.ports
-        and same_platform(pod, machine.labels)
+        and allows(machine, pod)
     )
 
 
@@ -332,15 +356,15 @@ def pool_overhead(pods: Sequence[Pod]) -> Overhead:
 
 
 def overheads(state: ClusterState) -> Dict[str, Overhead]:
-    """Give each pool's machine overhead; a pool added beside another runs that pool's DaemonSets."""
+    """Give each pool's machine overhead; the machines a step makes run the DaemonSets of every open machine."""
+    closed = {machine.name for machine in state.machines if not machine.open}
     pods: Dict[str, List[Pod]] = {}
     for pod in state.pods:
         if pod.overhead:
             pods.setdefault(pod.pool, []).append(pod)
-    return {
-        pool.id: pool_overhead(pods.get(pool.id if pool.split_from is None else pool.split_from, []))
-        for pool in state.pools
-    }
+            if pod.node not in closed:
+                pods.setdefault(ONE_POOL.id, []).append(pod)
+    return {each: pool_overhead(pods.get(each, ())) for each in (ONE_POOL.id, *(pool.id for pool in state.pools))}
 
 
 def empty_room(machine: Machine, overhead: Overhead) -> Room:
@@ -486,7 +510,9 @@ class Rules:
     def allow(self, machine: Machine) -> bool:
         """Tell whether these rules allow the machine."""
         labels = machine.labels
-        if any(labels.get(key) in values for key, values in self.forbidden.items()):
+        if any(
+            labels.get(key) in values or (values and key in machine.unsure) for key, values in self.forbidden.items()
+        ):
             return False
         if self.affinity is not None and not self.affinity.allows(labels):
             return False

@@ -95,6 +95,7 @@ NITRO = InstanceType(
     architectures=("x86_64",),
     burstable=False,
     gpu=False,
+    hvm=True,
     max_attachments=28,
     attachment_limit="shared",
     ebs_nvme="required",

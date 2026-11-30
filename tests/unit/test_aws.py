@@ -78,6 +78,7 @@ def instance_type(name: str) -> Dict[str, object]:
         "VCpuInfo": {"DefaultVCpus": 2},
         "MemoryInfo": {"SizeInMiB": 8192},
         "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
+        "SupportedVirtualizationTypes": ["hvm"],
         "BurstablePerformanceSupported": False,
         "EbsInfo": {"NvmeSupport": "required"},
         "NetworkInfo": NETWORK,
@@ -328,6 +329,7 @@ class Ec2Test(CloudTestCase):
             "VCpuInfo": {"DefaultVCpus": 2},
             "MemoryInfo": {"SizeInMiB": 8192},
             "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
+            "SupportedVirtualizationTypes": ["hvm"],
             "BurstablePerformanceSupported": False,
             "EbsInfo": {
                 "MaximumEbsAttachments": 27,
@@ -346,7 +348,11 @@ class Ec2Test(CloudTestCase):
                 ],
             },
         }
-        small = {**instance_type("t3.micro"), "BurstablePerformanceSupported": True}
+        small = {
+            **instance_type("t3.micro"),
+            "BurstablePerformanceSupported": True,
+            "SupportedVirtualizationTypes": ["paravirtual"],
+        }
         offerings = {
             "InstanceTypeOfferings": [
                 {"InstanceType": "m5d.large", "Location": "eu-west-1b"},
@@ -366,7 +372,7 @@ class Ec2Test(CloudTestCase):
         self.assertEqual((large.baseline_iops, large.baseline_mbps, large.store_disks), (3600, 81.25, 1))
         self.assertEqual((large.store_nvme, large.max_interfaces, large.ipv4_per_interface), ("required", 3, 10))
         self.assertEqual((micro.burstable, micro.max_attachments, micro.baseline_iops), (True, None, None))
-        self.assertEqual((micro.store_disks, micro.store_nvme), (0, None))
+        self.assertEqual((micro.store_disks, micro.store_nvme, micro.hvm, large.hvm), (0, None, False, True))
         zones = cli.type_zones("eu-west-1")
         self.assertEqual(dict(zones), {"m5d.large": ("eu-west-1a", "eu-west-1b"), "t3.micro": ("eu-west-1c",)})
         self.assertIs(cli.type_zones("eu-west-1"), zones)

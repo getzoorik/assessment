@@ -96,18 +96,18 @@
       "row": "smaller pods, spare machines and one big pool"
      },
      {
-      "after": 204,
-      "assumption": "",
+      "after": 29,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 277,
-      "name": "Cheaper machine types",
-      "row": "cheaper machine types"
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool"
      },
      {
       "after": 29,
-      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 204,
-      "name": "One big pool",
-      "row": "smaller pods, spare machines and one big pool"
+      "assumption": "",
+      "before": 29,
+      "name": "Cheaper machine types",
+      "row": "cheaper machine types"
      },
      {
       "after": 29,
@@ -155,7 +155,7 @@
       "name": "web",
       "namespace": "shop",
       "raised": false,
-      "share": 161
+      "share": 203
      },
      {
       "cpu": 560,
@@ -165,7 +165,7 @@
       "name": "worker",
       "namespace": "shop",
       "raised": false,
-      "share": 116
+      "share": 147
      }
     ]
    }

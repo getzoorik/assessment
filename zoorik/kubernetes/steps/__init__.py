@@ -13,7 +13,7 @@ from math import fsum
 from typing import Dict, Iterable, Protocol, Sequence, Tuple
 
 from zoorik.format import half_up
-from zoorik.kubernetes.model import WEEK, ClusterState, LineKey, Machine, Pool, Rate, StepResult, line_of
+from zoorik.kubernetes.model import WEEK, ClusterState, LineKey, Machine, Rate, StepResult, line_of
 
 # The page-1 row smaller pods, spare machines and one big pool count in, whose saving the workload table splits, and
 # what it rests on.
@@ -68,17 +68,6 @@ def line_months(state: ClusterState) -> Dict[LineKey, int]:
 def month(state: ClusterState) -> int:
     """Give a state's cost a month: the sum of its priced lines; a machine with no price counts in no total."""
     return sum(line_months(state).values())
-
-
-def open_pools(state: ClusterState) -> Tuple[Pool, ...]:
-    """Give the pools whose machines are all open; any other pool keeps its machine types."""
-    closed = {machine.pool for machine in state.machines if not machine.open}
-    return tuple(pool for pool in state.pools if pool.id not in closed)
-
-
-def minimum(machines: Iterable[Machine]) -> int:
-    """Give the fewest of a pool's machines the platform lets it have: an AKS system pool keeps 1, any other none."""
-    return 1 if any(machine.system for machine in machines) else 0
 
 
 class Pipeline:

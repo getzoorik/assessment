@@ -1,11 +1,11 @@
 """The Kubernetes part of the run: every AKS and EKS cluster read and priced, and what the steps save on each.
 
 Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a machine that
-may have a price are read once, and the candidates of each pool whose type may change are planned. Machines and
-candidates are priced at list prices, at spot for a pool on spot today, and at spot too for the quiet hours of step 6;
-then each cluster becomes one big pool, and the steps run on it in order. A cluster that can't be read, a machine that
-can't be priced, and a cluster whose usage or volumes can't be read or whose cheaper machine types or fewer copies can't
-be counted are named with the reason.
+may have a price are read once, and the candidates of each part of a cluster are planned. Machines and candidates are
+priced at list prices, at spot for a part on spot today, and at spot too for the quiet hours of step 6; then each
+cluster becomes one big pool, and the steps run on it in order. A cluster that can't be read, a machine that can't be
+priced, and a cluster whose usage or volumes can't be read or whose cheaper machine types or fewer copies can't be
+counted are named with the reason.
 """
 
 from collections import Counter
@@ -40,9 +40,10 @@ from zoorik.kubernetes.model import (
 from zoorik.kubernetes.one_pool import one_pool
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, line_months
-from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Offer, Plan, Planned, Search, plans, searchable
+from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Planned, plans
 from zoorik.kubernetes.steps.fewer_copies import FewerCopies
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
+from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot
 from zoorik.pricing.machines import Capacity, MachinePrices
@@ -151,22 +152,21 @@ class KubernetesAssessment:
         return dict(zip(regions, parallel(self._types, regions, self._console.progress("machine type lists"))))
 
     def _plans(self, assessed: Sequence[Reading], listed: TypeLists) -> Dict[ClusterId, Planned]:
-        """Plan the candidates of each cluster's pools whose type may change, from its region's machine types.
+        """Plan the candidates of each part of each cluster, from its region's machine types.
 
         A list of machine types that can't be read is named once for each cloud.
         """
         planned = {each.cluster: Planned({}, ()) for each in assessed}
         unreadable: Dict[str, List[str]] = {}
         for each in assessed:
-            cluster, pools = each.cluster, searchable(each.collected.state)
-            if not pools:
-                continue
-            types = listed[region_key(cluster)]
+            cluster = each.cluster
+            # The list of a region where no machine may have a price isn't read.
+            types = listed.get(region_key(cluster))
             if isinstance(types, AssessmentError):
                 planned[cluster] = Planned({}, (f"machine types not readable for {cluster.region}: {types}",))
                 unreadable.setdefault(cluster.cloud, []).append(str(types))
-            else:
-                planned[cluster] = plans(cluster_nodes(each), pools, types)
+            elif types is not None:
+                planned[cluster] = plans(cluster_nodes(each), types)
         for cloud in self._clouds:
             if cloud in unreadable:
                 self._console.line(f"Machine types: {min(unreadable[cloud])}")
@@ -268,11 +268,11 @@ def equipped(state: ClusterState, types: Mapping[str, MachineType]) -> ClusterSt
 
 
 def candidate_keys(cluster: ClusterId, planned: Planned) -> Set[PriceKey]:
-    """Give what each planned candidate is priced by: its type, bought as its pool's machines are."""
+    """Give what each planned candidate is priced by: its type, bought as its part's machines are."""
     return {
-        (cluster.cloud, cluster.region, each.kind.name, plan.capacity)
-        for plan in planned.plans.values()
-        for each in plan.candidates
+        (cluster.cloud, cluster.region, each.kind.name, part.capacity)
+        for part, candidates in planned.candidates.items()
+        for each in candidates
     }
 
 
@@ -297,18 +297,17 @@ def rate(key: PriceKey, prices: Mapping[PriceKey, Price]) -> Union[Rate, str]:
     return Rate(price, spot=None if capacity is Capacity.SPOT or isinstance(spot, str) else spot)
 
 
-def searches(cluster: ClusterId, planned: Mapping[str, Plan], prices: Mapping[PriceKey, Price]) -> Dict[str, Search]:
-    """Give each planned pool's search: its candidates that have a price, at the price its machines are bought at."""
-    found: Dict[str, Search] = {}
-    for pool, plan in planned.items():
-        offers = []
-        for each in plan.candidates:
-            kind, room = each.kind, each.room
-            cost = rate((cluster.cloud, cluster.region, kind.name, plan.capacity), prices)
+def offers_of(cluster: ClusterId, planned: Planned, prices: Mapping[PriceKey, Price]) -> Dict[Part, List[Offer]]:
+    """Give each part's offers: its candidates that have a price, at the price its machines are bought at."""
+    found: Dict[Part, List[Offer]] = {}
+    for part, candidates in planned.candidates.items():
+        found[part] = []
+        for each in candidates:
+            name, room = each.kind.name, each.room
+            cost = rate((cluster.cloud, cluster.region, name, part.capacity), prices)
             # A candidate the price list has no price for can't be compared, so it is not offered.
             if not isinstance(cost, str):
-                offers.append(Offer(kind.name, kind.architecture, cost, room.allocatable, room.attach, each.gives))
-        found[pool] = Search(tuple(offers), plan.zones, plan.capacity, plan.one_type)
+                found[part].append(Offer(name, cost, room.allocatable, room.attach, each.zones))
     return found
 
 
@@ -400,16 +399,15 @@ def app_results(after: ClusterState) -> Tuple[AppResult, ...]:
 def assess(
     reading: Reading, types: Mapping[str, MachineType], prices: Mapping[PriceKey, Price], planned: Planned
 ) -> ClusterResult:
-    """Price one cluster's machines and run the steps on it, step 3 on its planned pools."""
+    """Price one cluster's machines and run the steps on it, step 4 with its planned candidates."""
     snapshot = reading.source.snapshot
     today = one_pool(rated(reading.cluster, equipped(reading.collected.state, types), prices), types)
-    cheaper = CheaperTypes(searches(reading.cluster, planned.plans, prices))
     pipeline = Pipeline(
         [
             SmallerPods(snapshot.usage.peaks, snapshot.limit_ranges),
             SpareMachines(),
-            cheaper,
             OneBigPool(today.machines),
+            CheaperTypes(today, offers_of(reading.cluster, planned, prices)),
             FewerCopies(snapshot.scaling),
             Spot(),
         ]

@@ -86,6 +86,8 @@ NODE_SUBSCRIPTION = re.compile(r"azure:///subscriptions/([^/]+)/", re.IGNORECASE
 BURSTABLE_FAMILY = "standardb"
 # Azure's GPU sizes are the N-series, whose names all start so; some of them list no GPUs.
 GPU_SERIES = "standard_n"
+# Azure's confidential sizes are the DC-series and the EC-series, whose names all start so.
+CONFIDENTIAL_SERIES = ("standard_dc", "standard_ec")
 
 SUBSCRIPTIONS_QUERY = "resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId"
 VM_QUERY = """resources
@@ -279,6 +281,11 @@ class ComputeSku:
         return self._flag("PremiumIO")
 
     @property
+    def encryption_at_host(self) -> bool:
+        """Tell whether a machine of the size may encrypt its disks on its host."""
+        return self._flag("EncryptionAtHostSupported") is True
+
+    @property
     def max_data_disks(self) -> Optional[int]:
         """Give how many data disks the size takes."""
         return self._integer("MaxDataDiskCount")
@@ -303,6 +310,16 @@ class ComputeSku:
     def burstable(self) -> bool:
         """Tell whether the size is burstable (the B-series)."""
         return self.family is not None and self.family.lower().startswith(BURSTABLE_FAMILY)
+
+    @property
+    def confidential(self) -> bool:
+        """Tell whether the size makes confidential machines (the DC-series and EC-series)."""
+        return self.name.lower().startswith(CONFIDENTIAL_SERIES)
+
+    @property
+    def constrained(self) -> bool:
+        """Tell whether a machine of the size runs fewer vCPUs than the size lists."""
+        return self._integer("vCPUs") != self.vcpus
 
     @property
     def ultra_ssd(self) -> bool:

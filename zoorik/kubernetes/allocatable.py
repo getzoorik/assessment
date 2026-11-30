@@ -302,6 +302,20 @@ class PoolModel:
         return ceil(min(lost * max(Fraction(1), Fraction(kind.memory_mib, mib)) for mib, lost in self.lost.items()))
 
 
+def part_room(models: Sequence[PoolModel], kind: MachineType) -> Optional[TypeRoom]:
+    """Give what a new machine of the type gives pods whichever of the models' pools it joins: the least of each."""
+    rooms = [room for room in (model.room(kind) for model in models) if room is not None]
+    if len(rooms) < len(models):
+        return None
+    return TypeRoom(common_least([room.allocatable for room in rooms]), common_least([room.attach for room in rooms]))
+
+
+def common_least(amounts: Sequence[Mapping[str, int]]) -> Dict[str, int]:
+    """Give the least of each amount that all of amounts have."""
+    keys = set(amounts[0]).intersection(*amounts)
+    return {key: min(each[key] for each in amounts) for key in keys}
+
+
 def least(amount: int, other: Optional[int]) -> int:
     """Give the smaller of two amounts, of which the other may be none."""
     return amount if other is None else min(amount, other)

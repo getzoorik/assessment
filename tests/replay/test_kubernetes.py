@@ -121,10 +121,10 @@ class WorkedFigureTest(unittest.TestCase):
     """The figure the plan works out by hand, on a cluster read with kubectl."""
 
     def test_a_public_cluster_goes_from_730_to_438_split_142_and_150_then_to_372_and_248(self) -> None:
-        """Step 1 saves $0, step 2 $292 split $142 and $150, step 3 $66: the System pool's three on F4s v2.
+        """Step 1 saves $0, step 2 $292 split $142 and $150, and step 4 $66: the System pool's three on F4s v2.
 
-        Step 4 saves $0, since the pods are on as few of the cluster's machines as hold them already. Step 5 saves
-        $124: A's 8 copies and B's 4 drop to 2 each at quiet times, on one F4s v2. Step 6 saves $0: a System pool stays
+        Step 3 saves $0, since the pods are on as few of the cluster's machines as hold them already. Step 5 saves
+        $124: A's 8 copies and B's 4 drop to 2 each at quiet times, on one F4s v2. Step 6 saves $0: System machines stay
         regular.
         """
         cluster = only_cluster("aks-public")
@@ -134,8 +134,8 @@ class WorkedFigureTest(unittest.TestCase):
             [
                 ("Smaller pods", 730, 730, 0),
                 ("Spare machines", 730, 438, 292),
+                ("One big pool", 438, 438, 0),
                 ("Cheaper machine types", 438, 372, 66),
-                ("One big pool", 372, 372, 0),
                 ("Fewer copies at quiet times", 372, 248, 124),
                 ("Spot", 248, 248, 0),
             ],
@@ -146,8 +146,8 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual([(each.name, each.copies, each.quiet) for each in cluster.apps], [("a", 8, 2), ("b", 4, 2)])
         self.assertEqual(cluster.cheaper_types, ())
 
-    def test_nodes_off_the_reservation_rule_get_step_3_by_what_they_show(self) -> None:
-        """A cluster whose nodes show another reservation's allocatable memory has no reason to leave step 3 out."""
+    def test_nodes_off_the_reservation_rule_get_step_4_by_what_they_show(self) -> None:
+        """A cluster whose nodes show another reservation's allocatable memory has no reason to leave step 4 out."""
         for name in ("aks-private", "aks-authorized-ranges"):
             with self.subTest(name):
                 self.assertEqual(only_cluster(name).cheaper_types, ())
@@ -169,8 +169,8 @@ class QuietHoursTest(unittest.TestCase):
             [
                 ("Smaller pods", 1022, 1022, 0),
                 ("Spare machines", 1022, 730, 292),
-                ("Cheaper machine types", 730, 730, 0),
                 ("One big pool", 730, 584, 146),
+                ("Cheaper machine types", 584, 584, 0),
                 ("Fewer copies at quiet times", 584, 511, 73),
                 ("Spot", 511, 394, 117),
             ],
@@ -228,8 +228,8 @@ class VolumesNotReadTest(unittest.TestCase):
         self.assertEqual(figures, [("Spare machines", 584, 292)])
         self.assertEqual(cluster.volumes, f"cannot list persistentvolumes: {ACCESS_DENIED}")
 
-    def test_an_unbound_claim_on_one_machine_leaves_step_3_its_attach_limits(self) -> None:
-        """db-0's claim is bound to no volume, so its machine takes no other disk; step 3's rule is still checked.
+    def test_an_unbound_claim_on_one_machine_leaves_step_4_its_attach_limits(self) -> None:
+        """db-0's claim is bound to no volume, so its machine takes no other disk; step 4's rule is still checked.
 
         db-0 stays, and db-1's disk can go on any other machine, so two machines hold the four pods: $584 to $292. Every
         CSINode says 8 disks, as a D4s v5's eight slots do.
@@ -277,11 +277,11 @@ class UnreadableListTest(unittest.TestCase):
         self.assertEqual((notes["apps-on-demand"], notes["burst"]), ((0.1, ""), (0.2, "")))
 
     def test_machine_types_that_are_refused_count_no_cheaper_type(self) -> None:
-        """Step 3 saves nothing, and names the region's machine types and why they weren't read."""
+        """Step 4 saves nothing, and names the region's machine types and why they weren't read."""
         outcome = run(with_call(BY_NAME["aks-public"], az_failure(SKUS_ARGS, REFUSED_AZURE)))
         (cluster,) = outcome.result.clusters
         self.assertEqual(cluster.cheaper_types, ("machine types not readable for westeurope: access denied",))
-        self.assertEqual(cluster.steps[2].saving, 0)
+        self.assertEqual([step.saving for step in cluster.steps if step.name == "Cheaper machine types"], [0])
 
 
 class ReadMethodTest(unittest.TestCase):
@@ -336,12 +336,11 @@ class NodeKindsTest(unittest.TestCase):
     """Each kind of EKS node is its own pool, priced as it is bought."""
 
     def test_each_kind_is_a_pool_and_fargate_is_not_a_machine(self) -> None:
-        """Spot lines take the zones' average spot price; each node group drops a machine, and burst moves to m6i.large.
+        """Spot lines take the zones' average spot price; each node group drops a machine, and then every pod fits one.
 
-        The spot pools stay on m6i.large, the cheapest type that holds their pods at spot prices too. Then every pod
-        fits one spot machine, the cheapest per share: the other machines go, and neither spot pool gains one. Burst's
-        m6i.large, which step 3 added and step 4 emptied, is no line. No app has 3 copies, and the machine left runs
-        spot already, so steps 5 and 6 save nothing.
+        It is a spot machine, the cheapest per share: the other machines go, and neither spot pool gains one. At spot
+        prices no other type costs less. No app has 3 copies, and the machine left runs spot already, so steps 4 to 6
+        save nothing. Smaller pods, spare machines and one big pool save 379 - 29 = 350, split 203 and 147.
         """
         cluster = only_cluster("eks-node-kinds")
         lines = [
@@ -361,15 +360,15 @@ class NodeKindsTest(unittest.TestCase):
         self.assertEqual(
             figures[2:],
             [
-                ("Cheaper machine types", 277, 204),
-                ("One big pool", 204, 29),
+                ("One big pool", 277, 29),
+                ("Cheaper machine types", 29, 29),
                 (FEWER, 29, 29),
                 ("Spot", 29, 29),
             ],
         )
         self.assertEqual((cluster.today, cluster.after, cluster.not_machines), (379, 29, 1))
         shares = {each.name: each.share for each in cluster.workloads}
-        self.assertEqual(shares, {"report": 0, "tools": 0, "web": 161, "worker": 116})
+        self.assertEqual(shares, {"report": 0, "tools": 0, "web": 203, "worker": 147})
 
     def test_where_the_instances_are_refused_only_the_node_that_needs_its_own_has_no_price(self) -> None:
         """The self-managed node is named with the reason; the rest go from 379 - 29 = 350 to the spot machine's 29."""
@@ -377,6 +376,4 @@ class NodeKindsTest(unittest.TestCase):
         unpriced = [(line.kind, line.pool, line.note) for line in cluster.lines if line.hourly is None]
         self.assertEqual(unpriced, [("node", "self-1", "could not read its EC2 instance: access denied")])
         self.assertEqual((cluster.today, cluster.after), (350, 29))
-        self.assertEqual(
-            [(step.before, step.after) for step in cluster.steps][1:4], [(350, 248), (248, 175), (175, 29)]
-        )
+        self.assertEqual([(step.before, step.after) for step in cluster.steps][1:4], [(350, 248), (248, 29), (29, 29)])

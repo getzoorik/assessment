@@ -361,6 +361,7 @@ def instance_type(name: str, nvme: str, baseline_iops: int, baseline_mbps: float
         "VCpuInfo": {"DefaultVCpus": 8},
         "MemoryInfo": {"SizeInMiB": 32768},
         "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
+        "SupportedVirtualizationTypes": ["hvm"],
         "BurstablePerformanceSupported": False,
         "EbsInfo": ebs,
         "NetworkInfo": {
