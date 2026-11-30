@@ -292,6 +292,19 @@ class Ec2Test(CloudTestCase):
         types = AwsCli(host, StartedCommands()).instance_types("eu-west-1")
         self.assertEqual(sorted(types), ["m5.large", "m6i.large"])
 
+    def test_a_type_with_gpu_details_has_a_gpu(self) -> None:
+        """AWS counts no whole GPU for a type that has a part of one, and lists no GPU details for a type without."""
+        details: List[Dict[str, object]] = [
+            {"Gpus": [{"Name": "T4", "Count": 1}]},
+            {"Gpus": [{"Name": "L4", "Count": 0}]},
+            {},
+        ]
+        records = [{**instance_type(f"g{index}.large"), "GpuInfo": info} for index, info in enumerate(details)]
+        host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [*records, instance_type("m5.large")]})])
+        types = AwsCli(host, StartedCommands()).instance_types("eu-west-1")
+        self.assertEqual(sorted(name for name, kind in types.items() if kind.gpu), ["g0.large", "g1.large", "g2.large"])
+        self.assertFalse(types["m5.large"].gpu)
+
     def test_an_offering_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """The type is offered in the zones its other offerings name."""
         offers = [
@@ -315,7 +328,6 @@ class Ec2Test(CloudTestCase):
             "MemoryInfo": {"SizeInMiB": 8192},
             "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
             "BurstablePerformanceSupported": False,
-            "GpuInfo": {"Gpus": [{"Count": 1}, {"Count": 2}]},
             "EbsInfo": {
                 "MaximumEbsAttachments": 27,
                 "AttachmentLimitType": "shared",
@@ -348,13 +360,11 @@ class Ec2Test(CloudTestCase):
         types = cli.instance_types("eu-west-1")
         self.assertIs(cli.instance_types("eu-west-1"), types)
         large, micro = types["m5d.large"], types["t3.micro"]
-        self.assertEqual((large.vcpus, large.memory_mib, large.architectures, large.gpus), (2, 8192, ("x86_64",), 3))
+        self.assertEqual((large.vcpus, large.memory_mib, large.architectures), (2, 8192, ("x86_64",)))
         self.assertEqual((large.max_attachments, large.attachment_limit, large.ebs_nvme), (27, "shared", "required"))
         self.assertEqual((large.baseline_iops, large.baseline_mbps, large.store_disks), (3600, 81.25, 1))
         self.assertEqual((large.store_nvme, large.max_interfaces, large.ipv4_per_interface), ("required", 3, 10))
-        self.assertEqual(
-            (micro.burstable, micro.gpus, micro.max_attachments, micro.baseline_iops), (True, 0, None, None)
-        )
+        self.assertEqual((micro.burstable, micro.max_attachments, micro.baseline_iops), (True, None, None))
         self.assertEqual((micro.store_disks, micro.store_nvme), (0, None))
         zones = cli.type_zones("eu-west-1")
         self.assertEqual(dict(zones), {"m5d.large": ("eu-west-1a", "eu-west-1b"), "t3.micro": ("eu-west-1c",)})

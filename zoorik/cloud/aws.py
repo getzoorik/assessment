@@ -150,7 +150,8 @@ class InstanceType:
     memory_mib: int
     architectures: Tuple[str, ...]
     burstable: bool
-    gpus: int
+    # It lists GPU details, however many GPUs they count: a type may have a part of one.
+    gpu: bool
     # EbsInfo: AWS gives the attachment limit and its kind (shared or dedicated) for some types only.
     max_attachments: Optional[int]
     attachment_limit: Optional[str]
@@ -472,7 +473,6 @@ def _volume(record: Record) -> EbsVolume:
 
 def _instance_type(record: Record) -> InstanceType:
     """Read one type of aws ec2 describe-instance-types."""
-    gpu = record.optional_record("GpuInfo")
     ebs = record.record("EbsInfo")
     optimized = ebs.optional_record("EbsOptimizedInfo")
     storage = record.optional_record("InstanceStorageInfo")
@@ -487,7 +487,7 @@ def _instance_type(record: Record) -> InstanceType:
         memory_mib=record.record("MemoryInfo").integer("SizeInMiB"),
         architectures=tuple(record.record("ProcessorInfo").texts("SupportedArchitectures")),
         burstable=record.flag("BurstablePerformanceSupported"),
-        gpus=0 if gpu is None else sum(card.integer("Count") for card in gpu.records("Gpus")),
+        gpu=record.optional_record("GpuInfo") is not None,
         max_attachments=ebs.optional_integer("MaximumEbsAttachments"),
         attachment_limit=ebs.optional_text("AttachmentLimitType"),
         ebs_nvme=ebs.text("NvmeSupport"),

@@ -62,7 +62,7 @@ def instance_type(name: str = "m6i.large", **changes: Any) -> InstanceType:
         memory_mib=8192,
         architectures=("x86_64",),
         burstable=False,
-        gpus=0,
+        gpu=False,
         max_attachments=None,
         attachment_limit=None,
         ebs_nvme="required",
@@ -145,8 +145,8 @@ class AwsTypeTest(unittest.TestCase):
     """An instance type as step 3 compares it, with the VPC CNI's max pods and the EBS CSI driver's slots."""
 
     def test_a_type_with_gpus_has_them(self) -> None:
-        """An instance type that lists a GPU is a GPU type; one that lists none isn't."""
-        kinds = (aws_type(instance_type(gpus=gpus), "amd64", ("eu-west-1a",)) for gpus in (0, 1))
+        """An instance type with GPU details is a GPU type; one without isn't."""
+        kinds = (aws_type(instance_type(gpu=gpu), "amd64", ("eu-west-1a",)) for gpu in (False, True))
         self.assertEqual([kind.gpu for kind in kinds], [False, True])
 
     def test_a_type_keeps_its_zones_and_the_vpc_cnis_max_pods(self) -> None:

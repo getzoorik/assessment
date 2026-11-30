@@ -162,7 +162,7 @@ def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> Mac
         memory_mib=kind.memory_mib,
         architecture=architecture,
         burstable=kind.burstable,
-        gpu=kind.gpus > 0,
+        gpu=kind.gpu,
         zones=frozenset(zones),
         regional=False,
         premium_io=True,
