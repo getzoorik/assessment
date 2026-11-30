@@ -501,15 +501,15 @@ class AwsCli:
         return listed((each for each in records if each.known_text("Type") == "application"), _app_balancer)
 
     def balancer_tags(self, region: str, balancers: Sequence[str]) -> Dict[str, Mapping[str, str]]:
-        """Read the tags of load balancers, by their ARN."""
+        """Read the tags of load balancers, by their ARN: those that can be read."""
         tags: Dict[str, Mapping[str, str]] = {}
         for start in range(0, len(balancers), TAGS_AT_ONCE):
             arns = balancers[start : start + TAGS_AT_ONCE]
             answer = self._cli.read(
                 ["aws", "elbv2", "describe-tags", "--resource-arns", *arns, "--region", region],
             )
-            for record in Record(answer, "aws elbv2 describe-tags").records("TagDescriptions"):
-                tags[record.text("ResourceArn")] = _tags(record.records("Tags"))
+            records = Record(answer, "aws elbv2 describe-tags").records("TagDescriptions")
+            tags.update(listed(records, lambda record: (record.text("ResourceArn"), _tags(record))).read)
         return tags
 
     def balancer_limits(self, region: str) -> Dict[str, int]:
@@ -571,10 +571,10 @@ class AwsCli:
         return frozenset(record.text("CertificateArn") for record in answer.records("Certificates"))
 
     def security_groups(self, region: str) -> Dict[str, SecurityGroup]:
-        """Read the security groups of a region, by their id."""
+        """Read the security groups of a region, by their id: those that can be read."""
         answer = self._cli.read(["aws", "ec2", "describe-security-groups", "--region", region])
         records = Record(answer, "aws ec2 describe-security-groups").records("SecurityGroups")
-        return {record.text("GroupId"): _security_group(record) for record in records}
+        return dict(listed(records, lambda record: (record.text("GroupId"), _security_group(record))).read)
 
     def balancer_requests(self, region: str, balancers: Sequence[str], window: Window) -> Dict[str, float]:
         """Count the most requests Application Load Balancers got in a window of whole days, by their ARN."""
@@ -753,9 +753,9 @@ def _dimension(record: Record) -> PriceDimension:
     return PriceDimension(usd=_decimal(record.record("pricePerUnit"), "USD"), unit=record.text("unit"))
 
 
-def _tags(records: Sequence[Record]) -> Dict[str, str]:
+def _tags(record: Record) -> Dict[str, str]:
     """Read a thing's tags."""
-    return {tag.text("Key"): tag.optional_text("Value") or "" for tag in records}
+    return {tag.text("Key"): tag.optional_text("Value") or "" for tag in record.optional_records("Tags") or ()}
 
 
 def _attributes(answer: Record) -> FrozenSet[Tuple[str, str]]:
@@ -830,7 +830,7 @@ def _answer(record: Record) -> Tuple[str, ...]:
 def _security_group(record: Record) -> SecurityGroup:
     """Read one security group of aws ec2 describe-security-groups."""
     inbound = tuple(_inbound(rule) for rule in record.records("IpPermissions"))
-    return SecurityGroup(_tags(record.optional_records("Tags") or ()), inbound)
+    return SecurityGroup(_tags(record), inbound)
 
 
 def _inbound(record: Record) -> InboundRule:

@@ -662,6 +662,19 @@ class LoadBalancersTest(CloudTestCase):
             (tags["arn-0"], tags["arn-1"], tags["arn-20"]), ({"team": "web", "kept": ""}, {}, {"team": "shop"})
         )
 
+    def test_tags_that_cannot_be_read_are_not_among_them(self) -> None:
+        """A load balancer with no list of tags has none; the odd ones leave out only themselves."""
+        asked = self.elb("describe-tags", "--resource-arns", "arn-one", "arn-two", "arn-three")
+        records = [
+            {"ResourceArn": "arn-one"},
+            {"ResourceArn": "arn-two", "Tags": [{"Value": "web"}]},
+            {"Tags": []},
+            {"ResourceArn": "arn-three", "Tags": [{"Key": "team", "Value": "web"}]},
+        ]
+        cli = self.cli(answer(asked, {"TagDescriptions": records}))
+        tags = cli.balancer_tags("eu-west-1", ["arn-one", "arn-two", "arn-three"])
+        self.assertEqual(tags, {"arn-one": {}, "arn-three": {"team": "web"}})
+
     def test_quotas_are_read_by_name(self) -> None:
         """AWS gives each quota as text."""
         limits = {"Limits": [{"Name": "rules-per-application-load-balancer", "Max": "100"}]}
@@ -814,6 +827,18 @@ class LoadBalancersTest(CloudTestCase):
                 "sg-two": SecurityGroup({}, (InboundRule("-1", 0, 65535, frozenset()),)),
             },
         )
+
+    def test_security_groups_that_cannot_be_read_are_not_among_them(self) -> None:
+        """One with a rule, a tag or an id that is odd leaves out only itself."""
+        groups = [
+            {"GroupId": "sg-one", "IpPermissions": [{"IpProtocol": "tcp", "UserIdGroupPairs": [{"UserId": "1"}]}]},
+            {"GroupId": "sg-two", "IpPermissions": [], "Tags": [{"Value": "web"}]},
+            {"IpPermissions": []},
+            {"GroupId": "sg-three", "IpPermissions": []},
+        ]
+        argv = aws("ec2", "describe-security-groups", "--region", "eu-west-1")
+        found = self.cli(answer(argv, {"SecurityGroups": groups})).security_groups("eu-west-1")
+        self.assertEqual(found, {"sg-three": SecurityGroup({}, ())})
 
 
 class BalancerRequestsTest(CloudTestCase):

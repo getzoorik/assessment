@@ -86,7 +86,7 @@ class Candidate:
 
 @dataclass(frozen=True)
 class RegionCandidates:
-    """A region's load balancers to read in full, and why each one whose record can't be read isn't among them."""
+    """A region's load balancers to read in full, and why each one that can't be read isn't among them."""
 
     candidates: Tuple[Candidate, ...]
     unreadable: Tuple[str, ...]
@@ -136,18 +136,21 @@ class AwsBalancers:
         listing = self._aws.app_balancers(region)
         serving = [balancer for balancer in listing.read if balancer.state in SERVING]
         tags = self._aws.balancer_tags(region, [balancer.arn for balancer in serving])
+        unreadable = [row.reason for row in listing.unreadable]
         alike: Dict[Hashable, List[Tuple[AppBalancer, str, Place]]] = {}
         for balancer in serving:
-            own = tags.get(balancer.arn, {})
+            own = tags.get(balancer.arn)
+            if own is None:
+                unreadable.append("its tags can't be read")
+                continue
             cluster, ingress = own.get(CLUSTER_TAG, ""), own.get(STACK_TAG, "")
             if cluster in clusters and "/" in ingress:
                 alike.setdefault((cluster, placing(balancer)), []).append((balancer, ingress, clusters[cluster]))
         found = [each for group in alike.values() if len(group) > 1 for each in group]
-        unreadable = tuple(row.reason for row in listing.unreadable)
         if not found:
-            return RegionCandidates((), unreadable)
+            return RegionCandidates((), tuple(unreadable))
         reads = self._reads(region, [balancer for balancer, _, _ in found])
-        return RegionCandidates(tuple(Candidate(*each, reads) for each in found), unreadable)
+        return RegionCandidates(tuple(Candidate(*each, reads) for each in found), tuple(unreadable))
 
     def _reads(self, region: str, balancers: Sequence[AppBalancer]) -> RegionReads:
         """Read what a region's load balancers are worked out with."""

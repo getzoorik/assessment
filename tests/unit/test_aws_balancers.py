@@ -499,6 +499,17 @@ class AwsBalancersTest(CloudTestCase):
         self.assertEqual(saving.unread, ("1 load balancer in us-east-1: its security groups can't be read",))
         self.assertEqual(len(saving.items), 2)
 
+    def test_tags_that_cannot_be_read_leave_out_only_their_load_balancer(self) -> None:
+        """It may be an Ingress's, so it is named; the others become one."""
+        albs = [Alb(name) for name in "abc"]
+        calls = [*self.region(albs, albs[:2]), *(call for alb in albs[:2] for call in alb.calls())]
+        tags: List[Dict[str, object]] = [{"ResourceArn": alb.arn, "Tags": tags_of(alb.tags)} for alb in albs]
+        tags[2]["Tags"] = [{"Value": "a tag with no key"}]
+        calls[1] = answer(calls[1].argv, {"TagDescriptions": tags})
+        (saving,) = self.shared(calls)[0].savings
+        self.assertEqual(saving.unread, ("1 load balancer in us-east-1: its tags can't be read",))
+        self.assertEqual([item.name for item in saving.items], ["web/a", "web/b"])
+
     def test_only_regions_with_a_cluster_are_read(self) -> None:
         """With no cluster nothing is asked for."""
         host, runner = self.host([])
