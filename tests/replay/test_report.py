@@ -126,6 +126,13 @@ class NotInTheSavingTest(unittest.TestCase):
             "2 workloads kept at today's requests: the machines have no room to raise them",
         )
 
+    def test_nodes_that_are_not_machines_are_counted_with_why(self) -> None:
+        """One node is named in the singular, and three in the plural."""
+        cluster = clusters_of("aks-public").clusters[0]
+        why = "not counted: Fargate, virtual and AKS-hosted nodes are not machines"
+        self.assertEqual(cluster_issues(replace(cluster, not_machines=1)), f"1 node {why}")
+        self.assertEqual(cluster_issues(replace(cluster, not_machines=3)), f"3 nodes {why}")
+
     def test_unread_budgets_and_machines_with_no_spot_price_are_named_with_why(self) -> None:
         """Fewer copies weren't counted, as the budgets couldn't be read, and apps' 4 machines have no spot price."""
         cluster = clusters_of("aks-quiet-hours-not-counted").clusters[0]

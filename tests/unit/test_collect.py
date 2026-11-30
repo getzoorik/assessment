@@ -31,10 +31,12 @@ from zoorik.kubernetes.collect import (
     collect,
     unmarked,
 )
-from zoorik.kubernetes.model import ClusterRead, Workload
+from zoorik.kubernetes.model import ClusterId, ClusterRead, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.pricing.machines import Capacity
 
+AKS_CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
+EKS_CLUSTER = ClusterId(AWS, "123456789012", "eu-west-1", "cluster-two")
 TYPE_LABEL = "node.kubernetes.io/instance-type"
 
 
@@ -110,7 +112,7 @@ class PoolsTest(unittest.TestCase):
             node("aks-system-1", self.labels("system", mode="system")),
             node("aks-web-0", self.labels("web", mode="user", scalesetpriority="regular")),
         ]
-        collected = collect(AZURE, aks_read(nodes))
+        collected = collect(AKS_CLUSTER, aks_read(nodes))
         self.assertEqual(
             [(pool.id, pool.name, pool.kind, pool.system) for pool in collected.state.pools],
             [
@@ -136,7 +138,7 @@ class PoolsTest(unittest.TestCase):
             node("aks-system-0", {**self.labels("system"), TYPE_LABEL: "m5.large"}),
             node("aks-system-1", self.labels("system", mode="system")),
         ]
-        [pool] = collect(AZURE, aks_read(nodes)).state.pools
+        [pool] = collect(AKS_CLUSTER, aks_read(nodes)).state.pools
         self.assertEqual(([line.machine_type for line in pool.lines], pool.system), (["m5.large", "m5.xlarge"], True))
 
     def test_machines_of_node_auto_provisioning_are_in_their_node_pools(self) -> None:
@@ -152,7 +154,7 @@ class PoolsTest(unittest.TestCase):
             node("aks-aksmanagedap-burst-1", nap_labels("burst", "user", "spot", "spot")),
             node("aks-system-1", self.labels("system", mode="system")),
         ]
-        collected = collect(AZURE, aks_read(nodes))
+        collected = collect(AKS_CLUSTER, aks_read(nodes))
         self.assertEqual(
             lines(collected),
             [
@@ -167,7 +169,7 @@ class PoolsTest(unittest.TestCase):
         self.assertEqual(
             (zones["aks-aksmanagedap-default-1"], zones["aks-aksmanagedap-default-2"]), ("westeurope-1", "0")
         )
-        alone = collect(AZURE, aks_read([node("aks-aksmanagedap-1", self.labels("aksmanagedap", mode="user"))]))
+        alone = collect(AKS_CLUSTER, aks_read([node("aks-aksmanagedap-1", self.labels("aksmanagedap", mode="user"))]))
         self.assertEqual(lines(alone), [("node pool aksmanagedap", "m5.xlarge", Capacity.REGULAR, "")])
 
     def labels(self, pool: str, **own: str) -> Dict[str, str]:
@@ -187,7 +189,7 @@ class PoolsTest(unittest.TestCase):
             node("self-3", {}, provider(3)),
             node("fargate-ip-10-0-0-1", {"eks.amazonaws.com/compute-type": "fargate"}),
         ]
-        collected = collect(AWS, eks_read(nodes))
+        collected = collect(EKS_CLUSTER, eks_read(nodes))
         self.assertEqual(
             lines(collected),
             [
@@ -211,7 +213,7 @@ class PoolsTest(unittest.TestCase):
             node("aks-odd-0", {"kubernetes.azure.com/agentpool": "odd"}),
             labels={HOSTNAME: "aks-odd-0", "kubernetes.azure.com/agentpool": "odd", OS_LABEL: "linux"},
         )
-        collected = collect(AZURE, aks_read([windows, untyped]))
+        collected = collect(AKS_CLUSTER, aks_read([windows, untyped]))
         self.assertEqual(
             [note for _, _, _, note in lines(collected)],
             ["its nodes don't name their machine type", "only Linux machines are priced"],
@@ -229,7 +231,7 @@ class PoolsTest(unittest.TestCase):
             },
         )
         drivers = CsiNode("aks-db-0", {"disk.csi.azure.com": 8, "file.csi.azure.com": None})
-        collected = collect(AZURE, aks_read([labelled], csi_nodes=(drivers,)))
+        collected = collect(AKS_CLUSTER, aks_read([labelled], csi_nodes=(drivers,)))
         made = collected.state.machines[0]
         self.assertEqual(
             (made.zone, made.attach, made.labels["kubernetes.azure.com/accelerator"]),
@@ -243,7 +245,7 @@ class PodsTest(unittest.TestCase):
     def collected(self, pods: Sequence[ApiPod], **kinds: Any) -> Collected:
         """Collect pods on one AKS node, with any other kind given."""
         nodes = [node("aks-apps-0", {"kubernetes.azure.com/agentpool": "apps"})]
-        return collect(AZURE, aks_read(nodes, pods, **kinds))
+        return collect(AKS_CLUSTER, aks_read(nodes, pods, **kinds))
 
     def test_a_pods_workload_is_its_top_controller(self) -> None:
         """A ReplicaSet leads to its Deployment and a Job to its CronJob; a pod with no controller is its own."""
@@ -312,8 +314,28 @@ class PodsTest(unittest.TestCase):
             api_pod("web-2", node=None),
             api_pod("burst-1", node="virtual-node"),
         ]
-        collected = collect(AZURE, aks_read(nodes, pods))
+        collected = collect(AKS_CLUSTER, aks_read(nodes, pods))
         self.assertEqual([pod.source.name for pod in collected.state.pods], ["web-1"])
         self.assertEqual(
             (collected.state.pods[0].os, collected.state.pods[0].arch, collected.not_machines), ("linux", "amd64", 1)
         )
+
+    def test_a_node_aks_hosts_is_not_a_machine(self) -> None:
+        """Its VM is in a subscription other than the cluster's, written in any case; its pod is left out.
+
+        A node that gives no provider id, or one that names no subscription, is a machine.
+        """
+        vm = "/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-one"
+        providers = {
+            "own": f"azure:///subscriptions/SUB-ONE{vm}",
+            "hosted": f"azure:///SUBSCRIPTIONS/sub-hosted{vm}",
+            "silent": None,
+            "odd": "azure:///node-two",
+        }
+        labels = {"kubernetes.azure.com/agentpool": "system", "kubernetes.azure.com/mode": "system"}
+        nodes = [node(name, labels, provider) for name, provider in providers.items()]
+        pods = [api_pod(f"web-{each.name}", node=each.name) for each in nodes]
+        collected = collect(AKS_CLUSTER, aks_read(nodes, pods))
+        self.assertEqual([machine.name for machine in collected.state.machines], ["odd", "own", "silent"])
+        self.assertEqual([pod.node for pod in collected.state.pods], ["odd", "own", "silent"])
+        self.assertEqual(collected.not_machines, 1)

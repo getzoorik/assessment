@@ -26,7 +26,7 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 4,
-   "sha256": "71be046dbcfe7e28ca1598947997da1b4e4c4fb2bd94ceebc3f545867bae55e7",
+   "sha256": "b33e2f3930e0b4191ed534554715af4e2fef0f7865bd5b78c6c9b83e309c9a9f",
    "text": [
     [
      "Cloud cost assessment",
@@ -700,9 +700,11 @@
      "node",
      "not",
      "counted:",
-     "Fargate",
-     "and",
+     "Fargate,",
      "virtual",
+     "and",
+     "AKS-",
+     "hosted",
      "nodes",
      "are",
      "not",

@@ -1,19 +1,20 @@
 """One cluster as the steps see it: its pools by what provisions their machines, and the pods on those machines.
 
 A node's pool is its Karpenter NodePool, its AKS node pool or its EKS managed node group; an EKS node none of them
-label belongs to its Auto Scaling group. Fargate and virtual nodes are not machines: they are counted, and their pods
-left out. A machine's type, zone, CPU architecture and OS come from its labels, and so does how it is bought; for an EKS
-managed node group that comes from the group's record, and for a node no provisioner labels from its EC2 instance. A
-pod's workload is the top controller found above it.
+label belongs to its Auto Scaling group. Fargate, virtual and AKS-hosted nodes are not machines: they are counted, and
+their pods left out. A machine's type, zone, CPU architecture and OS come from its labels, and so does how it is bought;
+for an EKS managed node group that comes from the group's record, and for a node no provisioner labels from its EC2
+instance. A pod's workload is the top controller found above it.
 """
 
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
+from zoorik.cloud.azure import node_subscription
 from zoorik.cloud.keys import AWS
 from zoorik.kubectl.objects import Node, OwnerRef, PersistentVolume
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubernetes.model import ClusterRead, ClusterState, Line, LineKey, Machine, Pod, Pool, Workload
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Line, LineKey, Machine, Pod, Pool, Workload
 from zoorik.kubernetes.placement import (
     ARCH_LABEL,
     OS_LABEL,
@@ -87,14 +88,23 @@ class Collected:
     not_machines: int
 
 
-def not_machine(node: Node) -> bool:
-    """Tell whether a node is a Fargate or virtual node, which is not a machine."""
+def fargate_or_virtual(node: Node) -> bool:
+    """Tell whether a node is a Fargate or virtual node."""
     return any(node.labels.get(key) == value for key, value in NOT_MACHINES)
+
+
+def not_machine(cluster: ClusterId, node: Node) -> bool:
+    """Tell whether a node is not a machine of the cluster's: a Fargate or virtual node, or one AKS hosts.
+
+    The VM of a node AKS hosts is in a subscription other than the cluster's, which no VM of the user's nodes is.
+    """
+    subscription = None if node.provider_id is None else node_subscription(node.provider_id)
+    return fargate_or_virtual(node) or subscription not in (None, cluster.account.lower())
 
 
 def unmarked(node: Node) -> bool:
     """Tell whether a machine carries no provisioner's label, so only its EC2 instance can name its pool."""
-    return not not_machine(node) and not any(label in node.labels for label in PROVISIONER_LABELS)
+    return not fargate_or_virtual(node) and not any(label in node.labels for label in PROVISIONER_LABELS)
 
 
 def instance_id(node: Node) -> Optional[str]:
@@ -183,15 +193,15 @@ def line_order(key: LineKey) -> Tuple[str, str, str]:
     return (pool, "" if machine_type is None else machine_type, "" if capacity is None else capacity.value)
 
 
-def machines_and_pools(cloud: str, read: ClusterRead) -> Tuple[Tuple[Machine, ...], Tuple[Pool, ...]]:
+def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Machine, ...], Tuple[Pool, ...]]:
     """Give the cluster's machines and their pools, each pool's lines by machine type and capacity.
 
     A pool is a system pool when any of its machines says so.
     """
-    memberships = Memberships(cloud, read)
+    memberships = Memberships(cluster.cloud, read)
     lines: Dict[LineKey, List[Tuple[Node, Membership]]] = {}
     for node in read.snapshot.nodes:
-        if not not_machine(node):
+        if not not_machine(cluster, node):
             membership = memberships.of(node)
             key = (membership.pool, node.labels.get(TYPE_LABEL), membership.capacity)
             lines.setdefault(key, []).append((node, membership))
@@ -271,10 +281,10 @@ def stays(pod: ApiPod, volumes: Optional[Sequence[PersistentVolume]]) -> Optiona
     return None
 
 
-def collect(cloud: str, read: ClusterRead) -> Collected:
+def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
     """Give the cluster's pools, machines and placed pods as the steps see them."""
     snapshot = read.snapshot
-    machines, pools = machines_and_pools(cloud, read)
+    machines, pools = machines_and_pools(cluster, read)
     by_name = {machine.name: machine for machine in machines}
     owners = {(owned.kind, owned.namespace, owned.name): owned.controller for owned in snapshot.owners}
     claims = {(claim.namespace, claim.name): claim.volume_name for claim in snapshot.claims}
@@ -283,7 +293,7 @@ def collect(cloud: str, read: ClusterRead) -> Collected:
     for source in snapshot.pods:
         machine = None if source.node is None else by_name.get(source.node)
         if machine is None:
-            # A pod not placed yet, or on a Fargate or virtual node, holds no machine's room.
+            # A pod not placed yet, or on a node that is not a machine, holds no machine's room.
             continue
         bound = volumes_of(source, claims, volumes)
         pods.append(
@@ -301,5 +311,5 @@ def collect(cloud: str, read: ClusterRead) -> Collected:
                 held=False,
             )
         )
-    not_machines = sum(1 for node in snapshot.nodes if not_machine(node))
+    not_machines = sum(1 for node in snapshot.nodes if not_machine(cluster, node))
     return Collected(ClusterState(pools, machines, tuple(sorted(pods, key=lambda pod: pod.key))), not_machines)

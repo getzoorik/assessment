@@ -5,6 +5,7 @@ Optional only where Azure documents that it may leave it out or send null.
 """
 
 import json
+import re
 import urllib.parse
 from dataclasses import dataclass
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
@@ -74,6 +75,8 @@ METRICS_API = "2023-10-01"
 # Run Command's answer marks where the script's output starts and where its errors start.
 STDOUT_MARK = "[stdout]"
 STDERR_MARK = "[stderr]"
+# The provider id of a cluster's node opens with its VM's subscription.
+NODE_SUBSCRIPTION = re.compile(r"azure:///subscriptions/([^/]+)/", re.IGNORECASE)
 # Azure's burstable sizes are the B-series, whose families all start so.
 BURSTABLE_FAMILY = "standardb"
 
@@ -511,6 +514,12 @@ _SKU_KINDS = ("virtualMachines", "disks")
 def region_of(location: str) -> str:
     """Give a location as the prices, the Compute SKUs and the nodes' zone labels write it, such as westeurope."""
     return location.replace(" ", "").lower()
+
+
+def node_subscription(provider_id: str) -> Optional[str]:
+    """Give the subscription, in lowercase, that holds the VM of a node; None for a provider id that names none."""
+    match = NODE_SUBSCRIPTION.match(provider_id)
+    return None if match is None else match.group(1).lower()
 
 
 def _directory_label(tenant: str, accounts: Sequence[Record]) -> str:

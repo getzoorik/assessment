@@ -111,7 +111,7 @@ class KubernetesAssessment:
                 failed.append(named)
                 self._console.line(not_assessed_line(named))
             else:
-                assessed.append(Reading(cluster, result, collect(cluster.cloud, result)))
+                assessed.append(Reading(cluster, result, collect(cluster, result)))
                 self._console.line(read_line(cluster, result))
         planned = self._plans(assessed)
         prices = self._prices(assessed, planned)

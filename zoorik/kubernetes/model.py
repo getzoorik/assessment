@@ -259,7 +259,7 @@ class ClusterResult:
     apps: Tuple[AppResult, ...]
     # The pods nothing would recreate, which stay on their nodes.
     bare_pods: int
-    # Fargate and virtual nodes: not machines the run counts.
+    # Fargate, virtual and AKS-hosted nodes: not machines the run counts.
     not_machines: int
     # Why the cluster's usage wasn't read, so its pods keep today's requests; None when it was.
     usage: Optional[str]

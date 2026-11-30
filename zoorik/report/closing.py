@@ -114,7 +114,8 @@ def cluster_issues(cluster: ClusterResult) -> str:
         them = "it" if held == 1 else "them"
         issues.append(f"{count(held, 'workload')} kept at today's requests: the machines have no room to raise {them}")
     if cluster.not_machines:
-        issues.append(f"{count(cluster.not_machines, 'node')} not counted: Fargate and virtual nodes are not machines")
+        nodes = count(cluster.not_machines, "node")
+        issues.append(f"{nodes} not counted: Fargate, virtual and AKS-hosted nodes are not machines")
     if cluster.cheaper_types is not None:
         issues.append(f"cheaper machine types not counted: {cluster.cheaper_types}")
     if cluster.fewer_copies is not None:
