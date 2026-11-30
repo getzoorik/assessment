@@ -4,7 +4,21 @@ import unittest
 from dataclasses import replace
 from typing import Dict, List, Mapping, Sequence, Tuple, Union
 
-from tests.replay.clusters import SAMPLES, SMALL, container, kept, limit_range, node, owner, pod, top, without
+from tests.replay.clusters import (
+    SAMPLES,
+    SMALL,
+    claim,
+    container,
+    csi_node,
+    kept,
+    limit_range,
+    node,
+    owner,
+    pod,
+    top,
+    volume,
+    without,
+)
 from tests.replay.kubernetes import with_disks
 from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.api import Snapshot, snapshot
@@ -114,3 +128,36 @@ class OptionalKindsTest(unittest.TestCase):
             with self.subTest(changes=changes):
                 figures = [(step.before, step.after) for step in steps(read(objects, [sample], changes))]
                 self.assertEqual(figures, [(292, 292), (292, 292)])
+
+
+class AllowlistTest(unittest.TestCase):
+    """What the allowlist keeps of a pod, as it counts on the pod's machine."""
+
+    def test_an_ephemeral_volume_takes_a_slot_of_its_machine(self) -> None:
+        """Two machines take three disks each, and each runs a pod with a claim and an ephemeral volume: $292, kept.
+
+        The four disks fit no one machine. By the two claims alone, one machine would hold both pods: $292 to $146.
+        """
+        pods, names = [], []
+        for index in range(2):
+            name = f"db-{index}"
+            volumes = [
+                {"name": "data", "persistentVolumeClaim": {"claimName": f"data-{name}"}},
+                {"name": "scratch", "ephemeral": {"volumeClaimTemplate": {"spec": {}}}},
+            ]
+            owners = [owner("StatefulSet", "db")]
+            containers = [container("db", {"cpu": "1"})]
+            pods.append(pod("shop", name, f"node-{index}", containers, owners=owners, spec={"volumes": volumes}))
+            names += [f"data-{name}", f"{name}-scratch"]
+        source = {"csi": {"driver": "disk.csi.azure.com", "volumeHandle": "disk"}}
+        drivers = [{"name": "disk.csi.azure.com", "nodeID": "node", "allocatable": {"count": 3}}]
+        objects: Dict[str, List[Json]] = {
+            **{kind.name: [] for kind in (*KINDS, *OPTIONAL_KINDS)},
+            "nodes": [node("node-0", "westeurope-1"), node("node-1", "westeurope-1")],
+            "pods": pods,
+            "persistentvolumeclaims": [claim("shop", name, f"pv-{name}") for name in names],
+            "persistentvolumes": [volume(f"pv-{name}", source) for name in names],
+            "csinodes": [csi_node("node-0", drivers), csi_node("node-1", drivers)],
+        }
+        spare = steps(read(objects, [], {}))[1]
+        self.assertEqual((spare.before, spare.after), (292, 292))

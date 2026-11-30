@@ -62,7 +62,7 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
 
 In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges and HorizontalPodAutoscalers. It keeps only these fields:
 - **nodes:** name, labels, provider id, taints, capacity, allocatable and kubelet version;
-- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims, the pod's requests and limits, and each container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
+- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), the pod's requests and limits, and each container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
 - **ReplicaSets and Jobs:** name, namespace and controller;
 - **volume claims and volumes:** names, the claim's namespace and volume, the volume's node affinity, CSI driver and disk type;
 - **CSINodes:** each driver's attach limit;

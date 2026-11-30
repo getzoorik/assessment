@@ -65,6 +65,7 @@ from zoorik.kubectl.objects import (
     label_keys,
     read_limit_range,
     read_node,
+    read_pod,
     read_volume,
     slim,
     slim_page,
@@ -163,11 +164,13 @@ class SlimTest(unittest.TestCase):
             {"metadata": {"namespace": "shop"}, "spec": {"scaleTargetRef": {"kind": "Rollout", "name": "web"}}},
         )
 
-    def test_a_list_keeps_only_the_items_whose_where_field_is_set(self) -> None:
-        """With where, an item is kept when that field is there and not false, as jq's select keeps it."""
-        rule = Each(Fields({"name": WHOLE}), where="controller")
-        items = [{"name": "one", "controller": True}, {"name": "two", "controller": False}, {"name": "three"}]
-        self.assertEqual(slim(items, rule, "owners"), [{"name": "one"}])
+    def test_a_list_keeps_only_the_items_with_a_where_field_set(self) -> None:
+        """With where, an item is kept when one of its fields is there and not false, as jq's select keeps it."""
+        items = [{"name": "one", "controller": True}, {"name": "two", "controller": False}, {"name": "three", "x": 0}]
+        for where, names in ((("controller",), ["one"]), (("controller", "x"), ["one", "three"])):
+            with self.subTest(where=where):
+                kept = slim(items, Each(Fields({"name": WHOLE}), where), "owners")
+                self.assertEqual(kept, [{"name": name} for name in names])
 
     def test_folded_keys_are_kept_in_any_case(self) -> None:
         """The tier keys are kept whatever their case, and every other attribute goes."""
@@ -230,11 +233,16 @@ class JqTest(unittest.TestCase):
     def test_each_rule_is_written_as_jq(self) -> None:
         """Fields, Each with and without where, FoldedKeys and Whole each have their jq form."""
         rule = Fields(
-            {"a": WHOLE, "b": Each(Fields({"c": WHOLE}), where="c"), "d": Each(Fields({})), "e": FoldedKeys(("x",))}
+            {
+                "a": WHOLE,
+                "b": Each(Fields({"c": WHOLE}), where=("c", "f")),
+                "d": Each(Fields({})),
+                "e": FoldedKeys(("x",)),
+            }
         )
         self.assertEqual(
             jq(rule),
-            '(k("a"; .) + k("b"; e("c"; (k("c"; .)))) + k("d"; map({})) '
+            '(k("a"; .) + k("b"; e("c", "f"; (k("c"; .)))) + k("d"; map({})) '
             '+ k("e"; with_entries(select(.key | ascii_downcase | . == "x"))))',
         )
 
@@ -465,6 +473,23 @@ class ReadTest(unittest.TestCase):
                 ),
             ),
         )
+
+    def test_a_claim_is_named_by_its_volume_or_after_its_pod_and_ephemeral_volume(self) -> None:
+        """A generic ephemeral volume's claim is the pod's name and the volume's; a volume of another type has none."""
+        volumes = [
+            {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-0"}},
+            {"name": "scratch", "ephemeral": {"volumeClaimTemplate": {"spec": {"storageClassName": "managed-csi"}}}},
+            {"name": "config", "configMap": {"name": "db-config"}},
+        ]
+        kept = slim(pod("shop", "db-0", "node-two", [container("db")], spec={"volumes": volumes}), POD, "pod")
+        self.assertEqual(
+            kept["spec"]["volumes"],
+            [
+                {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-0"}},
+                {"name": "scratch", "ephemeral": {}},
+            ],
+        )
+        self.assertEqual(read_pod(Record(kept, "pod")).claims, ("data-db-0", "db-0-scratch"))
 
     def test_an_autoscaler_is_read(self) -> None:
         """An autoscaler names its target."""

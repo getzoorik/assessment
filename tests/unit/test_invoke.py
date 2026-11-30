@@ -257,6 +257,21 @@ class ScriptTest(InvokeTestCase):
             + [sample, "sleep 30", sample, "sleep 30", sample],
         )
 
+    def test_the_script_keeps_the_volumes_the_direct_read_keeps(self) -> None:
+        """A claim's volume and an ephemeral volume are kept, one with both fields once, and a ConfigMap's isn't."""
+        volumes = [
+            {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-0"}},
+            {"name": "scratch", "ephemeral": {"volumeClaimTemplate": {"spec": {"storageClassName": "managed-csi"}}}},
+            {"name": "both", "persistentVolumeClaim": {"claimName": "both-db-0"}, "ephemeral": {}},
+            {"name": "config", "configMap": {"name": "db-config"}},
+        ]
+        pods = [pod("shop", "db-0", "node-two", [container("db")], spec={"volumes": volumes})]
+        cluster = Cluster({**SMALL.objects, "pods": pods}, SAMPLES)
+        self.run_in_folder(cluster, SHORT_WINDOW)
+        read = self.invoke(self.logs, SHORT_WINDOW)
+        self.assertEqual(read.pods[0].claims, ("data-db-0", "db-0-scratch", "both-db-0"))
+        self.assertEqual(read, self.direct(cluster, SHORT_WINDOW))
+
     def test_a_label_no_placement_term_uses_is_dropped_the_same_way(self) -> None:
         """The script's jq drops the labels the direct read drops, and keeps the same ones."""
         self.run_in_folder(SMALL, SHORT_WINDOW)

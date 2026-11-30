@@ -47,10 +47,10 @@ class Fields:
 
 @dataclass(frozen=True)
 class Each:
-    """Keep each item of a list by one rule; with where, only the items whose where field is set and not false."""
+    """Keep each item of a list by one rule; with where, only the items with one of its fields set and not false."""
 
     item: "Rule"
-    where: Optional[str] = None
+    where: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -134,7 +134,7 @@ class Kind:
 
 
 # Only the controller owner reference is read: the one object that recreates the pod or owns the object.
-OWNERS = Each(Fields({"kind": WHOLE, "name": WHOLE, "controller": WHOLE}), where="controller")
+OWNERS = Each(Fields({"kind": WHOLE, "name": WHOLE, "controller": WHOLE}), where=("controller",))
 RESOURCE_LISTS = Fields({"requests": WHOLE, "limits": WHOLE})
 AFFINITY_TERM = Fields(
     {
@@ -169,7 +169,7 @@ POD = Fields(
                         {
                             "name": WHOLE,
                             "resources": RESOURCE_LISTS,
-                            "ports": Each(Fields({"hostPort": WHOLE, "protocol": WHOLE}), where="hostPort"),
+                            "ports": Each(Fields({"hostPort": WHOLE, "protocol": WHOLE}), where=("hostPort",)),
                         }
                     )
                 ),
@@ -184,8 +184,12 @@ POD = Fields(
                 ),
                 "tolerations": WHOLE,
                 "topologySpreadConstraints": WHOLE,
+                # Of an ephemeral volume, only whether it is there: its claim is named after its pod and itself.
                 "volumes": Each(
-                    Fields({"persistentVolumeClaim": Fields({"claimName": WHOLE})}), where="persistentVolumeClaim"
+                    Fields(
+                        {"name": WHOLE, "persistentVolumeClaim": Fields({"claimName": WHOLE}), "ephemeral": Fields({})}
+                    ),
+                    where=("persistentVolumeClaim", "ephemeral"),
                 ),
             }
         ),
@@ -299,13 +303,13 @@ def _items(value: Json, path: str) -> List[Json]:
     return value
 
 
-def _kept(item: Json, where: Optional[str], path: str) -> bool:
-    """Tell whether a list item is kept: always without where, else when its where field is set and not false."""
-    if where is None:
+def _kept(item: Json, where: Sequence[str], path: str) -> bool:
+    """Tell whether a list item is kept: always without where, else when one of its fields is set and not false."""
+    if not where:
         return True
-    found = _fields(item, path).get(where)
+    found = _fields(item, path)
     # jq's test: anything but null and false passes, 0 included.
-    return found is not None and found is not False
+    return any(found.get(key) is not None and found[key] is not False for key in where)
 
 
 @dataclass(frozen=True)
@@ -331,11 +335,11 @@ def slim_page(document: Json, kind: Kind) -> Page:
 
 # ---------------------------------------------------------------- the same rules in jq, for the command-invoke read
 
-# k keeps one key by a filter when it is set; e keeps the list items whose where field is set; sk names a label
+# k keeps one key by a filter when it is set; e keeps the list items with one of where's fields set; sk names a label
 # selector's keys.
 JQ_HELPERS = (
     "def k(n; f): n as $n | if .[$n] != null then {($n): (.[$n] | f)} else {} end; "
-    "def e(w; f): w as $w | map(select(.[$w]) | f); "
+    "def e(w; f): map(select(any(.[w]; .)) | f); "
     "def sk: ((.matchLabels // {}) | keys) + [(.matchExpressions // [])[] | .key];"
 )
 # The label keys a required placement term of any pod in $p uses, and the add-on manager's mode, as a set.
@@ -355,7 +359,8 @@ def jq(rule: Rule) -> str:
     if isinstance(rule, (Whole, PodLabels)):
         return "."
     if isinstance(rule, Each):
-        return f"map({jq(rule.item)})" if rule.where is None else f'e("{rule.where}"; {jq(rule.item)})'
+        where = ", ".join(f'"{key}"' for key in rule.where)
+        return f"e({where}; {jq(rule.item)})" if where else f"map({jq(rule.item)})"
     if isinstance(rule, FoldedKeys):
         names = " or ".join(f'. == "{name}"' for name in rule.names)
         return f"with_entries(select(.key | ascii_downcase | {names}))"
@@ -737,6 +742,12 @@ def _controller(record: Record) -> Optional[OwnerRef]:
     return OwnerRef(owners[0].text("kind"), owners[0].text("name")) if owners else None
 
 
+def _claim(record: Record, pod: str) -> str:
+    """Name the claim that one of a pod's volumes uses; Kubernetes makes an ephemeral volume's, and names it so."""
+    claim = record.optional_record("persistentVolumeClaim")
+    return f"{pod}-{record.text('name')}" if claim is None else claim.text("claimName")
+
+
 def read_pod(record: Record) -> Pod:
     """Read one pod, as slim kept it."""
     metadata, spec = record.record("metadata"), record.record("spec")
@@ -768,7 +779,7 @@ def read_pod(record: Record) -> Pod:
             for item in _records(spec, "tolerations")
         ),
         spread=tuple(_spread(item) for item in _records(spec, "topologySpreadConstraints")),
-        claims=tuple(item.record("persistentVolumeClaim").text("claimName") for item in _records(spec, "volumes")),
+        claims=tuple(_claim(item, metadata.text("name")) for item in _records(spec, "volumes")),
     )
 
 
