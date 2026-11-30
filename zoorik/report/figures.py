@@ -42,6 +42,12 @@ def assumption(text: str) -> str:
     return f"Assumption: {text}" if text else ""
 
 
+def titled(row: str) -> str:
+    """Give a row's text as a title: a capital on its first word, unless that is a name with a digit, such as gp3."""
+    first = row.split(" ", 1)[0]
+    return row if any(letter.isdigit() for letter in first) else row[:1].upper() + row[1:]
+
+
 def saving_cell(dollars: int) -> Cell:
     """Give a saving's cell: bold and green when there is one, else $0."""
     return Cell(less(dollars), bold=True, color=GREEN_INK) if dollars > 0 else Cell("$0")

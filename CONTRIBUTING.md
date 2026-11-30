@@ -64,8 +64,8 @@ zoorik/
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
                    inside a VM), pools.py, model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), parts.py (both parts' rows),
-                   kubernetes_pages.py, disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py,
-                   names.py (--anonymize) and document.py
+                   part_one.py (page 1 and what the products save), kubernetes_pages.py, disks_pages.py, closing.py
+                   (Not in the saving yet and Next steps), figures.py, names.py (--anonymize) and document.py
 tests/
   unit/            the unit tests, plus test_layers.py and test_names.py
   replay/          record and replay: the fake cloud, the scenarios and the goldens
@@ -88,7 +88,7 @@ Each layer imports only the layers below it, highest first: `cli`; `report`; `ku
 | `urllib.request` and `http.client` are imported only in `zoorik/pricing/http.py` | `tests/unit/test_layers.py` |
 | Only `cloud/` builds an `az` or `aws` command, and only `kubectl/` a `kubectl` or `kubelogin` command | `tests/unit/test_layers.py` |
 | One catch-all, in `cli.py`; no bare `except` and no `except Exception` anywhere else | `tests/unit/test_layers.py` |
-| File and folder names hold no product name and no short form of Kubernetes; products are named only where the report says what to do next; the short form appears only in the label keys `k8s.io` and `k8s.aws` | `tests/unit/test_names.py` |
+| File and folder names hold no product name and no short form of Kubernetes; products are named only where the report says what they save and what to do next; the short form appears only in the label keys `k8s.io` and `k8s.aws` | `tests/unit/test_names.py` |
 
 ## Run the checks
 

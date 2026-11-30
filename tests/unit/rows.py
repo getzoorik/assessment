@@ -1,9 +1,11 @@
-"""Made-up savings for the report's tests, and the parts they make."""
+"""Made-up savings for the report's tests, the parts they make, and the text the report draws of them."""
 
 from datetime import date
-from typing import Optional, Sequence, Tuple
+from typing import Callable, Optional, Sequence, Tuple
 
+from tests.replay.golden import text
 from zoorik.cloud.keys import AZURE
+from zoorik.report.blocks import Report
 from zoorik.report.parts import Discount, Parts, gather
 from zoorik.savings import DIRECT, Item, Kind, Place, Saving
 
@@ -27,3 +29,10 @@ def parts_of(
     """Gather parts from savings; discounted is what the saving is worth at the prices the customer pays."""
     discount = None if discounted is None else Discount(discounted, FIRST, LAST)
     return gather(today, kubernetes, disks, manual, discount)
+
+
+def drawn(add: Callable[[Report], None]) -> str:
+    """Give the text that add draws on a report's pages, its words parted by one space."""
+    report = Report("Title", "Subtitle", "5 January 2026", "Footer")
+    add(report)
+    return " ".join(word for page in text(report.pdf()) for word in page)

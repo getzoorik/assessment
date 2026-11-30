@@ -1,4 +1,4 @@
-"""Names: the whole tree names the parts kubernetes and disks, and the products only where it says what to do next."""
+"""Names: the tree names the parts kubernetes and disks, and the products where it says what they save or do next."""
 
 import os
 import re
@@ -13,8 +13,8 @@ HIDDEN_KEPT = ".github"
 SKIPPED = frozenset({"__pycache__", "build", "dist", "node_modules"})
 # A file with a NUL byte in its first 8,000 bytes is binary, such as the README's banner, as git counts it.
 BINARY_PROBE = 8000
-# The report's closing page names the products, and the goldens hold the report's text.
-PRODUCTS_ALLOWED = ("zoorik/report/closing.py", "tests/replay/goldens/")
+# The report's first part and its closing page name the products, and the goldens hold the report's text.
+PRODUCTS_ALLOWED = ("zoorik/report/part_one.py", "zoorik/report/closing.py", "tests/replay/goldens/")
 README = "README.md"
 # The README names the products only under this heading, as the report's Next steps does, and in its trademark line.
 NEXT_STEPS = "## Next steps"
@@ -79,8 +79,8 @@ class NamesTest(unittest.TestCase):
         """No file or folder name holds coral, amoeba or k8s."""
         self.assertEqual([path for path in paths() if NAMED.search(path)], [])
 
-    def test_the_products_are_named_only_where_the_reader_is_told_what_next(self) -> None:
-        """Code, docs and settings name the products only on the closing page, in the goldens and in the README."""
+    def test_the_products_are_named_only_where_the_reader_is_told_what_they_save_or_what_next(self) -> None:
+        """Code, docs and settings name them only in two of the report's pages, in the goldens and in the README."""
         self.assertEqual(lines_matching(PRODUCTS, (SELF, README, *PRODUCTS_ALLOWED)), [])
 
     def test_the_readme_names_the_products_only_in_next_steps_and_its_trademark_line(self) -> None:

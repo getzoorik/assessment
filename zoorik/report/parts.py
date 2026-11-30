@@ -13,6 +13,8 @@ from zoorik.report.figures import percent
 from zoorik.savings import DIRECT, Item, Kind, Place, Saving, counted
 
 DISKS_ROW = "VM data disks into one pool"
+# What the report says beside the second part's total, so nobody adds it to the headline.
+APART = "Not added to the saving."
 
 
 @dataclass(frozen=True)
