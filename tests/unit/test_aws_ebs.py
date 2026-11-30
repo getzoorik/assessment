@@ -110,6 +110,22 @@ class AwsEbsPricesTest(CloudTestCase):
             self.assertEqual(self.prices.monthly(REGION, spec), monthly, spec)
         self.assertEqual(len(self.runner.runs), 3)
 
+    def test_an_iops_price_that_names_no_usage_leaves_only_its_type_unpriced(self) -> None:
+        """The price could be any io2 band's, so io2 is not priced; the region's other types keep their prices."""
+        unnamed = product({"volumeApiName": "io2"}, "IOPS-Mo", "0.0504000000")
+        host, _ = self.host(
+            [
+                family_call("Storage", STORAGE),
+                family_call("System Operation", [*OPERATIONS, unnamed]),
+                family_call("Provisioned Throughput", THROUGHPUT),
+            ]
+        )
+        prices = AwsEbsPrices(AwsCli(host, StartedCommands()))
+        with self.assertRaisesRegex(PriceNotFound, r"^no io2 list price in eu-west-1$"):
+            prices.monthly(REGION, volume("io2", 100, iops=1000))
+        # 100 x 0.138 + 1,000 x 0.072 = 13.8 + 72.
+        self.assertEqual(prices.monthly(REGION, volume("io1", 100, iops=1000)), 85.8)
+
     def test_a_volume_with_no_price_says_why(self) -> None:
         """A type with disagreeing products, or none, is not priced."""
         cases = [

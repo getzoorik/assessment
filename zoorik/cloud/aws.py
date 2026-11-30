@@ -202,13 +202,6 @@ class PriceProduct:
     attributes: Mapping[str, str]
     on_demand: Tuple[PriceDimension, ...]
 
-    def attribute(self, name: str) -> str:
-        """Read a required attribute."""
-        value = self.attributes.get(name)
-        if value is None:
-            raise UnexpectedResponse(f"unexpected answer: a Price List product has no {name}")
-        return value
-
 
 @dataclass(frozen=True)
 class SpotPrice:

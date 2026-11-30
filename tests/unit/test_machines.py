@@ -190,16 +190,19 @@ PRICE_LIST = aws(
 )
 
 
-def product(machine_type: str, *prices: str) -> str:
-    """Make one Price List product of a machine type, with its on-demand prices per hour."""
+def priced(attributes: Dict[str, str], unit: str, *prices: str) -> str:
+    """Make one Price List product with its attributes and its on-demand prices in unit, as the text it gives."""
     dimensions = {
-        f"dimension-{index}": {"unit": "Hrs", "pricePerUnit": {"USD": price}, "beginRange": "0", "endRange": "Inf"}
+        f"dimension-{index}": {"unit": unit, "pricePerUnit": {"USD": price}, "beginRange": "0", "endRange": "Inf"}
         for index, price in enumerate(prices)
     }
     term = {"priceDimensions": dimensions}
-    return json.dumps(
-        {"product": {"attributes": {"instanceType": machine_type}}, "terms": {"OnDemand": {"term-one": term}}}
-    )
+    return json.dumps({"product": {"attributes": attributes}, "terms": {"OnDemand": {"term-one": term}}})
+
+
+def product(machine_type: str, *prices: str) -> str:
+    """Make one Price List product of a machine type, with its on-demand prices per hour."""
+    return priced({"instanceType": machine_type}, "Hrs", *prices)
 
 
 def spot_history(region: str, entries: List[Dict[str, str]]) -> Call:
@@ -236,6 +239,16 @@ class AwsMachinePricesTest(CloudTestCase):
         with self.assertRaisesRegex(PriceNotFound, r"^no list price for t3.nano in eu-west-1$"):
             prices.hourly("eu-west-1", "t3.nano", Capacity.REGULAR)
         self.assertEqual(len(self.runner.runs), 1)
+
+    def test_only_a_machine_types_price_per_hour_counts(self) -> None:
+        """A price for another unit is not the type's, and a product that names no type prices nothing."""
+        price_list = [
+            product("m5.large", "0.1070000000"),
+            priced({"instanceType": "m5.large"}, "Quantity", "0.0010000000"),
+            priced({"instanceFamily": "General purpose"}, "Hrs", "0.0500000000"),
+        ]
+        prices = self.prices([answer(PRICE_LIST, {"PriceList": price_list})])
+        self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR), 0.107)
 
     def test_a_failed_region_read_is_kept(self) -> None:
         """A failed Price List read is kept, not raised, by the read ahead; each price of the region raises it."""

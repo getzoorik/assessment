@@ -139,12 +139,16 @@ class AwsMachinePrices:
         return prices[machine_type]
 
     def _read_region(self, region: str) -> Dict[str, float]:
-        """Read the lowest positive on-demand price of every machine type in the region."""
+        """Read the lowest positive on-demand price per hour of every machine type in the region.
+
+        A product that names no machine type prices nothing.
+        """
         found: Dict[str, List[float]] = {}
         for product in self._aws.price_products((("regionCode", region), *ON_DEMAND_TERMS)):
-            positive = [dimension.usd for dimension in product.on_demand if dimension.usd > 0]
-            if positive:
-                found.setdefault(product.attribute("instanceType"), []).extend(positive)
+            machine_type = product.attributes.get("instanceType")
+            hourly = [price.usd for price in product.on_demand if price.unit == "Hrs" and price.usd > 0]
+            if machine_type is not None and hourly:
+                found.setdefault(machine_type, []).extend(hourly)
         return {kind: min(prices) for kind, prices in found.items()}
 
     def _read_spot(self, region: str) -> Dict[str, float]:
