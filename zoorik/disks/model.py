@@ -114,7 +114,8 @@ class Vm:
     # Such as Running or Stopped.
     power: str
     data: Tuple[DataDisk, ...]
-    # The resource type that runs its resource group, such as Microsoft.Databricks/workspaces; None when none does.
+    # The resource type that runs its resource group, such as Microsoft.Databricks/workspaces, or "unknown" where the
+    # group names none; None when none does.
     managed_by: Optional[str]
     # Why the run can't read inside it, such as an instance Systems Manager doesn't manage; None when it can.
     channel: Optional[str]

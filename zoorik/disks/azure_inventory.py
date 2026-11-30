@@ -23,12 +23,14 @@ from zoorik.cloud.keys import AZURE
 from zoorik.console import Progress
 from zoorik.disks.facts import azure_limits
 from zoorik.disks.model import DataDisk, Disk, Inventory, NotAssessed, ScopeRead, Unread, Vm
-from zoorik.errors import AssessmentError, UnexpectedResponse
+from zoorik.errors import AssessmentError
 from zoorik.system.workers import parallel
 
 # The resource type whose resource groups hold AKS node VMs, in lowercase: Azure compares resource types without case.
 CLUSTER_NODES = "microsoft.containerservice/managedclusters"
-PROVIDER_TYPE = re.compile(r"/providers/([^/]+/[^/]+)")
+PROVIDER_TYPE = re.compile(r"/providers/([^/]+/[^/]+)", re.IGNORECASE)
+# The type of a resource group whose managedBy names none. It is no AKS cluster's: those name their type.
+UNKNOWN = "unknown"
 NOT_READABLE = "Resource Graph cannot read it (no Reader access?)"
 UNMANAGED = "unmanaged (VHD) disk; not priced"
 NO_RECORD = "disk details not readable"
@@ -104,9 +106,7 @@ def managing_types(groups: Sequence[ManagedGroup]) -> Dict[Tuple[str, str], str]
     types: Dict[Tuple[str, str], str] = {}
     for group in groups:
         match = PROVIDER_TYPE.search(group.managed_by)
-        if match is None:
-            raise UnexpectedResponse("unexpected answer: a resource group's managedBy names no resource type")
-        types[(group.subscription, group.name.lower())] = match.group(1)
+        types[(group.subscription, group.name.lower())] = UNKNOWN if match is None else match.group(1)
     return types
 
 

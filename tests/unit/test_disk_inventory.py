@@ -38,10 +38,12 @@ from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
+from zoorik.disks.assessment import screen
 from zoorik.disks.aws_inventory import NO_SSM, NO_VOLUME, AwsInventory
 from zoorik.disks.azure_inventory import NO_NAME, NO_RECORD, NO_SIZE, NOT_READABLE, UNMANAGED, AzureInventory
 from zoorik.disks.model import Inventory, NotAssessed, ScopeRead, Unread
 
+LEFT_TO_UNKNOWN = "run by another Azure service (unknown): it is left to that service"
 AKS = "Microsoft.ContainerService/managedClusters"
 REFUSED_AZURE = "ERROR: (AuthorizationFailed) The client does not have authorization to perform this action.\n"
 REFUSED_AWS = "An error occurred (UnauthorizedOperation) when calling the operation: not authorized.\n"
@@ -152,14 +154,21 @@ class AzureInventoryTest(CloudTestCase):
         self.assertEqual([disk.note for disk in vm.data], ["", NO_RECORD, NO_RECORD])
         self.assertEqual(inventory.read, (ScopeRead("subscription-one", 1, 2),))
 
-    def test_a_managed_by_that_names_no_resource_type_names_every_vm(self) -> None:
-        """No VM can be told apart from a cluster node, so each is named instead of assessed."""
-        managed: Json = {"subscriptionId": SUB, "name": "group-two", "managedBy": "not-a-resource-id"}
-        inventory, _ = self.read(azure_inventory([vm_row("vm-one", [attached(0, "data-one", 512)])], [], [managed]))
-        reason = "could not tell which VMs are cluster nodes: unexpected answer: a resource group's managedBy names no "
-        self.assertEqual(
-            inventory.not_assessed, (NotAssessed(AZURE, SUB, "westeurope", "vm-one", reason + "resource type"),)
-        )
+    def test_a_managed_by_that_names_no_resource_type_leaves_out_only_its_groups_vms(self) -> None:
+        """They are left to a service that isn't known; a cluster's node is told apart whatever the case of its type."""
+        data = [attached(0, "data-one", 512)]
+        rows = [
+            vm_row("vm-one", data),
+            vm_row("vm-two", data, resourceGroup="group-two"),
+            vm_row("vm-node", data, resourceGroup="group-nodes"),
+        ]
+        groups: List[Json] = [
+            {"subscriptionId": SUB, "name": "group-two", "managedBy": "not-a-resource-id"},
+            {"subscriptionId": SUB, "name": "group-nodes", "managedBy": f"/PROVIDERS/{AKS.upper()}/cluster-one"},
+        ]
+        inventory, _ = self.read([*azure_inventory(rows, [disk_row("data-one", 512, "P20")], groups), skus()])
+        self.assertEqual({vm.name: screen(vm) for vm in inventory.vms}, {"vm-one": (), "vm-two": (LEFT_TO_UNKNOWN,)})
+        self.assertEqual(inventory.not_assessed, ())
 
     def test_limits_that_cannot_be_read_are_named(self) -> None:
         """A size the region doesn't list, or lists without a readable slot count, no size, and SKUs that fail."""
