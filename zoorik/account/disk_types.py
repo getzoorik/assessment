@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Optional, Protocol, Sequence
 
 from zoorik.account.model import AccountDisk
+from zoorik.cloud.cli import Window
 from zoorik.pricing.disks import DiskSpec
 
 
@@ -44,6 +45,8 @@ class Offer:
     name: str
     spec: DiskSpec
     change: str
+    # What is charged a month for what it does, besides its price.
+    charges: float = 0.0
 
 
 class DiskTypes(Protocol):
@@ -56,6 +59,12 @@ class DiskTypes(Protocol):
         """Give what the cloud lets a disk become that is as good and does what is needed, in its size and redundancy.
 
         As good is an answer as soon as today's, as each type's cloud publishes it, and its speed as much of the time.
+        """
+
+    def slower(self, disk: AccountDisk, need: Speed, window: Window) -> Sequence[Offer]:
+        """Give what it lets a disk become that answers as soon, but keeps its speed 99% of the time and not 99.9%.
+
+        What is charged for what a disk does is worked out from what it did in window.
         """
 
 

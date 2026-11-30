@@ -16,6 +16,7 @@ from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import ConsolePart
 from zoorik.metrics.model import UseMetrics, metric_window
+from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.disks import DiskPrices
 from zoorik.savings import Saving
 from zoorik.system.clock import Clock
@@ -32,9 +33,10 @@ class AccountCloud:
     disks: CloudDisks
 
 
-def azure_account(cli: AzureCli, scope: AzureScope, prices: DiskPrices, metrics: UseMetrics) -> AccountCloud:
+def azure_account(cli: AzureCli, scope: AzureScope, prices: AzureDiskPrices, metrics: UseMetrics) -> AccountCloud:
     """Read the disks and VMs of scope's subscriptions through cli, and count the disks by prices and metrics."""
-    return AccountCloud(AZURE, AzureAccount(cli, scope), "VM size lists", CloudDisks(prices, AzureDiskTypes(), metrics))
+    disks = CloudDisks(prices, AzureDiskTypes(prices, metrics), metrics)
+    return AccountCloud(AZURE, AzureAccount(cli, scope), "VM size lists", disks)
 
 
 def aws_account(cli: AwsCli, scope: AwsScope, prices: DiskPrices, metrics: UseMetrics) -> AccountCloud:
@@ -73,6 +75,6 @@ class AccountAssessment:
         prices = {key: cloud.prices for key, cloud in clouds.items()}
         rows = (
             free_disks(disks, prices, self._console.progress("unattached disk prices")),
-            CheaperDisks(clouds, account.window, self._console).saving(disks),
+            *CheaperDisks(clouds, account.window, self._console).savings(disks),
         )
         return tuple(replace(row, unread=(*unread, *row.unread)) for row in rows)

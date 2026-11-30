@@ -10,8 +10,17 @@ from typing import List, Optional
 
 from zoorik.account.disk_types import Offer, Settable, Speed, settings
 from zoorik.account.model import AccountDisk, DiskTrait
+from zoorik.cloud.cli import Window
 from zoorik.cloud.premium_v2 import PREMIUM_V2
-from zoorik.pricing.azure_disks import DISK_TYPES, TIER_SIZES, DiskType, performance_tier
+from zoorik.metrics.model import Average, UseMetrics
+from zoorik.pricing.azure_disks import (
+    DISK_TYPES,
+    OPERATIONS_PRICED,
+    TIER_SIZES,
+    AzureDiskPrices,
+    DiskType,
+    performance_tier,
+)
 from zoorik.pricing.disk_limits import (
     E_BURSTS,
     E_LARGE_PERFORMANCE,
@@ -31,6 +40,7 @@ from zoorik.pricing.disk_limits import (
     V2_MIN_MBPS,
 )
 from zoorik.pricing.disks import DiskSpec
+from zoorik.pricing.machines import HOURS_PER_MONTH
 
 V2 = DISK_TYPES[PREMIUM_V2.lower()]
 V2_SETTABLE = Settable(
@@ -51,10 +61,18 @@ V2_TAKES = frozenset(
 # The size tiers' sizes in GiB and numbers, smallest first.
 SIZES = tuple(size for size, _ in TIER_SIZES)
 NUMBERS = tuple(number for _, number in TIER_SIZES)
+# An operation of a Standard SSD is at most this many bytes; a larger one is several.
+OPERATION = 256 * 1024
+SECONDS_PER_MONTH = 3600 * HOURS_PER_MONTH
 
 
 class AzureDiskTypes:
     """Azure's managed-disk types."""
+
+    def __init__(self, prices: AzureDiskPrices, metrics: UseMetrics) -> None:
+        """Price what a Standard SSD's operations cost with prices, by what metrics say a disk did."""
+        self._prices = prices
+        self._metrics = metrics
 
     def most(self, disk: AccountDisk) -> Optional[Speed]:
         """Give the most a priced disk's type can do, its bursts too; None for Standard HDD."""
@@ -78,6 +96,20 @@ class AzureDiskTypes:
         else:
             found = [to_v2(disk, need), *lower_tiers(disk, need)]
         return [offer for offer in found if offer is not None]
+
+    def slower(self, disk: AccountDisk, need: Speed, window: Window) -> List[Offer]:
+        """Give the Standard SSD that a Premium SSD may become when it does what is needed without bursts.
+
+        Azure charges for its operations, so one whose average isn't known has none.
+        """
+        kind = kind_of(disk)
+        if kind.family != "P" or disk.vm is None or not standard_speed(disk.spec).holds(need):
+            return []
+        average = self._metrics.machine(disk.vm, window).average.get(disk.lun)
+        if average is None:
+            return []
+        price = self._prices.operations(disk.place.region, kind.redundancy)
+        return [to_standard(disk, operations(average) / OPERATIONS_PRICED * price)]
 
 
 def kind_of(disk: AccountDisk) -> DiskType:
@@ -187,6 +219,27 @@ def named(disk: AccountDisk) -> str:
     return f"E{NUMBERS[size_place(disk.spec)]}" if kind.family == "E" else kind.label
 
 
+def operations(average: Average) -> float:
+    """Give the most operations a Standard SSD is charged for a month, where its average second is as given.
+
+    Each one is at most OPERATION bytes, so there are no more than the disk does, and one for each OPERATION bytes.
+    """
+    return (average.operations + average.bytes / OPERATION) * SECONDS_PER_MONTH
+
+
+def to_standard(disk: AccountDisk, charges: float) -> Offer:
+    """Give the Standard SSD that a Premium SSD may become, whose operations cost charges a month.
+
+    A cluster's volume is on no VM while its app is stopped.
+    """
+    sku = f"StandardSSD_{kind_of(disk).redundancy}"
+    label = DISK_TYPES[sku.lower()].label
+    change = f"{named(disk)} to {label} E{NUMBERS[size_place(disk.spec)]}"
+    detached = ", with its app stopped" if disk.claim else ""
+    after = DiskSpec(sku, disk.spec.size_gb, "", None, None)
+    return Offer(label, after, f"{change}{detached}{bursting(disk)}", charges)
+
+
 def steps(disk: AccountDisk) -> str:
     """Say what a change to Premium SSD v2 asks for besides stopping the VM.
 
@@ -195,9 +248,10 @@ def steps(disk: AccountDisk) -> str:
     """
     if disk.claim or kind_of(disk).family == "ULTRA":
         return ", through a snapshot"
-    found = {
-        ", detached from its VMs": DiskTrait.SHARED in disk.has,
-        ", with host caching off": disk.cached,
-        ", with bursting off": DiskTrait.BURSTING in disk.has,
-    }
-    return "".join(step for step, asked in found.items() if asked)
+    detached = ", detached from its VMs" if DiskTrait.SHARED in disk.has else ""
+    return f"{detached}{', with host caching off' if disk.cached else ''}{bursting(disk)}"
+
+
+def bursting(disk: AccountDisk) -> str:
+    """Say that bursting on demand must be turned off, where it is on."""
+    return ", with bursting off" if DiskTrait.BURSTING in disk.has else ""

@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from zoorik.account.disk_types import Offer, Settable, Speed, settings
 from zoorik.account.model import AccountDisk, DiskTrait
+from zoorik.cloud.cli import Window
 from zoorik.pricing.aws_ebs import GP3_BASE_IOPS, GP3_BASE_MBPS
 from zoorik.pricing.disk_limits import (
     GP2_IOPS_PER_GIB,
@@ -72,6 +73,11 @@ class AwsDiskTypes:
         else:
             found = [to_gp3(disk.spec, need)]
         return [offer for offer in found if offer is not None]
+
+    def slower(self, disk: AccountDisk, need: Speed, window: Window) -> List[Offer]:
+        """Give the gp3 volume that an io1 volume may become; AWS refuses that of one that is on several instances."""
+        found = to_gp3(disk.spec, need) if disk.spec.sku == IO1 and DiskTrait.SHARED not in disk.has else None
+        return [] if found is None else [found]
 
 
 def io1_mbps(iops: int) -> float:

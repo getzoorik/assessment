@@ -8,7 +8,7 @@ from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
 from zoorik.errors import AssessmentError, PriceNotFound
-from zoorik.metrics.model import MEGABYTE, OS_DISK, Hourly, Load, MachineUse, MetricKey
+from zoorik.metrics.model import MEGABYTE, OS_DISK, Average, Hourly, Load, MachineUse, MetricKey
 from zoorik.pricing.aws_ebs import EbsRate, ebs_monthly
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.disks import DiskSpec
@@ -24,7 +24,7 @@ STANDARD = "Standard SSD Managed Disks"
 HDD = "Standard HDD Managed Disks"
 EASTUS_TIERS = {
     PREMIUM: {"P10 LRS": 19.71, "P15 LRS": 38.012142, "P30 LRS": 135.17, "P10 ZRS": 29.565},
-    STANDARD: {"E6 LRS": 4.80, "E10 LRS": 9.60},
+    STANDARD: {"E6 LRS": 4.80, "E10 LRS": 9.60, "E10 ZRS": 14.40},
     HDD: {"S10 LRS": 5.888},
 }
 PREMIUM_V2 = "Azure Premium SSD v2"
@@ -38,6 +38,12 @@ EASTUS_HOURLY = (
     (ULTRA, "Ultra LRS Provisioned Capacity", "1 GiB/Hour", 0, 0.000164),
     (ULTRA, "Ultra LRS Provisioned IOPS", "1/Hour", 0, 0.000068),
     (ULTRA, "Ultra LRS Provisioned Throughput (MBps)", "1/Hour", 0, 0.000479),
+)
+# What 10,000 operations of a Standard SSD cost there.
+EASTUS_OPERATIONS = (
+    (STANDARD, "E10 LRS Disk Operations", "10K", 0, 0.002),
+    (STANDARD, "Disk Transactions LRS Disk Operations", "10K", 0, 0.002),
+    (STANDARD, "Disk Transactions ZRS Disk Operations", "10K", 0, 0.003),
 )
 # us-east-1's list prices on 1 Dec 2026, a month.
 VIRGINIA_PRICES: Mapping[str, EbsRate] = {
@@ -122,16 +128,25 @@ def busy(place: Place, iops: float, mbps: float) -> Hourly:
 
 
 class Uses:
-    """Metrics that are there already: each disk's, by its name, or why they can't be read."""
+    """Metrics that are there already: each disk's, by its name, and each VM's averages, or why they can't be read."""
 
-    def __init__(self, hourly: Mapping[str, Union[Hourly, AssessmentError]]) -> None:
-        """Give hourly, and no hours for any other disk."""
+    def __init__(
+        self,
+        hourly: Mapping[str, Union[Hourly, AssessmentError]],
+        average: Union[Mapping[int, Average], AssessmentError, None] = None,
+    ) -> None:
+        """Give hourly, and no hours for any other disk; a VM's average of each of its disks is by LUN."""
         self._hourly = hourly
+        self._average = {} if average is None else average
         self.asked: List[Tuple[str, MetricKey, int, Window]] = []
+        self.machines: List[Tuple[MetricKey, Window]] = []
 
     def machine(self, vm: MetricKey, window: Window) -> MachineUse:
-        """Fail: no disk is told by its VM's metrics."""
-        raise AssertionError(vm)
+        """Keep what is asked, and give a VM's averages."""
+        self.machines.append((vm, window))
+        if isinstance(self._average, AssessmentError):
+            raise self._average
+        return MachineUse(0, None, None, "", None, None, {}, {}, self._average)
 
     def disk(self, disk: str, vm: MetricKey, lun: int, window: Window) -> Hourly:
         """Keep what is asked, and give a disk's hours."""
@@ -152,7 +167,7 @@ class EastUs:
             for product, prices in EASTUS_TIERS.items()
             for tier, price in prices.items()
         ]
-        return {"Items": [*tiers, *(retail_item(*each) for each in EASTUS_HOURLY)]}
+        return {"Items": [*tiers, *(retail_item(*each) for each in (*EASTUS_HOURLY, *EASTUS_OPERATIONS))]}
 
 
 def retail_item(product: str, meter: str, unit: str, start: float, price: float) -> Dict[str, object]:

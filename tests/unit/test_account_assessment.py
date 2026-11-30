@@ -34,6 +34,7 @@ from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.console import Console
+from zoorik.metrics.model import Average
 from zoorik.savings import Saving
 
 P10 = spec("Premium_LRS", 128, "P10")
@@ -45,7 +46,10 @@ NOTHING = Uses({})
 
 def azure_cloud(found: AccountEstate, uses: Uses = NOTHING) -> AccountCloud:
     """Make an Azure account that holds found, with East US's prices."""
-    return AccountCloud(AZURE, Inventory(found), "VM size lists", CloudDisks(azure_prices(), AzureDiskTypes(), uses))
+    prices = azure_prices()
+    return AccountCloud(
+        AZURE, Inventory(found), "VM size lists", CloudDisks(prices, AzureDiskTypes(prices, uses), uses)
+    )
 
 
 def aws_cloud(found: AccountEstate, uses: Uses = NOTHING) -> AccountCloud:
@@ -65,7 +69,7 @@ class AccountAssessmentTest(CloudTestCase):
         """19.71 + 8.00 = 27.71, $28. What couldn't be read comes first, then what isn't counted."""
         azure = estate(free("a", P10, EASTUS), free("b", P10, EASTUS, held=Held.UNKNOWN), unread=("one not read",))
         aws = estate(free("c", GP3, VIRGINIA), unread=("another not read",))
-        row, _ = self.assessed([azure_cloud(azure), aws_cloud(aws)])
+        row, _, _ = self.assessed([azure_cloud(azure), aws_cloud(aws)])
         self.assertEqual((row.row, row.month), ("Disks attached to nothing", 28))
         self.assertEqual([(item.name, item.place.cloud) for item in row.items], [("a", AZURE), ("c", AWS)])
         unsure = "1 unattached disk not counted: could not tell what a cluster or another service manages"
@@ -76,7 +80,7 @@ class AccountAssessmentTest(CloudTestCase):
         azure = estate(disk("a", P10, EASTUS, has=TO_V2), unread=("one not read",))
         aws = estate(disk("b", spec("gp2", 500), VIRGINIA, held=Held.UNKNOWN), disk("c", spec("gp2", 500), VIRGINIA))
         uses = Uses({"a": busy(EASTUS, 100, 10), "c": busy(VIRGINIA, 100, 10)})
-        _, row = self.assessed([azure_cloud(azure, uses), aws_cloud(aws, uses)])
+        _, row, _ = self.assessed([azure_cloud(azure, uses), aws_cloud(aws, uses)])
         self.assertEqual((row.row, [item.name for item in row.items]), ("Cheaper disk types", ["c", "a"]))
         self.assertEqual(sum(item.dollars for item in row.items), 19.43)
         unsure = "1 attached disk not counted: could not tell what a cluster or another service manages"
@@ -86,7 +90,7 @@ class AccountAssessmentTest(CloudTestCase):
         """The disk part's pool takes it, so its whole cost is in that saving."""
         azure = estate(disk("a", P10, EASTUS, has=TO_V2), free("b", P10, EASTUS))
         rows = self.assessed([azure_cloud(azure)], taken={"/disks/a", "/disks/b"})
-        self.assertEqual([row.items for row in rows], [(), ()])
+        self.assertEqual([row.items for row in rows], [(), (), ()])
 
     def test_the_metrics_are_those_of_the_window_that_was_read(self) -> None:
         """Even when they are read after the hour has passed."""
@@ -99,12 +103,23 @@ class AccountAssessmentTest(CloudTestCase):
         part.count(found, frozenset())
         self.assertEqual([asked[3] for asked in uses.asked], [found.window])
 
+    def test_a_99_percent_promise_is_a_row_of_its_own(self) -> None:
+        """An OS disk's E10 with no operations is $9.60: 19.71 - 9.60 = $10.11. What couldn't be read is in it too."""
+        azure = estate(disk("a", P10, EASTUS), unread=("one not read",))
+        uses = Uses({"a": busy(EASTUS, 100, 10)}, {0: Average(0.0, 0.0)})
+        *_, row = self.assessed([azure_cloud(azure, uses)])
+        self.assertEqual(row.row, "Cheaper disks with a 99% speed promise")
+        self.assertEqual([(item.name, item.dollars) for item in row.items], [("a", 10.11)])
+        self.assertEqual(row.unread, ("one not read",))
+
     def test_the_account_is_read_for_the_last_14_days(self) -> None:
         """Every cloud for the same window, which what was read keeps; the status line shows each read."""
         inventory = Inventory(estate())
         out = io.StringIO()
         console = Console(out, terminal=True)
-        cloud = AccountCloud(AZURE, inventory, "VM size lists", CloudDisks(azure_prices(), AzureDiskTypes(), NOTHING))
+        prices = azure_prices()
+        disks = CloudDisks(prices, AzureDiskTypes(prices, NOTHING), NOTHING)
+        cloud = AccountCloud(AZURE, inventory, "VM size lists", disks)
         found = AccountAssessment([cloud], self.clock, console.part("Account")).read()
         end = self.clock.now().replace(minute=0, second=0, microsecond=0)
         window = Window(end - timedelta(days=14), end)
@@ -125,7 +140,7 @@ class AccountAssessmentTest(CloudTestCase):
         host, _ = self.host(account.calls)
         uses = Uses({"data-one": busy(EASTUS, 100, 10)})
         cloud = azure_account(AzureCli(host, StartedCommands()), AZURE_SCOPE, azure_prices(), uses)
-        free_row, cheaper_row = self.assessed([cloud])
+        free_row, cheaper_row, _ = self.assessed([cloud])
         self.assertEqual([(item.name, item.dollars) for item in free_row.items], [("left", 19.71)])
         self.assertEqual([(item.name, item.dollars) for item in cheaper_row.items], [("data-one", 9.43)])
         self.assertEqual((free_row.unread, cheaper_row.unread), ((), ()))
@@ -139,7 +154,7 @@ class AccountAssessmentTest(CloudTestCase):
         host, _ = self.host(aws_account_tests.Account([aws_account_tests.vm()], rows).calls)
         cli = AwsCli(host, StartedCommands())
         uses = Uses({"vol-data-01": busy(VIRGINIA, 100, 10)})
-        free_row, cheaper_row = self.assessed([aws_account(cli, AwsScope(ACCOUNT, (EU,)), EbsPrices(), uses)])
+        free_row, cheaper_row, _ = self.assessed([aws_account(cli, AwsScope(ACCOUNT, (EU,)), EbsPrices(), uses)])
         self.assertEqual([(item.name, item.dollars) for item in free_row.items], [("vol-left", 40.0)])
         self.assertEqual([(item.name, item.dollars) for item in cheaper_row.items], [("vol-data-01", 10.0)])
         self.assertEqual((free_row.unread, cheaper_row.unread), ((), ()))

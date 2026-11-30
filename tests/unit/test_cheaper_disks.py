@@ -15,7 +15,7 @@ from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Console, ConsolePart
 from zoorik.errors import CommandFailed, NotMeasured, PriceNotFound
-from zoorik.metrics.model import OS_DISK, MetricKey
+from zoorik.metrics.model import OS_DISK, Average, MetricKey
 from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.savings import Item, Kind, Saving
 
@@ -38,18 +38,23 @@ class NoIo2:
         return EbsPrices().monthly(region, disk)
 
 
-def row(
+def rows(
     disks: Sequence[AccountDisk],
     uses: Uses,
     ebs: Optional[DiskPrices] = None,
     part: Optional[ConsolePart] = None,
-) -> Saving:
-    """Give the row of disks, with East US's and us-east-1's prices and what each disk did."""
+) -> Tuple[Saving, Saving]:
+    """Give the two rows of disks, with East US's and us-east-1's prices and what each disk did."""
     clouds = {
-        AZURE: CloudDisks(azure_prices(), AzureDiskTypes(), uses),
+        AZURE: CloudDisks(azure_prices(), AzureDiskTypes(azure_prices(), uses), uses),
         AWS: CloudDisks(ebs or EbsPrices(), AwsDiskTypes(), uses),
     }
-    return CheaperDisks(clouds, WINDOW, part or CapturingConsole().part("Account")).saving(disks)
+    return CheaperDisks(clouds, WINDOW, part or CapturingConsole().part("Account")).savings(disks)
+
+
+def row(disks: Sequence[AccountDisk], uses: Uses, ebs: Optional[DiskPrices] = None) -> Saving:
+    """Give the row of the types that are as good."""
+    return rows(disks, uses, ebs)[0]
 
 
 def measured(found: AccountDisk, iops: float, mbps: float) -> Uses:
@@ -300,6 +305,85 @@ class RowTest(unittest.TestCase):
     def test_each_read_moves_the_status_line(self) -> None:
         """The prices and the metrics."""
         out = io.StringIO()
-        row([data("a", P10)], NOTHING, part=Console(out, terminal=True).part("Account"))
-        for text in ("Account 1/1 attached disk prices", "Account 1/1 attached disk metrics"):
-            self.assertIn(text, out.getvalue())
+        rows([data("a", P10)], NOTHING, part=Console(out, terminal=True).part("Account"))
+        for what in ("prices", "metrics", "types"):
+            self.assertIn(f"Account 1/1 attached disk {what}", out.getvalue())
+
+
+def slower(found: AccountDisk, uses: Uses) -> List[Tuple[str, float]]:
+    """Give what changes in the second row for one disk, and what that saves more."""
+    return [(item.change, item.dollars) for item in rows([found], uses)[1].items]
+
+
+class SlowerTest(unittest.TestCase):
+    """The row of the types that keep their speed 99% of the time."""
+
+    def test_a_premium_ssd_becomes_a_standard_ssd(self) -> None:
+        """An OS disk's 260 IOPS and 52 MB/s are in an E10, whose operations cost $1.9778 (3 and 0.2 MB a second).
+
+        19.71 - 9.60 - 1.9778 = 8.1322, $8.13; no type as good as its own costs less.
+        """
+        found = disk("os", P10, EASTUS, lun=OS_DISK, cached=True)
+        uses = Uses({"os": busy(EASTUS, 200, 40)}, {OS_DISK: Average(3.0, 200_000.0)})
+        self.assertEqual(saved(found, uses), [])
+        self.assertEqual(slower(found, uses), [("P10 to Standard SSD E10", 8.13)])
+
+    def test_only_what_it_saves_more_is_in_the_row(self) -> None:
+        """200 GiB of io1 at 8,000 IOPS is $545, and at 6,500 $447.50: $97.50 in the first row.
+
+        gp3 with 6,500 is 16 + 3,500 x 0.005 = $33.50: 511.50 - 97.50 = $414.00 more.
+        """
+        found = disk("db", spec("io1", 200, "", 8000), VIRGINIA)
+        uses = measured(found, 5000, 90)
+        self.assertEqual(saved(found, uses), [("io1, 8,000 IOPS to 6,500 IOPS", 97.5)])
+        self.assertEqual(slower(found, uses), [("io1 to gp3, 6,500 IOPS, 125 MB/s", 414.0)])
+
+    def test_a_type_that_saves_no_more_than_the_first_rows_is_not_in_it(self) -> None:
+        """128 GiB of v2 is $10.28, which saves $9.43; an E10 with 10 operations a second is 9.60 + 5.26 = $14.86.
+
+        10 x 2,628,000 / 10,000 x 0.002 = 5.256. With none it is $9.60, and saves 10.11 - 9.43 = $0.68 more.
+        """
+        found = data("db", P10)
+        uses = Uses({"db": busy(EASTUS, 100, 1)}, {0: Average(10.0, 0.0)})
+        self.assertEqual(saved(found, uses), [("P10 to Premium SSD v2, 3,000 IOPS, 125 MB/s", 9.43)])
+        self.assertEqual(slower(found, uses), [])
+        quiet = Uses({"db": busy(EASTUS, 100, 1)}, {0: Average(0.0, 0.0)})
+        self.assertEqual(slower(found, quiet), [("P10 to Standard SSD E10", 0.68)])
+
+    def test_a_disk_without_metrics_must_do_its_bursts_which_no_standard_ssd_does(self) -> None:
+        """Though its VM's average is known; io1 has no bursts: gp3 with its 8,000 IOPS and 500 MB/s is enough.
+
+        16 + 5,000 x 0.005 + 375 x 0.04 = $56: 545 - 56 = $489.00.
+        """
+        os_disk = disk("os", P10, EASTUS, new=True)
+        self.assertEqual(slower(os_disk, Uses({}, {0: Average(0.0, 0.0)})), [])
+        io1 = disk("db", spec("io1", 200, "", 8000), VIRGINIA)
+        self.assertEqual(slower(io1, NOTHING), [("io1 to gp3, 8,000 IOPS, 500 MB/s", 489.0)])
+
+    def test_averages_that_cannot_be_read_are_named_in_its_row(self) -> None:
+        """Its first row still counts it."""
+        uses = Uses({"db": busy(EASTUS, 100, 1)}, CommandFailed("Azure Monitor gave no metrics"))
+        first, second = rows([data("db", P10)], uses)
+        text = "1 attached disk not counted with a 99% speed promise: Azure Monitor gave no metrics"
+        self.assertEqual((len(first.items), first.unread, second.items, second.unread), (1, (), (), (text,)))
+
+    def test_a_standard_ssd_with_no_price_is_named_in_its_row(self) -> None:
+        """Its region's list has no E30."""
+        first, second = rows([data("db", P30)], Uses({"db": busy(EASTUS, 100, 1)}, {0: Average(0.0, 0.0)}))
+        text = "1 attached disk not counted as Standard SSD: no list price for E30 LRS in eastus"
+        self.assertEqual((len(first.items), first.unread, second.items, second.unread), (1, (), (), (text,)))
+
+    def test_the_row(self) -> None:
+        """What it assumes, and what to do."""
+        _, row = rows([disk("db", spec("io1", 200, "", 8000), VIRGINIA)], NOTHING)
+        assumption = (
+            "a disk may be slower 1% of the time instead of 0.1%; on Azure a VM on its own has a 99.5% uptime promise "
+            "instead of 99.9%"
+        )
+        todo = (
+            "Change each disk to this type, also where the row above has another one for it. On Azure, stop the VM "
+            "first."
+        )
+        items = (Item(Kind.DISK, "db", VIRGINIA, "io1 to gp3, 8,000 IOPS, 500 MB/s", 489.0),)
+        self.assertEqual(row, Saving("Cheaper disks with a 99% speed promise", assumption, todo, items))
+        self.assertEqual(row.month, 489)

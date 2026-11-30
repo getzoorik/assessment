@@ -1,11 +1,14 @@
-"""The disks that a cheaper type or a lower speed does the work of, as one saving: changing them."""
+"""The disks that a cheaper type or a lower speed does the work of, as two savings: changing them.
+
+The first takes a type as good as today's. The second is what a type that keeps its speed less of the time saves more.
+"""
 
 import math
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, Iterable, List, Mapping, Sequence, Tuple, Union
 
-from zoorik.account.disk_types import DiskTypes, Speed
+from zoorik.account.disk_types import DiskTypes, Offer, Speed
 from zoorik.account.disks import Cost, no_price, priced, to_change
 from zoorik.account.model import AccountDisk, DiskState
 from zoorik.cloud.cli import Window
@@ -23,8 +26,17 @@ TODO = (
     "Change each disk's type or speed. On Azure, stop the VM before a new type; a cluster's volume or an Ultra Disk "
     "gets it through a snapshot."
 )
+SLOWER_ROW = "Cheaper disks with a 99% speed promise"
+SLOWER_ASSUMPTION = (
+    "a disk may be slower 1% of the time instead of 0.1%; on Azure a VM on its own has a 99.5% uptime promise instead "
+    "of 99.9%"
+)
+SLOWER_TODO = (
+    "Change each disk to this type, also where the row above has another one for it. On Azure, stop the VM first."
+)
 WHAT = "attached disk"
 NOT_COUNTED = "not counted"
+NOT_SLOWER = f"{NOT_COUNTED} with a 99% speed promise"
 NOT_MEASURED = "not measured"
 CACHE = f"host caching is on, and without {METRIC_DAYS} days of metrics what it answers is not known"
 
@@ -50,8 +62,21 @@ class Case:
     measured: bool
 
 
+@dataclass(frozen=True)
+class Choice:
+    """What a disk may best become, as none or one item, and what of it isn't counted."""
+
+    items: Tuple[Item, ...]
+    left: Tuple[Left, ...]
+
+    @property
+    def dollars(self) -> float:
+        """Give what it saves a month."""
+        return sum(item.dollars for item in self.items)
+
+
 class CheaperDisks:
-    """The saving on the attached disks."""
+    """The two savings on the attached disks."""
 
     def __init__(self, clouds: Mapping[str, CloudDisks], window: Window, console: ConsolePart) -> None:
         """Count by what each cloud's disks did in window, showing the reads on console's status line."""
@@ -59,18 +84,26 @@ class CheaperDisks:
         self._window = window
         self._console = console
 
-    def saving(self, disks: Iterable[AccountDisk]) -> Saving:
-        """Give the saving of the attached disks that are the customer's to change."""
+    def savings(self, disks: Iterable[AccountDisk]) -> Tuple[Saving, Saving]:
+        """Give the two savings of the attached disks that are the customer's to change."""
         own, unsure = to_change(disks, DiskState.ATTACHED, WHAT)
         prices = {key: cloud.prices for key, cloud in self._clouds.items()}
         costs, unpriced = priced(own, prices, self._console.progress(f"{WHAT} prices"), WHAT)
-        cases, left = self._cases(costs)
-        items: List[Item] = []
-        for case in cases:
-            choices, not_counted = self._choices(case)
-            items += choices[:1]
-            left += not_counted
-        return Saving(ROW, ASSUMPTION, TODO, counted(items), (*unsure, *unpriced, *said(left)))
+        cases, left = self._cases(spread(costs))
+        as_good = [self._as_good(case) for case in cases]
+        slower = self._slower(cases)
+        items = [item for choice in as_good for item in choice.items]
+        more = [
+            replace(item, dollars=cents(item.dollars - good.dollars))
+            for good, choice in zip(as_good, slower)
+            for item in choice.items
+        ]
+        unread = (*unsure, *unpriced, *said([*left, *(each for choice in as_good for each in choice.left)]))
+        slower_unread = said([each for choice in slower for each in choice.left])
+        return (
+            Saving(ROW, ASSUMPTION, TODO, counted(items), unread),
+            Saving(SLOWER_ROW, SLOWER_ASSUMPTION, SLOWER_TODO, counted(more), slower_unread),
+        )
 
     def _cases(self, costs: Sequence[Cost]) -> Tuple[List[Case], List[Left]]:
         """Say how fast each disk that may become a cheaper one must stay, and which ones' metrics couldn't be read."""
@@ -89,7 +122,7 @@ class CheaperDisks:
 
     def _activity(self, disks: Sequence[AccountDisk]) -> Dict[str, Union[Hourly, AssessmentError]]:
         """Read what each disk that has been where it is for all of the window did, by its id."""
-        asked = spread([(disk, disk.vm) for disk in disks if disk.vm is not None and not disk.new])
+        asked = [(disk, disk.vm) for disk in disks if disk.vm is not None and not disk.new]
         read = parallel(self._hourly, asked, self._console.progress(f"{WHAT} metrics"))
         return {disk.id: found for (disk, _), found in zip(asked, read)}
 
@@ -101,24 +134,41 @@ class CheaperDisks:
         except NotMeasured:
             return {}
 
-    def _choices(self, case: Case) -> Tuple[List[Item], List[Left]]:
-        """Give what a disk may become that costs less, the cheapest first, and what of it isn't counted."""
+    def _as_good(self, case: Case) -> Choice:
+        """Choose among the types that are as good as a disk's own."""
         disk = case.cost.disk
-        cloud = self._clouds[disk.place.cloud]
+        return self._cheapest(case, self._clouds[disk.place.cloud].types.offers(disk, case.need))
+
+    def _slower(self, cases: Sequence[Case]) -> List[Choice]:
+        """Choose for each disk among the types that keep their speed less of the time."""
+
+        def choose(case: Case) -> Choice:
+            disk = case.cost.disk
+            return self._cheapest(case, self._clouds[disk.place.cloud].types.slower(disk, case.need, self._window))
+
+        found = parallel(choose, cases, self._console.progress(f"{WHAT} types"))
+        return [
+            Choice((), ((NOT_SLOWER, str(choice)),)) if isinstance(choice, AssessmentError) else choice
+            for choice in found
+        ]
+
+    def _cheapest(self, case: Case, offers: Iterable[Offer]) -> Choice:
+        """Choose the offer that saves most, if one saves anything."""
+        disk = case.cost.disk
         found: List[Item] = []
         left: List[Left] = []
-        for offer in cloud.types.offers(disk, case.need):
+        for offer in offers:
             try:
-                price = cloud.prices.monthly(disk.place.region, offer.spec)
+                price = self._clouds[disk.place.cloud].prices.monthly(disk.place.region, offer.spec)
             except AssessmentError as error:
                 left.append((f"{NOT_COUNTED} as {offer.name}", no_price(error, disk.place.region)))
             else:
-                saved = cents(case.cost.monthly - price)
+                saved = cents(case.cost.monthly - price - offer.charges)
                 found.append(Item(Kind.DISK, disk.name, disk.place, offer.change, saved))
-        choices = list(counted(found))
-        if choices and disk.cached and not case.measured:
-            return [], [*left, (NOT_COUNTED, CACHE)]
-        return choices, left
+        best = counted(found)[:1]
+        if best and disk.cached and not case.measured:
+            return Choice((), (*left, (NOT_COUNTED, CACHE)))
+        return Choice(best, tuple(left))
 
 
 def need(disk: AccountDisk, most: Speed, hourly: Hourly) -> Speed:
@@ -133,6 +183,6 @@ def need(disk: AccountDisk, most: Speed, hourly: Hourly) -> Speed:
     return busy if disk.cached else Speed(min(busy.iops, most.iops), min(busy.mbps, most.mbps))
 
 
-def said(left: Iterable[Left]) -> List[str]:
+def said(left: Iterable[Left]) -> Tuple[str, ...]:
     """Say what isn't counted, or not in full, with how many disks each reason has."""
-    return [f"{count(n, WHAT)} {what}: {why}" for (what, why), n in sorted(Counter(left).items())]
+    return tuple(f"{count(n, WHAT)} {what}: {why}" for (what, why), n in sorted(Counter(left).items()))

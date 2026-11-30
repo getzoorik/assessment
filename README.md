@@ -94,7 +94,7 @@ The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubern
   - each VM size's data-disk slots;
   - each VM size's uncached disk IOPS and throughput limits;
   - which zones offer Premium SSD v2 to your subscription.
-- **Azure Monitor:** 14 days of IOPS and throughput for the data disks the pool would replace, on each VM whose disk usage was read, and for every other attached disk that a cheaper type may replace, as each hour's busiest minute. The metrics are the VM's Data Disk Read/Write Operations/Sec and Bytes/sec at each disk's LUN, and its OS Disk ones, with the Maximum aggregation, 20 VMs at a time, through Azure Monitor's batch read. The disks' own metrics are not used, since they are averages of whole hours.
+- **Azure Monitor:** 14 days of IOPS and throughput for the data disks the pool would replace, on each VM whose disk usage was read, and for every other attached disk that a cheaper type may replace, as each hour's busiest minute and its average. The metrics are the VM's Data Disk Read/Write Operations/Sec and Bytes/sec at each disk's LUN, and its OS Disk ones, with the Maximum and Average aggregations, 20 VMs at a time, through Azure Monitor's batch read. The disks' own metrics are not used, since they are averages of whole hours.
 - **prices.azure.com:** the public list prices of managed disks.
 
 **AWS, in each enabled region:**
@@ -390,13 +390,20 @@ Every attached disk that no pool replaces, OS disks, root volumes and the volume
 | io1 | io2 | on a Nitro instance | nothing is stopped |
 | st1, magnetic (standard) | sc1, st1 | a data volume of 125 GB or more, whose IOPS and MB/s are no more than the MB/s the new type has without bursts | nothing is stopped |
 
+### Cheaper disks with a 99% speed promise
+
+The same disks, with a type that does the same work and answers as soon, but that its cloud promises to keep at its speed 99% of the time instead of 99.9%. The line is only what that saves beyond **Cheaper disk types**. The report states the assumption beside the figure: a disk may be slower 1% of the time instead of 0.1%, and on Azure a VM on its own has a 99.5% uptime promise instead of 99.9%.
+
+- **Azure:** a Premium SSD whose work a Standard SSD of its size and redundancy does without bursts. The VM is stopped and deallocated for the change, and bursting turned off first; a cluster's volume needs its app stopped. A Standard SSD's operations cost extra, which is taken off the saving: the last 14 days' average a second, plus one for each 256 KiB, at the region's dearest list price for them. A disk without 14 days of metrics stays.
+- **AWS:** an io1 volume becomes gp3 with the IOPS and MB/s that do the work, unless several instances share it. Nothing is stopped.
+
 ## What is not in the saving
 
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
 - in clusters: storage, network, load balancers, control-plane fees and licences, and pods not yet placed on a machine;
-- for disks: transaction and I/O request charges, bursting and snapshots; instance store; unmanaged (VHD) disks; scale-set (uniform) instances.
+- for disks: what today's disks are charged for transactions, I/O requests and bursting; snapshots; instance store; unmanaged (VHD) disks; scale-set (uniform) instances.
 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
@@ -412,7 +419,7 @@ Every attached disk that no pool replaces, OS disks, root volumes and the volume
   - no group of mounts that can move: each one holds `/`, has a mount with no used space reported, or has a disk with no details, list price or metrics;
 - in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
 - how many disks, attached and attached to nothing, have no list price, and how many a cluster or another service may manage;
-- how many attached disks have no metrics the run could read, host caching and no metrics, or no list price for a type they could become.
+- how many attached disks have no metrics the run could read, host caching and no metrics, or no list price for a type they could become or for its operations.
 
 ## Where the figures come from
 

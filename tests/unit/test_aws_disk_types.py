@@ -1,17 +1,20 @@
 """AWS's disk types: how fast each can be, and what a volume may become."""
 
 import unittest
+from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
 from tests.unit.account import VIRGINIA, disk, spec
 from zoorik.account.aws_disk_types import AwsDiskTypes
 from zoorik.account.disk_types import Offer, Speed
 from zoorik.account.model import AccountDisk, DiskTrait
+from zoorik.cloud.cli import Window
 from zoorik.pricing.disks import DiskSpec
 
 TYPES = AwsDiskTypes()
 NITRO = frozenset({DiskTrait.NITRO})
 DATA = frozenset({DiskTrait.DATA})
+WINDOW = Window(datetime(2026, 11, 17, tzinfo=timezone.utc), datetime(2026, 12, 1, tzinfo=timezone.utc))
 
 
 def offers(found: AccountDisk, iops: int = 0, mbps: int = 0) -> List[Offer]:
@@ -115,6 +118,39 @@ class ProvisionedIopsTest(unittest.TestCase):
             self.assertEqual(found[1:], [Offer("io2", spec("io2", 1000, "", 50000), "io1 to io2, 50,000 IOPS")])
         self.assertEqual(len(offers(disk("data", io1, VIRGINIA), 50000, 782)), 1)
         self.assertEqual(len(offers(disk("data", spec("io2", 1000, "", 50000), VIRGINIA, has=NITRO))), 1)
+
+
+class SlowerTest(unittest.TestCase):
+    """The gp3 volume that an io1 volume may become."""
+
+    def slower(self, priced_as: DiskSpec, *has: DiskTrait, iops: int = 6500, mbps: int = 117) -> List[Offer]:
+        """Give what a volume may become that keeps its speed 99% of the time."""
+        found = disk("data", priced_as, VIRGINIA, has=frozenset(has))
+        return TYPES.slower(found, Speed(iops, mbps), WINDOW)
+
+    def test_io1_becomes_gp3(self) -> None:
+        """With the IOPS and MB/s it needs, and no charges besides its price."""
+        offer = Offer("gp3", spec("gp3", 200, "", 6500, 125), "io1 to gp3, 6,500 IOPS, 125 MB/s")
+        self.assertEqual(self.slower(spec("io1", 200, "", 8000)), [offer])
+
+    def test_gp3_has_limits(self) -> None:
+        """No more than 500 IOPS for each GiB."""
+        self.assertEqual(self.slower(spec("io1", 100, "", 64000), iops=50001), [])
+
+    def test_aws_refuses_it_for_a_shared_volume(self) -> None:
+        """One on several instances may become io2, and nothing else."""
+        self.assertEqual(self.slower(spec("io1", 200, "", 8000), DiskTrait.SHARED, DiskTrait.NITRO), [])
+
+    def test_no_other_type_becomes_a_slower_one(self) -> None:
+        """io2 answers sooner than gp3, and gp2 and gp3 keep their speed 99% of the time today."""
+        for found in (
+            spec("io2", 200, "", 8000),
+            spec("gp2", 200, "", 600),
+            spec("gp3", 200, "", 8000, 125),
+            spec("st1", 200),
+        ):
+            with self.subTest(found.sku):
+                self.assertEqual(self.slower(found, iops=1, mbps=1), [])
 
 
 class HardDiskTest(unittest.TestCase):

@@ -1,22 +1,26 @@
-"""Azure's disk types: how fast each can be, what a disk may become, and what the change asks for."""
+"""Azure's disk types: how fast each can be, what a disk may become, what it costs more, and what the change asks."""
 
 import unittest
+from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
-from tests.unit.account import EASTUS, TO_V2, disk, spec
+from tests.unit.account import EASTUS, TO_V2, VM, Uses, azure_prices, disk, spec
 from zoorik.account.azure_disk_types import AzureDiskTypes
 from zoorik.account.disk_types import Offer, Speed
 from zoorik.account.model import AccountDisk, DiskTrait
+from zoorik.cloud.cli import Window
 from zoorik.cloud.premium_v2 import PREMIUM_V2
+from zoorik.metrics.model import OS_DISK, Average, MetricKey
 from zoorik.pricing.disks import DiskSpec
 
-TYPES = AzureDiskTypes()
+TYPES = AzureDiskTypes(azure_prices(), Uses({}))
 P10 = spec("Premium_LRS", 128)
 P30 = spec("Premium_LRS", 1024, "P30")
 E10 = spec("StandardSSD_LRS", 128)
 V2 = spec(PREMIUM_V2, 1024, "", 5000, 200)
 ULTRA = spec("UltraSSD_LRS", 1024, "", 5000, 300)
-QUIET = Speed(0, 0)
+AVERAGE = Average(3.0, 200_000.0)
+WINDOW = Window(datetime(2026, 11, 17, tzinfo=timezone.utc), datetime(2026, 12, 1, tzinfo=timezone.utc))
 SHARED = TO_V2 | {DiskTrait.SHARED}
 
 
@@ -208,3 +212,69 @@ class UltraDiskTest(unittest.TestCase):
         for has in (TO_V2 - {DiskTrait.NO_ADE}, SHARED):
             with self.subTest(shared=DiskTrait.SHARED in has):
                 self.assertEqual(len(offers(disk("data", ULTRA, EASTUS, has=has))), 1)
+
+
+class StandardSsdTest(unittest.TestCase):
+    """The Standard SSD that a Premium SSD may become."""
+
+    def slower(self, found: AccountDisk, iops: int, mbps: int, average: Optional[Average] = AVERAGE) -> List[Offer]:
+        """Give what a disk at LUN 0 that must do that much may become, when its average second is as given."""
+        uses = Uses({}, {} if average is None else {found.lun: average})
+        return AzureDiskTypes(azure_prices(), uses).slower(found, Speed(iops, mbps), WINDOW)
+
+    def test_its_operations_are_charged_for(self) -> None:
+        """3 operations and 200,000 bytes a second are at most 3 + 200,000 / 262,144 = 3.762939453125 operations.
+
+        x 2,628,000 seconds = 9,889,004.8828 a month, at $0.002 for 10,000: $1.9778009766.
+        """
+        (found,) = self.slower(disk("os", P10, EASTUS, lun=OS_DISK), 260, 52)
+        self.assertEqual((found.name, found.change), ("Standard SSD", "P10 to Standard SSD E10"))
+        self.assertEqual(found.spec, spec("StandardSSD_LRS", 128))
+        self.assertAlmostEqual(found.charges, 1.9778009766, places=9)
+
+    def test_a_zone_redundant_disk_stays_so(self) -> None:
+        """Its operations cost $0.003 for 10,000: $2.9667014648."""
+        (found,) = self.slower(disk("data", spec("Premium_ZRS", 128), EASTUS), 260, 52)
+        self.assertEqual((found.name, found.change), ("Standard SSD ZRS", "P10 to Standard SSD ZRS E10"))
+        self.assertEqual(found.spec, spec("StandardSSD_ZRS", 128))
+        self.assertAlmostEqual(found.charges, 2.9667014648, places=9)
+
+    def test_it_must_do_what_is_needed_without_bursts(self) -> None:
+        """500 IOPS and 100 MB/s up to 4,096 GiB, and 2,000 and 400 at 8,192."""
+        cases = ((128, 500, 100, 1), (128, 501, 100, 0), (128, 500, 101, 0), (4097, 2000, 400, 1), (4096, 501, 1, 0))
+        for size_gb, iops, mbps, offered in cases:
+            with self.subTest(size=size_gb, iops=iops, mbps=mbps):
+                found = self.slower(disk("data", spec("Premium_LRS", size_gb), EASTUS), iops, mbps)
+                self.assertEqual(len(found), offered)
+
+    def test_only_a_premium_ssd_becomes_one(self) -> None:
+        """A Standard SSD is one; a Premium SSD v2 and an Ultra Disk answer sooner."""
+        for found in (E10, V2, ULTRA):
+            with self.subTest(found.sku):
+                self.assertEqual(self.slower(disk("data", found, EASTUS), 1, 1), [])
+
+    def test_a_disk_whose_operations_are_not_known_stays(self) -> None:
+        """Its VM isn't known, or its VM's metrics have no average of it."""
+        self.assertEqual(self.slower(disk("data", P10, EASTUS, vm=None), 1, 1), [])
+        self.assertEqual(self.slower(disk("data", P10, EASTUS), 1, 1, average=None), [])
+
+    def test_the_average_is_its_vms_at_its_lun_in_the_window(self) -> None:
+        """Another disk's average says nothing of it."""
+        uses = Uses({}, {1: Average(1.0, 0.0), 4: Average(2.0, 0.0)})
+        types = AzureDiskTypes(azure_prices(), uses)
+        (found,) = types.slower(disk("data", P10, EASTUS, lun=4), Speed(1, 1), WINDOW)
+        # 2 x 2,628,000 / 10,000 x 0.002 = 1.0512.
+        self.assertAlmostEqual(found.charges, 1.0512, places=9)
+        self.assertEqual(uses.machines, [(MetricKey(VM, "sub-one", "eastus"), WINDOW)])
+
+    def test_the_change_says_what_it_asks_for(self) -> None:
+        """A Standard SSD has host caching too, so it stays on; a cluster's volume is free while its app is stopped."""
+        cases = (
+            (data(P30, cached=True), ""),
+            (data(P30, DiskTrait.BURSTING), ", with bursting off"),
+            (data(P30, claim="shop/data-db-0"), ", with its app stopped"),
+            (data(P30, DiskTrait.BURSTING, claim="shop/a"), ", with its app stopped, with bursting off"),
+        )
+        for found, step in cases:
+            with self.subTest(step):
+                self.assertEqual(self.slower(found, 1, 1)[0].change, f"P30 to Standard SSD E30{step}")
