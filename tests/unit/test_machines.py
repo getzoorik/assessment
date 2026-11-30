@@ -301,12 +301,15 @@ class AzureMachinePricesTest(CloudTestCase):
     def test_only_a_meter_of_regular_machines_with_one_price_is_known(self) -> None:
         """One is spot, one is Cloud Services, one has two prices, and one is of a size not sold with Linux.
 
-        The last item has no id: it is its size's price, and no meter's.
+        Two are whole hosts, whose products write it both ways. The last item has no id: it is its size's price, and
+        no meter's.
         """
         items = [
             {**item("Standard_D4s_v5", "D4s v5", 0.192), "meterId": "regular"},
             {**item("Standard_D4s_v5", "D4s v5 Spot", 0.04), "meterId": "spot"},
             {**item("Standard_D4s_v5", "D4s v5", 0.3, product="Dsv5 Series Cloud Services"), "meterId": "cloud"},
+            {**item("DSv5_Type1", "DSv5_Type1", 5.0, product="Dsv5 Series DedicatedHost"), "meterId": "host"},
+            {**item("DSv3_Type4", "DSv3_Type4", 4.0, product="DSv3 Series Dedicated Host"), "meterId": "old host"},
             {**item("Standard_F4s_v2", "F4s v2", 0.169), "meterId": "two"},
             {**item("Standard_F8s_v2", "F8s v2", 0.338), "meterId": "two"},
             {**item("Standard_Z1", "Z1", 0.5, product="Virtual Machines Z Series Windows"), "meterId": "windows"},

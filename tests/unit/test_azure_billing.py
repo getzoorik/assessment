@@ -62,6 +62,7 @@ MACHINES: List[Dict[str, object]] = [
     item("M-LINUX", "Virtual Machines Dsv5 Series", "D4s v5", "1 Hour", 0.10),
     item("M-WINDOWS", "Virtual Machines Dsv5 Series Windows", "D4s v5", "1 Hour", 0.29),
     item("M-SPOT", "Virtual Machines Dsv5 Series", "D4s v5 Spot", "1 Hour", 0.02),
+    {**item("M-HOST", "Dsv5 Series DedicatedHost", "DSv5_Type1", "1 Hour", 5.0), "armSkuName": "DSv5_Type1"},
 ]
 DISKS: List[Dict[str, object]] = [
     item("D-P10", "Premium SSD Managed Disks", "P10 LRS Disk", "1/Month", 20.0),
@@ -131,6 +132,19 @@ class AzureBillsTest(CloudTestCase):
         )
         self.assertEqual(found.machines, Paid(72.0, 72.0))
         self.assertAlmostEqual(found.covered, 73.0, places=9)
+
+    def test_a_whole_host_is_in_no_figure(self) -> None:
+        """A host of $5 an hour has a price of its own, so what is paid for it is no discount and no commitment here.
+
+        A reserved one, $3,600 at its regular price and $2,160 paid, would make 72 + 3,600 of regular price cost 2,232,
+        61 cents a dollar, and $3,650 a month covered, where the machines are at list and nothing pays for them.
+        """
+        machine = (72.0, 720.0, "OnDemand", "m-linux")
+        found = self.read(bill(machine, (2160.0, 720.0, "Reservation", "m-host")))
+        self.assertEqual(found, Billing(Paid(72.0, 72.0), Paid(0, 0), 0.0))
+        # On demand, it would hide that a machine is reserved at half its price: 36 + 3,600 of 72 + 3,600.
+        found = self.read(bill((36.0, 720.0, "Reservation", "m-linux"), (3600.0, 720.0, "OnDemand", "m-host")))
+        self.assertEqual(found.machines, Paid(72.0, 36.0))
 
     def test_spot_is_in_no_figure(self) -> None:
         """Spot machines, by their meter or by their pricing model, are no discount and no commitment."""

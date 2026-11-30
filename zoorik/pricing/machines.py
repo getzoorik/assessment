@@ -22,8 +22,8 @@ HOURS_PER_MONTH = 730
 # The hours of the year an Azure reservation's price is for.
 HOURS_PER_YEAR = 8760
 ONE_YEAR = "1 Year"
-# A product that sells a machine type in Azure Cloud Services holds one of these.
-CLOUD_SERVICES = ("Cloud Services", "CloudServices")
+# A product that sells a machine type in Azure Cloud Services, or a whole host, holds one of these.
+OTHER_PRODUCTS = ("Cloud Services", "CloudServices", "Dedicated Host", "DedicatedHost")
 # One that sells it with Windows holds the first of these, or ends with the second.
 WINDOWS = "Windows"
 WINDOWS_ENDING = " Win"
@@ -142,8 +142,8 @@ def plan_item(record: Record) -> PlanItem:
 
 
 def price_system(item: MachineItem) -> Optional[System]:
-    """Give the system in an item's price; None for Cloud Services, low priority, and any price but one per hour."""
-    other = "Low Priority" in item.meter or any(name in item.product for name in CLOUD_SERVICES)
+    """Give the system in a machine's price per hour; None for Cloud Services, a host, low priority and other prices."""
+    other = "Low Priority" in item.meter or any(name in item.product for name in OTHER_PRODUCTS)
     if other or item.unit != "1 Hour" or item.price <= 0:
         return None
     windows = WINDOWS in item.product or item.product.endswith(WINDOWS_ENDING)
