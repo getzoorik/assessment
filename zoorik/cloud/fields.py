@@ -1,7 +1,8 @@
 """Typed reads of JSON answers: each field as its API documents it, and UnexpectedResponse for any other shape."""
 
 import json
-from typing import Dict, List, Mapping, Optional, TypeVar, Union
+from dataclasses import dataclass
+from typing import Callable, Dict, Generic, Iterable, List, Mapping, Optional, Tuple, TypeVar, Union
 
 from zoorik.errors import UnexpectedResponse
 
@@ -28,6 +29,37 @@ def texts_of(value: object, path: str) -> List[str]:
     if not all(isinstance(item, str) for item in items):
         raise UnexpectedResponse(f"unexpected answer: {path} is not a list of texts")
     return [str(item) for item in items]
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """A record of a list that isn't as its API documents it, and why."""
+
+    record: "Record"
+    # Such as "its record can't be read: location is missing".
+    reason: str
+
+
+@dataclass(frozen=True)
+class Listed(Generic[Value]):
+    """What the records of a list gave, and those that couldn't be read."""
+
+    read: Tuple[Value, ...]
+    unreadable: Tuple[Unreadable, ...]
+
+
+def listed(records: Iterable["Record"], read: Callable[["Record"], Value]) -> Listed[Value]:
+    """Read each record of a list apart, so that one that can't be read leaves out only itself."""
+    values: List[Value] = []
+    unreadable: List[Unreadable] = []
+    for record in records:
+        try:
+            values.append(read(record))
+        except UnexpectedResponse as error:
+            # The field's place inside the record says what is wrong; its place in the list says nothing to the reader.
+            reason = str(error).replace(f"unexpected answer: {record.path}.", "its record can't be read: ", 1)
+            unreadable.append(Unreadable(record, reason))
+    return Listed(tuple(values), tuple(unreadable))
 
 
 def _list(value: object, path: str) -> List[object]:
@@ -61,6 +93,11 @@ class Record:
         if value is None or isinstance(value, str):
             return value
         raise self._wrong(key, "a text")
+
+    def known_text(self, key: str) -> str:
+        """Read a text that names a record that can't be read; "" when it gives none."""
+        value = self._fields.get(key)
+        return value if isinstance(value, str) else ""
 
     def integer(self, key: str) -> int:
         """Read a required whole number."""

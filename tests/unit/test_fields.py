@@ -3,8 +3,8 @@
 import unittest
 from typing import Callable, List, Tuple
 
-from zoorik.cloud.fields import Record, parse_json, records_of, texts_of
-from zoorik.errors import UnexpectedResponse
+from zoorik.cloud.fields import Listed, Record, listed, parse_json, records_of, texts_of
+from zoorik.errors import AccessDenied, UnexpectedResponse
 
 ANSWER = {
     "name": "cluster-one",
@@ -48,6 +48,38 @@ class ParseTest(unittest.TestCase):
         with self.assertRaisesRegex(UnexpectedResponse, r"regions is not a list of texts$"):
             texts_of(["eu-west-1", 2], "regions")
         self.assertEqual(texts_of(["eu-west-1"], "regions"), ["eu-west-1"])
+
+
+class ListedTest(unittest.TestCase):
+    """listed."""
+
+    def read(self, *answers: object) -> Listed[str]:
+        """Read the location of each of the answers of a list."""
+        return listed(records_of(list(answers), "az aks list"), lambda record: record.record("place").text("location"))
+
+    def test_a_record_that_cant_be_read_leaves_out_only_itself(self) -> None:
+        """The other records of its list are read, in their order, and it is kept with its reason."""
+        first, third = {"place": {"location": "eastus"}}, {"place": {"location": "westus"}}
+        clusters = self.read(first, {"name": "cluster-two", "place": {}}, third)
+        self.assertEqual(clusters.read, ("eastus", "westus"))
+        (unreadable,) = clusters.unreadable
+        self.assertEqual(unreadable.reason, "its record can't be read: place.location is missing")
+        self.assertEqual(unreadable.record.path, "az aks list[1]")
+        self.assertEqual(unreadable.record.known_text("name"), "cluster-two")
+
+    def test_a_list_whose_records_can_all_be_read_leaves_none_out(self) -> None:
+        """A list of good records, and an empty one, give no unreadable record."""
+        self.assertEqual(self.read({"place": {"location": "eastus"}}), Listed(("eastus",), ()))
+        self.assertEqual(self.read(), Listed((), ()))
+
+    def test_a_failure_of_another_kind_is_not_a_records(self) -> None:
+        """Only an answer of another shape leaves a record out; every other failure still ends the read."""
+
+        def denied(record: Record) -> str:
+            raise AccessDenied(f"access denied: {record.path}")
+
+        with self.assertRaisesRegex(AccessDenied, r"^access denied: az aks list\[0\]$"):
+            listed(records_of([{}], "az aks list"), denied)
 
 
 class RecordTest(unittest.TestCase):
@@ -113,6 +145,11 @@ class RecordTest(unittest.TestCase):
         for read, message in cases:
             with self.assertRaisesRegex(UnexpectedResponse, message):
                 read()
+
+    def test_a_record_that_cant_be_read_is_named_by_the_texts_it_gives(self) -> None:
+        """A text names the record; a field that is missing, null or of another type gives an empty name."""
+        names = [self.record.known_text(key) for key in ("name", "absent", "nothing", "count")]
+        self.assertEqual(names, ["cluster-one", "", "", ""])
 
     def test_a_record_must_be_an_object(self) -> None:
         """A value that is not an object can't be read as a record."""
