@@ -138,7 +138,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 |---|---|
 | `ClusterSource`: the clusters, and how each is read | `zoorik/kubernetes/discovery.py` |
 | `KubeApi`: one cluster's objects and usage | `zoorik/kubectl/api.py` |
-| `MachinePrices`: a machine type's hourly list price | `zoorik/pricing/machines.py` |
+| `MachinePrices`: a machine type's hourly list price, and what a 1-year commitment lowers it to | `zoorik/pricing/machines.py` |
 | `MachineCatalogue`: the machine types a region offers | `zoorik/kubernetes/catalogue.py` |
 | `VmInventory`: the VMs and their data disks | `zoorik/disks/assessment.py` |
 | `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |

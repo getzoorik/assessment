@@ -161,7 +161,10 @@ def machine_item(sku: str, product: str, meter: str, price: float) -> Json:
 
 def machine_prices(*items: Json) -> Fetch:
     """Make the region's retail prices fetch, whose list holds items."""
-    query = f"armRegionName eq '{REGION}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption'"
+    query = (
+        f"armRegionName eq '{REGION}' and serviceName eq 'Virtual Machines' and "
+        "(priceType eq 'Consumption' or (priceType eq 'Reservation' and reservationTerm eq '1 Year'))"
+    )
     url = RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": query})
     return Fetch(url, Body({"Items": list(items), "NextPageLink": None}))
 

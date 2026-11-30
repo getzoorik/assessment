@@ -9,7 +9,7 @@ from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, faili
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound, UnexpectedResponse
-from zoorik.pricing.machines import HOURS_PER_MONTH, AwsMachinePrices, AzureMachinePrices, Capacity
+from zoorik.pricing.machines import HOURS_PER_MONTH, AwsMachinePrices, AzureMachinePrices, Capacity, Committed, System
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 
 REGION = "westeurope"
@@ -21,8 +21,16 @@ def retail_url(query: str) -> str:
 
 
 # The region's list: a filter of three comparisons, since the API refuses one of more than 20.
-QUERY = f"armRegionName eq '{REGION}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption'"
+QUERY = (
+    f"armRegionName eq '{REGION}' and serviceName eq 'Virtual Machines' and "
+    "(priceType eq 'Consumption' or (priceType eq 'Reservation' and reservationTerm eq '1 Year'))"
+)
 URL = retail_url(QUERY)
+# The region's list with the prices of savings plans, which only this version of the API gives.
+PLAN_QUERY = f"armRegionName eq '{REGION}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption'"
+PLAN_URL = (
+    RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"api-version": "2023-01-01-preview", "$filter": PLAN_QUERY})
+)
 
 
 def item(sku: str, meter: str, price: float, product: str = "Virtual Machines Dsv5 Series") -> Dict[str, object]:
@@ -36,6 +44,17 @@ def item(sku: str, meter: str, price: float, product: str = "Virtual Machines Ds
         "tierMinimumUnits": 0.0,
         "currencyCode": "USD",
     }
+
+
+def reservation(sku: str, meter: str, price: float) -> Dict[str, object]:
+    """Make the retail item of a machine type's 1-year reservation: the price is the year's, though it says an hour."""
+    return {**item(sku, meter, price), "type": "Reservation", "reservationTerm": "1 Year"}
+
+
+def planned(sku: str, meter: str, price: float, plans: Dict[str, float]) -> Dict[str, object]:
+    """Make one retail item of a machine type with its savings plans' prices, by their term."""
+    listed = [{"term": term, "unitPrice": plan, "retailPrice": plan} for term, plan in plans.items()]
+    return {**item(sku, meter, price), "savingsPlan": listed}
 
 
 class AzureMachinePricesTest(CloudTestCase):
@@ -57,26 +76,26 @@ class AzureMachinePricesTest(CloudTestCase):
         server = PriceServer({URL: {"Items": items}})
         prices = AzureMachinePrices(server)
         prices.read(REGION)
-        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
-        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.SPOT), 0.0192)
-        self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR), 0.192)
+        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.LINUX), 0.096)
+        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.SPOT, System.LINUX), 0.0192)
+        self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR, System.LINUX), 0.192)
         with self.assertRaisesRegex(PriceNotFound, r"^no spot price for Standard_D4s_v5 in westeurope$"):
-            prices.hourly(REGION, "Standard_D4s_v5", Capacity.SPOT)
+            prices.hourly(REGION, "Standard_D4s_v5", Capacity.SPOT, System.LINUX)
         self.assertEqual(server.urls, [URL])
 
     def test_a_machine_type_is_found_in_any_case(self) -> None:
         """A node's label may write its type in another case than the price list; a reason writes it as the label."""
         server = PriceServer({URL: {"Items": [item("Standard_D2s_v5", "D2s v5", 0.096)]}})
         prices = AzureMachinePrices(server)
-        self.assertEqual(prices.hourly(REGION, "standard_d2S_V5", Capacity.REGULAR), 0.096)
+        self.assertEqual(prices.hourly(REGION, "standard_d2S_V5", Capacity.REGULAR, System.LINUX), 0.096)
         with self.assertRaisesRegex(PriceNotFound, r"^no list price for STANDARD_Z1 in westeurope$"):
-            prices.hourly(REGION, "STANDARD_Z1", Capacity.REGULAR)
+            prices.hourly(REGION, "STANDARD_Z1", Capacity.REGULAR, System.LINUX)
 
     def test_a_machine_type_with_no_price_is_not_found(self) -> None:
         """A type the price list doesn't price raises PriceNotFound."""
         server = PriceServer({URL: {"Items": []}})
         with self.assertRaisesRegex(PriceNotFound, r"^no list price for Standard_Z1 in westeurope$"):
-            AzureMachinePrices(server).hourly(REGION, "Standard_Z1", Capacity.REGULAR)
+            AzureMachinePrices(server).hourly(REGION, "Standard_Z1", Capacity.REGULAR, System.LINUX)
 
     def test_every_page_of_the_list_is_read(self) -> None:
         """A page's next link is followed, and a type's price is the lowest of all pages."""
@@ -88,14 +107,16 @@ class AzureMachinePricesTest(CloudTestCase):
         }
         server = PriceServer(pages)
         prices = AzureMachinePrices(server)
-        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
-        self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR), 0.192)
+        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.LINUX), 0.096)
+        self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR, System.LINUX), 0.192)
         self.assertEqual(server.urls, [URL, second, third])
 
     def test_an_empty_next_link_ends_the_list(self) -> None:
         """A last page whose link is an empty text ends the list, as one whose link is null does."""
         server = PriceServer({URL: {"Items": [item("Standard_D2s_v5", "D2s v5", 0.096)], "NextPageLink": ""}})
-        self.assertEqual(AzureMachinePrices(server).hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
+        self.assertEqual(
+            AzureMachinePrices(server).hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.LINUX), 0.096
+        )
         self.assertEqual(server.urls, [URL])
 
     def test_a_page_without_its_items_fails_the_region(self) -> None:
@@ -105,7 +126,7 @@ class AzureMachinePricesTest(CloudTestCase):
         server = PriceServer({URL: {"Items": items, "NextPageLink": second}, second: {"NextPageLink": None}})
         reason = r"^unexpected answer: the Azure Retail Prices API\.Items is missing$"
         with self.assertRaisesRegex(UnexpectedResponse, reason):
-            AzureMachinePrices(server).hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR)
+            AzureMachinePrices(server).hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.LINUX)
 
     def test_an_item_that_cannot_be_read_prices_nothing(self) -> None:
         """An item without a field its price needs, or with one of another kind, costs its type that price only."""
@@ -115,17 +136,17 @@ class AzureMachinePricesTest(CloudTestCase):
             for odd in ({key: value for key, value in whole.items() if key != field}, {**whole, field: ["odd"]}):
                 with self.subTest(field, odd=odd.get(field)):
                     prices = AzureMachinePrices(PriceServer({URL: {"Items": [odd, *others]}}))
-                    self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
-                    self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.SPOT), 0.04)
+                    self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.LINUX), 0.096)
+                    self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.SPOT, System.LINUX), 0.04)
                     with self.assertRaisesRegex(PriceNotFound, r"^no list price for Standard_D4s_v5 in westeurope$"):
-                        prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR)
+                        prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR, System.LINUX)
 
     def test_a_machine_item_needs_only_what_its_price_comes_from(self) -> None:
         """A machine has one price whatever its use, so an item that doesn't say the use its price starts at is read."""
         bare = item("Standard_D2s_v5", "D2s v5", 0.096)
         del bare["tierMinimumUnits"]
         prices = AzureMachinePrices(PriceServer({URL: {"Items": [bare]}}))
-        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
+        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.LINUX), 0.096)
 
     def test_windows_and_cloud_services_are_never_a_types_price(self) -> None:
         """A type whose own item can't be read has no price, whatever else the list sells under its name.
@@ -143,7 +164,111 @@ class AzureMachinePricesTest(CloudTestCase):
                 other = item("Standard_E64ads_v5", "E64ads v5", 8.0, product=product_name)
                 prices = AzureMachinePrices(PriceServer({URL: {"Items": [unreadable, other]}}))
                 with self.assertRaisesRegex(PriceNotFound, r"^no list price for Standard_E64ads_v5 in westeurope$"):
-                    prices.hourly(REGION, "Standard_E64ads_v5", Capacity.REGULAR)
+                    prices.hourly(REGION, "Standard_E64ads_v5", Capacity.REGULAR, System.LINUX)
+
+    def test_a_windows_machine_has_its_own_price(self) -> None:
+        """D2s v5 costs 0.096 an hour with Linux and 0.188 with Windows, whichever way the product's name says so.
+
+        On spot it costs 0.0192, and 0.0376 with Windows. D4s v5 isn't sold with Windows here.
+        """
+        for product_name in ("Virtual Machines Dsv5 Series Windows", "DCasv7 Series Windows VM", "Dsv5 Srs Win"):
+            with self.subTest(product_name):
+                items = [
+                    item("Standard_D2s_v5", "D2s v5", 0.096),
+                    item("Standard_D2s_v5", "D2s v5 Spot", 0.0192),
+                    item("Standard_D2s_v5", "D2s v5", 0.192, product=product_name),
+                    item("Standard_D2s_v5", "D2s v5", 0.188, product=product_name),
+                    item("Standard_D2s_v5", "D2s v5 Low Priority", 0.075, product=product_name),
+                    item("Standard_D2s_v5", "D2s v5 Spot", 0.0376, product=product_name),
+                    item("Standard_D4s_v5", "D4s v5", 0.192),
+                ]
+                server = PriceServer({URL: {"Items": items}})
+                prices = AzureMachinePrices(server)
+                self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.LINUX), 0.096)
+                self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.WINDOWS), 0.188)
+                self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.SPOT, System.WINDOWS), 0.0376)
+                with self.assertRaisesRegex(
+                    PriceNotFound, r"^no Windows list price for Standard_D4s_v5 in westeurope$"
+                ):
+                    prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR, System.WINDOWS)
+                self.assertEqual(server.urls, [URL])
+
+    def test_a_reservations_year_is_8760_hours_of_the_linux_price(self) -> None:
+        """D4s v5: 1,038 / 8,760 = 0.1184932 an hour instead of 0.192, and the same with Windows, 0.376 in all.
+
+        A reservation pays for the machine, never for the Windows licence: 0.192 becomes 0.1184932 both ways. The
+        year's price is never the type's price for an hour, though its item says 1 Hour.
+        """
+        items = [
+            reservation("Standard_D4s_v5", "D4s v5", 1038.0),
+            reservation("Standard_D4s_v5", "D4s v5", 1100.0),
+            item("Standard_D4s_v5", "D4s v5", 0.192),
+            item("Standard_D4s_v5", "D4s v5", 0.376, product="Virtual Machines Dsv5 Series Windows"),
+            reservation("Standard_D8s_v5", "D8s v5", 0.05),
+            item("Standard_D8s_v5", "D8s v5", 0.384),
+        ]
+        server = PriceServer({URL: {"Items": items}})
+        prices = AzureMachinePrices(server)
+        for system in System:
+            committed = prices.committed(REGION, "standard_d4s_v5", system)
+            self.assertEqual(committed.regular, 0.192)
+            self.assertAlmostEqual(committed.hourly, 0.1184932, places=7)
+        self.assertEqual(prices.hourly(REGION, "Standard_D8s_v5", Capacity.REGULAR, System.LINUX), 0.384)
+        self.assertEqual(server.urls, [URL])
+
+    def test_a_type_with_no_reservation_takes_its_savings_plan(self) -> None:
+        """D4s v5 has no reservation: its 1-year plan lowers 0.192 to 0.1316736, and the others have no part in it.
+
+        Those are the 3-year plan, the plan of a Windows machine and that of a spot one. The region's plans are read
+        once, when the first type asks, and only then: D2s v5 has a reservation.
+        """
+        items = [
+            item("Standard_D4s_v5", "D4s v5", 0.192),
+            item("Standard_F4s_v2", "F4s v2", 0.169),
+            item("Standard_D2s_v5", "D2s v5", 0.096),
+            reservation("Standard_D2s_v5", "D2s v5", 519.0),
+        ]
+        windows = planned("Standard_D4s_v5", "D4s v5", 0.376, {"1 Year": 0.05})
+        plans = [
+            planned("Standard_D4s_v5", "D4s v5", 0.192, {"3 Years": 0.0886, "1 Year": 0.1316736}),
+            {**windows, "productName": "Virtual Machines Dsv5 Series Windows"},
+            planned("Standard_D4s_v5", "D4s v5 Spot", 0.04, {"1 Year": 0.02}),
+            planned("Standard_F4s_v2", "F4s v2", 0.169, {"1 Year": 0.1406}),
+        ]
+        server = PriceServer({URL: {"Items": items}, PLAN_URL: {"Items": plans}})
+        prices = AzureMachinePrices(server)
+        self.assertEqual(prices.committed(REGION, "Standard_D2s_v5", System.LINUX).regular, 0.096)
+        self.assertEqual(server.urls, [URL])
+        self.assertEqual(
+            prices.committed(REGION, "Standard_D4s_v5", System.WINDOWS), Committed(regular=0.192, hourly=0.1316736)
+        )
+        self.assertEqual(
+            prices.committed(REGION, "Standard_F4s_v2", System.LINUX), Committed(regular=0.169, hourly=0.1406)
+        )
+        self.assertEqual(server.urls, [URL, PLAN_URL])
+
+    def test_a_type_sold_on_no_commitment_has_no_1_year_price(self) -> None:
+        """Its price list has neither form: it is on no savings plan, or on the 3-year one only."""
+        machine = item("Standard_D4s_v5", "D4s v5", 0.192)
+        for other in (machine, planned("Standard_D4s_v5", "D4s v5", 0.192, {"3 Years": 0.0886})):
+            server = PriceServer({URL: {"Items": [machine]}, PLAN_URL: {"Items": [other]}})
+            with self.assertRaisesRegex(PriceNotFound, r"^no 1-year price for Standard_D4s_v5 in westeurope$"):
+                AzureMachinePrices(server).committed(REGION, "Standard_D4s_v5", System.LINUX)
+
+    def test_a_type_with_no_list_price_has_no_1_year_price(self) -> None:
+        """What a commitment lowers isn't known without the price it lowers, whatever the reservation costs."""
+        server = PriceServer({URL: {"Items": [reservation("Standard_D4s_v5", "D4s v5", 1038.0)]}})
+        with self.assertRaisesRegex(PriceNotFound, r"^no list price for Standard_D4s_v5 in westeurope$"):
+            AzureMachinePrices(server).committed(REGION, "Standard_D4s_v5", System.LINUX)
+
+    def test_plans_that_cannot_be_read_cost_only_the_1_year_price(self) -> None:
+        """The machines' own prices don't come from that version of the API."""
+        failure = PriceListUnreachable("the public price list (prices.azure.com) is not reachable")
+        server = PriceServer({URL: {"Items": [item("Standard_D4s_v5", "D4s v5", 0.192)]}, PLAN_URL: failure})
+        prices = AzureMachinePrices(server)
+        with self.assertRaisesRegex(PriceListUnreachable, "is not reachable"):
+            prices.committed(REGION, "Standard_D4s_v5", System.LINUX)
+        self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR, System.LINUX), 0.192)
 
     def test_a_failure_is_raised_for_every_type_of_the_region(self) -> None:
         """A list whose read failed is kept, not raised, by the read ahead; every type raises it, and none reads again.
@@ -157,8 +282,8 @@ class AzureMachinePricesTest(CloudTestCase):
         prices.read(REGION)
         for sku in ("Standard_D2s_v5", "Standard_D4s_v5", "Standard_D2s_v5"):
             with self.assertRaisesRegex(PriceListUnreachable, "is not reachable"):
-                prices.hourly(REGION, sku, Capacity.REGULAR)
-        self.assertEqual(prices.hourly("northeurope", "Standard_D2s_v5", Capacity.REGULAR), 0.1)
+                prices.hourly(REGION, sku, Capacity.REGULAR, System.LINUX)
+        self.assertEqual(prices.hourly("northeurope", "Standard_D2s_v5", Capacity.REGULAR, System.LINUX), 0.1)
         self.assertEqual(server.urls, [URL, north])
 
     def test_a_month_is_730_hours(self) -> None:
@@ -166,37 +291,44 @@ class AzureMachinePricesTest(CloudTestCase):
         self.assertEqual(HOURS_PER_MONTH, 730)
 
 
-ON_DEMAND = json.dumps(
-    [
-        {"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-1"},
-        {"Type": "TERM_MATCH", "Field": "operatingSystem", "Value": "Linux"},
-        {"Type": "TERM_MATCH", "Field": "tenancy", "Value": "Shared"},
-        {"Type": "TERM_MATCH", "Field": "preInstalledSw", "Value": "NA"},
-        {"Type": "TERM_MATCH", "Field": "capacitystatus", "Value": "Used"},
-        {"Type": "TERM_MATCH", "Field": "operation", "Value": "RunInstances"},
-    ]
-)
-PRICE_LIST = aws(
-    "pricing",
-    "get-products",
-    "--service-code",
-    "AmazonEC2",
-    "--format-version",
-    "aws_v1",
-    "--filters",
-    ON_DEMAND,
-    "--region",
-    "us-east-1",
-)
+LINUX_TERMS = {
+    "regionCode": "eu-west-1",
+    "operatingSystem": "Linux",
+    "tenancy": "Shared",
+    "preInstalledSw": "NA",
+    "capacitystatus": "Used",
+    "operation": "RunInstances",
+}
+WINDOWS_TERMS = {
+    **LINUX_TERMS,
+    "operatingSystem": "Windows",
+    "operation": "RunInstances:0002",
+    "licenseModel": "No License required",
+}
+
+
+def price_list(terms: Dict[str, str]) -> List[str]:
+    """Give the Price List call for a region's machines that match terms."""
+    filters = json.dumps([{"Type": "TERM_MATCH", "Field": field, "Value": value} for field, value in terms.items()])
+    listed = ("pricing", "get-products", "--service-code", "AmazonEC2", "--format-version", "aws_v1")
+    return aws(*listed, "--filters", filters, "--region", "us-east-1")
+
+
+PRICE_LIST = price_list(LINUX_TERMS)
+WINDOWS_LIST = price_list(WINDOWS_TERMS)
+
+
+def dimensions(unit: str, *prices: str) -> Dict[str, object]:
+    """Make the prices of one Price List term, in unit."""
+    return {
+        f"dimension-{index}": {"unit": unit, "pricePerUnit": {"USD": price}, "beginRange": "0", "endRange": "Inf"}
+        for index, price in enumerate(prices)
+    }
 
 
 def priced(attributes: Dict[str, str], unit: str, *prices: str) -> str:
     """Make one Price List product with its attributes and its on-demand prices in unit, as the text it gives."""
-    dimensions = {
-        f"dimension-{index}": {"unit": unit, "pricePerUnit": {"USD": price}, "beginRange": "0", "endRange": "Inf"}
-        for index, price in enumerate(prices)
-    }
-    term = {"priceDimensions": dimensions}
+    term = {"priceDimensions": dimensions(unit, *prices)}
     return json.dumps({"product": {"attributes": attributes}, "terms": {"OnDemand": {"term-one": term}}})
 
 
@@ -205,13 +337,27 @@ def product(machine_type: str, *prices: str) -> str:
     return priced({"instanceType": machine_type}, "Hrs", *prices)
 
 
-def spot_history(region: str, entries: List[Dict[str, str]]) -> Call:
+def reserved(length: str, offering: str, option: str, unit: str, price: str) -> Dict[str, object]:
+    """Make one reserved term of a Price List product, with its price in unit."""
+    attributes = {"LeaseContractLength": length, "OfferingClass": offering, "PurchaseOption": option}
+    return {"priceDimensions": dimensions(unit, price), "termAttributes": attributes}
+
+
+def sold_by_the_year(machine_type: str, on_demand: str, *terms: Dict[str, object]) -> str:
+    """Make one Price List product of a machine type, with its price per hour on demand and its reserved terms."""
+    found = {f"term-{index}": term for index, term in enumerate(terms)}
+    regular = {"term-one": {"priceDimensions": dimensions("Hrs", on_demand)}}
+    attributes = {"attributes": {"instanceType": machine_type}}
+    return json.dumps({"product": attributes, "terms": {"OnDemand": regular, "Reserved": found}})
+
+
+def spot_history(region: str, entries: List[Dict[str, str]], machine: str = "Linux/UNIX") -> Call:
     """Make a region's spot price history call, at the run's start, and its answer."""
     argv = aws(
         "ec2",
         "describe-spot-price-history",
         "--product-descriptions",
-        "Linux/UNIX",
+        machine,
         "--start-time",
         "2026-01-05T09:30:00Z",
         "--region",
@@ -230,25 +376,25 @@ class AwsMachinePricesTest(CloudTestCase):
 
     def test_the_region_is_read_once_for_every_type(self) -> None:
         """One Price List read prices every type of the region at its lowest positive on-demand price."""
-        price_list = [product("m5.large", "0.1100000000", "0.0000000000"), product("m5.large", "0.1070000000")]
-        price_list += [product("m5.xlarge", "0.2140000000"), product("t3.nano", "0.0000000000")]
-        prices = self.prices([answer(PRICE_LIST, {"PriceList": price_list})])
+        products = [product("m5.large", "0.1100000000", "0.0000000000"), product("m5.large", "0.1070000000")]
+        products += [product("m5.xlarge", "0.2140000000"), product("t3.nano", "0.0000000000")]
+        prices = self.prices([answer(PRICE_LIST, {"PriceList": products})])
         prices.read("eu-west-1")
-        self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR), 0.107)
-        self.assertEqual(prices.hourly("eu-west-1", "m5.xlarge", Capacity.REGULAR), 0.214)
+        self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR, System.LINUX), 0.107)
+        self.assertEqual(prices.hourly("eu-west-1", "m5.xlarge", Capacity.REGULAR, System.LINUX), 0.214)
         with self.assertRaisesRegex(PriceNotFound, r"^no list price for t3.nano in eu-west-1$"):
-            prices.hourly("eu-west-1", "t3.nano", Capacity.REGULAR)
+            prices.hourly("eu-west-1", "t3.nano", Capacity.REGULAR, System.LINUX)
         self.assertEqual(len(self.runner.runs), 1)
 
     def test_only_a_machine_types_price_per_hour_counts(self) -> None:
         """A price for another unit is not the type's, and a product that names no type prices nothing."""
-        price_list = [
+        products = [
             product("m5.large", "0.1070000000"),
             priced({"instanceType": "m5.large"}, "Quantity", "0.0010000000"),
             priced({"instanceFamily": "General purpose"}, "Hrs", "0.0500000000"),
         ]
-        prices = self.prices([answer(PRICE_LIST, {"PriceList": price_list})])
-        self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR), 0.107)
+        prices = self.prices([answer(PRICE_LIST, {"PriceList": products})])
+        self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR, System.LINUX), 0.107)
 
     def test_a_failed_region_read_is_kept(self) -> None:
         """A failed Price List read is kept, not raised, by the read ahead; each price of the region raises it."""
@@ -257,7 +403,7 @@ class AwsMachinePricesTest(CloudTestCase):
         prices.read("eu-west-1")
         for machine_type in ("m5.large", "m5.xlarge"):
             with self.assertRaisesRegex(AccessDenied, "^access denied$"):
-                prices.hourly("eu-west-1", machine_type, Capacity.REGULAR)
+                prices.hourly("eu-west-1", machine_type, Capacity.REGULAR, System.LINUX)
         self.assertEqual(len(self.runner.runs), 1)
 
     def test_the_spot_price_averages_each_zones_latest_price(self) -> None:
@@ -277,9 +423,9 @@ class AwsMachinePricesTest(CloudTestCase):
             }
         )
         prices = self.prices([spot_history("eu-west-1", entries)])
-        self.assertAlmostEqual(prices.hourly("eu-west-1", "m5.large", Capacity.SPOT), 0.042, places=12)
-        self.assertAlmostEqual(prices.hourly("eu-west-1", "m5.large", Capacity.SPOT), 0.042, places=12)
-        self.assertEqual(prices.hourly("eu-west-1", "m5.xlarge", Capacity.SPOT), 0.09)
+        self.assertAlmostEqual(prices.hourly("eu-west-1", "m5.large", Capacity.SPOT, System.LINUX), 0.042, places=12)
+        self.assertAlmostEqual(prices.hourly("eu-west-1", "m5.large", Capacity.SPOT, System.LINUX), 0.042, places=12)
+        self.assertEqual(prices.hourly("eu-west-1", "m5.xlarge", Capacity.SPOT, System.LINUX), 0.09)
         self.assertEqual(len(self.runner.runs), 1)
 
     def test_a_spot_price_that_cannot_be_read_leaves_its_type_with_none(self) -> None:
@@ -292,12 +438,89 @@ class AwsMachinePricesTest(CloudTestCase):
         ]
         entries[-1]["SpotPrice"] = "x"
         prices = self.prices([spot_history("eu-west-1", entries)])
-        self.assertAlmostEqual(prices.hourly("eu-west-1", "m5.large", Capacity.SPOT), 0.05, places=12)
+        self.assertAlmostEqual(prices.hourly("eu-west-1", "m5.large", Capacity.SPOT, System.LINUX), 0.05, places=12)
         with self.assertRaisesRegex(PriceNotFound, r"^no spot price for m5.xlarge in eu-west-1$"):
-            prices.hourly("eu-west-1", "m5.xlarge", Capacity.SPOT)
+            prices.hourly("eu-west-1", "m5.xlarge", Capacity.SPOT, System.LINUX)
 
     def test_a_type_with_no_spot_price_is_not_found(self) -> None:
         """A type the region's spot history doesn't name raises PriceNotFound."""
         prices = self.prices([spot_history("eu-west-2", [])])
         with self.assertRaisesRegex(PriceNotFound, r"^no spot price for m5.large in eu-west-2$"):
-            prices.hourly("eu-west-2", "m5.large", Capacity.SPOT)
+            prices.hourly("eu-west-2", "m5.large", Capacity.SPOT, System.LINUX)
+
+    def test_a_windows_machine_has_its_own_price_list(self) -> None:
+        """m6i.xlarge costs 0.2140 an hour with Linux and 0.3980 with Windows, whose list is read once, when asked.
+
+        On spot it costs 0.0800, and 0.1900 with Windows. t4g.nano isn't sold with Windows.
+        """
+        zone = {"InstanceType": "m6i.xlarge", "AvailabilityZone": "eu-west-1a", "Timestamp": "2026-01-05T09:00:00Z"}
+        prices = self.prices(
+            [
+                answer(PRICE_LIST, {"PriceList": [product("m6i.xlarge", "0.2140000000")]}),
+                answer(WINDOWS_LIST, {"PriceList": [product("m6i.xlarge", "0.3980000000")]}),
+                spot_history("eu-west-1", [{**zone, "SpotPrice": "0.080000"}]),
+                spot_history("eu-west-1", [{**zone, "SpotPrice": "0.190000"}], "Windows"),
+            ]
+        )
+        prices.read("eu-west-1")
+        self.assertEqual(prices.hourly("eu-west-1", "m6i.xlarge", Capacity.REGULAR, System.LINUX), 0.214)
+        self.assertEqual(len(self.runner.runs), 1)
+        self.assertEqual(prices.hourly("eu-west-1", "m6i.xlarge", Capacity.REGULAR, System.WINDOWS), 0.398)
+        with self.assertRaisesRegex(PriceNotFound, r"^no Windows list price for t4g.nano in eu-west-1$"):
+            prices.hourly("eu-west-1", "t4g.nano", Capacity.REGULAR, System.WINDOWS)
+        self.assertEqual(len(self.runner.runs), 2)
+        self.assertEqual(prices.hourly("eu-west-1", "m6i.xlarge", Capacity.SPOT, System.LINUX), 0.08)
+        self.assertEqual(prices.hourly("eu-west-1", "m6i.xlarge", Capacity.SPOT, System.WINDOWS), 0.19)
+        with self.assertRaisesRegex(PriceNotFound, r"^no Windows spot price for t4g.nano in eu-west-1$"):
+            prices.hourly("eu-west-1", "t4g.nano", Capacity.SPOT, System.WINDOWS)
+
+    def test_a_commitment_is_a_standard_year_with_nothing_paid_upfront(self) -> None:
+        """m6i.xlarge: 0.2140 an hour becomes 0.14156. Every other term costs less an hour, and none of them counts.
+
+        With Windows, 0.3980 becomes 0.32556: the same 0.07244 less, since the licence stays.
+        """
+        others = (
+            reserved("3yr", "standard", "No Upfront", "Hrs", "0.0900000000"),
+            reserved("1yr", "convertible", "No Upfront", "Hrs", "0.0900000000"),
+            reserved("1yr", "standard", "Partial Upfront", "Hrs", "0.0600000000"),
+            reserved("1yr", "standard", "All Upfront", "Hrs", "0.0000000000"),
+            reserved("1yr", "standard", "No Upfront", "Quantity", "0.0100000000"),
+        )
+        linux = reserved("1yr", "standard", "No Upfront", "Hrs", "0.1415600000")
+        windows = reserved("1yr", "standard", "No Upfront", "Hrs", "0.3255600000")
+        prices = self.prices(
+            [
+                answer(PRICE_LIST, {"PriceList": [sold_by_the_year("m6i.xlarge", "0.2140000000", *others, linux)]}),
+                answer(WINDOWS_LIST, {"PriceList": [sold_by_the_year("m6i.xlarge", "0.3980000000", windows)]}),
+            ]
+        )
+        self.assertEqual(
+            prices.committed("eu-west-1", "m6i.xlarge", System.LINUX), Committed(regular=0.214, hourly=0.14156)
+        )
+        self.assertEqual(
+            prices.committed("eu-west-1", "m6i.xlarge", System.WINDOWS), Committed(regular=0.398, hourly=0.32556)
+        )
+        self.assertEqual(len(self.runner.runs), 2)
+
+    def test_a_type_sold_on_no_commitment_has_no_1_year_price(self) -> None:
+        """One type has another term only, one has none, and one isn't in the list."""
+        three_years = reserved("3yr", "standard", "No Upfront", "Hrs", "0.0900000000")
+        products = [sold_by_the_year("m6i.xlarge", "0.2140000000", three_years), product("t3.nano", "0.0057000000")]
+        prices = self.prices([answer(PRICE_LIST, {"PriceList": products})])
+        for machine_type in ("m6i.xlarge", "t3.nano", "m5.large"):
+            with self.assertRaisesRegex(PriceNotFound, f"^no 1-year price for {machine_type} in eu-west-1$"):
+                prices.committed("eu-west-1", machine_type, System.LINUX)
+
+    def test_a_reserved_term_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """The type keeps its price on demand and its other term."""
+        term = reserved("1yr", "standard", "No Upfront", "Hrs", "0.1415600000")
+        odd = reserved("1yr", "standard", "No Upfront", "Hrs", "x")
+        products = [
+            sold_by_the_year("m6i.xlarge", "0.2140000000", odd, {"priceDimensions": {}}, term),
+            sold_by_the_year("m5.large", "0.1070000000", odd),
+        ]
+        prices = self.prices([answer(PRICE_LIST, {"PriceList": products})])
+        self.assertEqual(prices.committed("eu-west-1", "m6i.xlarge", System.LINUX).hourly, 0.14156)
+        self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR, System.LINUX), 0.107)
+        with self.assertRaisesRegex(PriceNotFound, r"^no 1-year price for m5.large in eu-west-1$"):
+            prices.committed("eu-west-1", "m5.large", System.LINUX)

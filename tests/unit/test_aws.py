@@ -790,7 +790,7 @@ class MetricsAndPricesTest(CloudTestCase):
         host, _ = self.host([answer(argv, {"SpotPriceHistory": [entry, nameless]})])
         at = datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc)
         self.assertEqual(
-            AwsCli(host, StartedCommands()).spot_prices("eu-west-1", at),
+            AwsCli(host, StartedCommands()).spot_prices("eu-west-1", "Linux/UNIX", at),
             [SpotPrice("m5.large", "eu-west-1a", 0.035, "t1")],
         )
 

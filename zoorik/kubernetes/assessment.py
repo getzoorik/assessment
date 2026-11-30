@@ -41,7 +41,7 @@ from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spare_machines import SpareMachines
 from zoorik.kubernetes.steps.spot import Spot
-from zoorik.pricing.machines import Capacity, MachinePrices
+from zoorik.pricing.machines import Capacity, MachinePrices, System
 from zoorik.system.workers import parallel
 
 # How each cloud's lines name the scope its clusters are listed in.
@@ -206,7 +206,7 @@ class KubernetesAssessment:
     def _hourly(self, key: PriceKey) -> float:
         """Give one machine type's hourly list price in a region, bought one way."""
         cloud, region, machine_type, capacity = key
-        return self._clouds[cloud].prices.hourly(region, machine_type, capacity)
+        return self._clouds[cloud].prices.hourly(region, machine_type, capacity, System.LINUX)
 
 
 def read_line(cluster: ClusterId, read: ClusterRead) -> str:

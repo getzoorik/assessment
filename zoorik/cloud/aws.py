@@ -83,7 +83,8 @@ METRICS_A_CALL = 100
 QUERIES_LENGTH = 24_000
 # How CloudWatch says it couldn't read a series.
 SERIES_FAILED = ("InternalError", "Forbidden")
-SPOT_PRODUCT = "Linux/UNIX"
+# The term of a 1-year commitment with nothing paid upfront, as the Price List names it.
+ONE_YEAR_TERM = {"LeaseContractLength": "1yr", "OfferingClass": "standard", "PurchaseOption": "No Upfront"}
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
 NITRO_ATTACHMENTS = 28
@@ -275,7 +276,7 @@ Maxima = Union[Mapping[str, float], AssessmentError]
 
 @dataclass(frozen=True)
 class PriceDimension:
-    """One on-demand price of a Price List product: US dollars per unit."""
+    """One price of a Price List product: US dollars per unit."""
 
     usd: float
     unit: str
@@ -283,10 +284,11 @@ class PriceDimension:
 
 @dataclass(frozen=True)
 class PriceProduct:
-    """One product of the AWS Price List, with its on-demand prices."""
+    """One product of the AWS Price List, with its prices on demand and for a year with nothing paid upfront."""
 
     attributes: Mapping[str, str]
     on_demand: Tuple[PriceDimension, ...]
+    one_year: Tuple[PriceDimension, ...]
 
 
 @dataclass(frozen=True)
@@ -473,8 +475,8 @@ class AwsCli:
         items = Record(self._cli.read(argv, PRICE_LIST_TIMEOUT), "aws pricing get-products").texts("PriceList")
         return [product for product in map(_price_item, items) if product is not None]
 
-    def spot_prices(self, region: str, at: datetime) -> List[SpotPrice]:
-        """Read the Linux spot prices of every machine type in each zone of a region, in effect at the time given.
+    def spot_prices(self, region: str, product: str, at: datetime) -> List[SpotPrice]:
+        """Read every machine type's spot prices in each zone of a region, for a product and in effect at a time.
 
         A type with an entry that can't be read has none, since its zones' average could be too low without that one.
         """
@@ -483,7 +485,7 @@ class AwsCli:
             "ec2",
             "describe-spot-price-history",
             "--product-descriptions",
-            SPOT_PRODUCT,
+            product,
             "--start-time",
             utc_text(at),
             "--region",
@@ -726,14 +728,28 @@ def _price_item(text: str) -> Optional[PriceProduct]:
 
 
 def _product(record: Record) -> PriceProduct:
-    """Read one Price List product and its on-demand prices; a product sold only on other terms has none."""
-    terms = record.record("terms").optional_keyed_records("OnDemand")
-    dimensions = (
-        ()
-        if terms is None
-        else tuple(_dimension(dimension) for term in terms for dimension in term.keyed_records("priceDimensions"))
+    """Read one Price List product and its prices; a product sold only on other terms has none.
+
+    A reserved term that can't be read leaves out only itself.
+    """
+    terms = record.record("terms")
+    on_demand = [_dimensions(term) for term in terms.optional_keyed_records("OnDemand") or ()]
+    reserved = listed(terms.optional_keyed_records("Reserved") or (), _one_year).read
+    return PriceProduct(
+        attributes=record.record("product").text_map("attributes"),
+        on_demand=tuple(price for prices in on_demand for price in prices),
+        one_year=tuple(price for prices in reserved for price in prices),
     )
-    return PriceProduct(record.record("product").text_map("attributes"), dimensions)
+
+
+def _one_year(term: Record) -> Tuple[PriceDimension, ...]:
+    """Read a reserved term's prices; a term that isn't for a year with nothing paid upfront has none here."""
+    return _dimensions(term) if term.text_map("termAttributes") == ONE_YEAR_TERM else ()
+
+
+def _dimensions(term: Record) -> Tuple[PriceDimension, ...]:
+    """Read the prices of a Price List term."""
+    return tuple(_dimension(dimension) for dimension in term.keyed_records("priceDimensions"))
 
 
 def _dimension(record: Record) -> PriceDimension:
