@@ -331,6 +331,8 @@ def screen(vm: Vm) -> Tuple[str, ...]:
         red.append(f"run by another Azure service ({service}): it is left to that service")
     if isinstance(vm.limits, AzureLimits) and vm.limits.slots < MIN_VM_SLOTS:
         red.append(f"too few data-disk slots ({vm.limits.slots}): a pool needs {MIN_VM_SLOTS} or more")
+    if isinstance(vm.limits, AzureLimits) and not vm.limits.premium:
+        red.append(f"its size ({vm.size}) takes no premium disks: a pool needs them")
     if isinstance(vm.limits, EbsLimits) and not vm.limits.nitro:
         red.append(f"{vm.size} is an older instance type: a pool needs a Nitro instance type")
     return tuple(red)

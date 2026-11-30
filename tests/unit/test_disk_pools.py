@@ -34,7 +34,7 @@ from zoorik.disks.pools import (
 from zoorik.format import GIB
 from zoorik.pricing.disks import DiskSpec
 
-D8S = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, v2=True)
+D8S = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, premium=True, v2=True)
 NITRO = EbsLimits(slots=21, free_slots=20, uncached_iops=12000, uncached_mbps=312, nitro=True)
 
 
@@ -117,14 +117,14 @@ class AzurePoolTest(unittest.TestCase):
     def test_a_premium_ssd_pool_is_priced_at_its_members_sizes(self) -> None:
         """100 GiB of data on Premium SSD: three 128 GiB members."""
         prices = PricePerGib()
-        limits = AzureLimits(16, 12800, 290, False)
+        limits = AzureLimits(16, 12800, 290, True, False)
         pool = azure_pool(prices, "westeurope", 1, limits, Demand((100 * GIB,), Load(500, 30, 200, 10)))
         self.assertEqual(pool, Pool(384, 384.0))
         self.assertEqual([disk for _, disk in prices.disks], [DiskSpec("Premium_LRS", 128, "", None, None)] * 3)
 
     def test_a_premium_ssd_pool_that_cannot_carry_the_peak_is_overloaded(self) -> None:
         """Three 128 GiB members give 1,500 IOPS; 5,000 x 1.3 is more."""
-        limits = AzureLimits(16, 12800, 290, False)
+        limits = AzureLimits(16, 12800, 290, True, False)
         with self.assertRaisesRegex(Overloaded, f"^{TOO_BUSY}$"):
             azure_pool(PricePerGib(), "westeurope", 1, limits, Demand((100 * GIB,), Load(5000, 30, 200, 10)))
 

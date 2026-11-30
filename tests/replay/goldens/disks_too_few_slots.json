@@ -49,6 +49,7 @@
      "facts_note": "",
      "id": "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-small",
      "limits": {
+      "premium": true,
       "slots": 4,
       "uncached_iops": 3750,
       "uncached_mbps": 85,

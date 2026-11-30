@@ -60,7 +60,13 @@ def azure_limits(vm: Vm, skus: RegionSkus) -> Optional[AzureLimits]:
     slots = None if sku is None else sku.max_data_disks
     if sku is None or slots is None:
         return None
-    return AzureLimits(slots, positive(sku.uncached_iops), positive(sku.uncached_mbps), v2_offered(vm, skus))
+    return AzureLimits(
+        slots=slots,
+        uncached_iops=positive(sku.uncached_iops),
+        uncached_mbps=positive(sku.uncached_mbps),
+        premium=sku.premium_io is True,
+        v2=v2_offered(vm, skus),
+    )
 
 
 def v2_offered(vm: Vm, skus: RegionSkus) -> bool:

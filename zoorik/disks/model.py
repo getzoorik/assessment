@@ -77,6 +77,8 @@ class AzureLimits:
     # The size's uncached disk IOPS and MB/s; None where it lists none.
     uncached_iops: Optional[int]
     uncached_mbps: Optional[int]
+    # The size takes premium disks: Premium SSD and Premium SSD v2.
+    premium: bool
     v2: bool
 
 

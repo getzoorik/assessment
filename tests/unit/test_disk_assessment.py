@@ -54,7 +54,7 @@ GIB = 2**30
 REGION = "westeurope"
 KERNEL = "5.15.0-1057-azure"
 # A VM size of 16 data-disk slots in no zone, so its pool goes on Premium SSD.
-PREMIUM_SSD = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, v2=False)
+PREMIUM_SSD = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, premium=True, v2=False)
 CLUSTER_NODES = "could not tell which VMs are cluster nodes: access denied"
 NO_LIMITS = "VM size limits not readable: access denied"
 UNMEASURED = "metrics not readable: access denied"
@@ -173,7 +173,7 @@ class ScreenTest(unittest.TestCase):
     """screen and unreachable."""
 
     def test_what_the_cloud_reports_can_rule_a_pool_out(self) -> None:
-        """Not Linux, run by another service, too few slots, or an older instance type."""
+        """Not Linux, run by another service, too few slots, no premium disks, or an older instance type."""
         xen = EbsLimits(slots=21, free_slots=20, uncached_iops=6000, uncached_mbps=93, nitro=False)
         cases = [
             (replace(vm("vm-one"), os_type="Windows"), "Windows VM: not estimated by this assessment yet"),
@@ -183,8 +183,12 @@ class ScreenTest(unittest.TestCase):
                 "run by another Azure service (Databricks): it is left to that service",
             ),
             (
-                replace(vm("vm-one"), limits=AzureLimits(4, 3750, 85, True)),
+                replace(vm("vm-one"), limits=AzureLimits(4, 3750, 85, True, True)),
                 "too few data-disk slots (4): a pool needs 8 or more",
+            ),
+            (
+                replace(vm("vm-one"), size="Standard_D8_v5", limits=replace(PREMIUM_SSD, premium=False)),
+                "its size (Standard_D8_v5) takes no premium disks: a pool needs them",
             ),
             (
                 replace(vm("i-01"), cloud=AWS, size="m4.xlarge", limits=xen),
@@ -399,7 +403,7 @@ class AssessTest(unittest.TestCase):
     def test_too_few_free_slots_leave_no_room_for_the_pool(self) -> None:
         """Seven disks on an 8-slot VM leave one slot, which is held spare."""
         data = [attached(lun, disk(f"data-{lun}")) for lun in range(7)]
-        machine = replace(vm("vm-one", *data), limits=AzureLimits(8, 12800, 290, False))
+        machine = replace(vm("vm-one", *data), limits=AzureLimits(8, 12800, 290, True, False))
         prices = {f"data-{lun}": 130.0 for lun in range(7)}
         result = self.assess(machine, guest({0: ("/data",)}, {"/data": 100}), prices, {"data-0": busy(100)})
         self.assertEqual((result.reasons, result.saving), ((NO_SLOTS,), None))

@@ -23,7 +23,8 @@ def premium_v2(zones: Tuple[str, ...] = ("1", "2", "3"), offered: bool = True) -
     return ComputeSku("disks", "PremiumV2_LRS", None, {}, frozenset(zones), offered, frozenset())
 
 
-D8S = size({"MaxDataDiskCount": "16", "UncachedDiskIOPS": "12800", "UncachedDiskBytesPerSecond": "290000000"})
+SLOTS_AND_SPEEDS = {"MaxDataDiskCount": "16", "UncachedDiskIOPS": "12800", "UncachedDiskBytesPerSecond": "290000000"}
+D8S = size({**SLOTS_AND_SPEEDS, "PremiumIO": "True"})
 
 
 def region(*sizes: ComputeSku, v2: Optional[ComputeSku] = None) -> RegionSkus:
@@ -41,7 +42,7 @@ class AzureLimitsTest(unittest.TestCase):
 
     def test_a_size_listed_in_the_region_gives_its_slots_and_speeds(self) -> None:
         """The size is found whatever the case of its name; bytes a second become MB/s of 10^6 bytes."""
-        expected = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, v2=True)
+        expected = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, premium=True, v2=True)
         self.assertEqual(azure_limits(vm(), region(D8S, v2=premium_v2())), expected)
         self.assertEqual(azure_limits(vm("STANDARD_D8S_V5"), region(D8S, v2=premium_v2())), expected)
 
@@ -53,7 +54,14 @@ class AzureLimitsTest(unittest.TestCase):
     def test_a_speed_listed_as_zero_is_not_known(self) -> None:
         """An uncached limit of 0 is no limit at all."""
         listed = size({"MaxDataDiskCount": "16", "UncachedDiskIOPS": "0"})
-        self.assertEqual(azure_limits(vm(), region(listed)), AzureLimits(16, None, None, False))
+        self.assertEqual(azure_limits(vm(), region(listed)), AzureLimits(16, None, None, False, False))
+
+    def test_a_size_takes_premium_disks_only_when_azure_says_so(self) -> None:
+        """PremiumIO is True, as for D8s v5; False, as for D8 v5; or not listed."""
+        for listed, premium in (({"PremiumIO": "True"}, True), ({"PremiumIO": "False"}, False), ({}, False)):
+            with self.subTest(listed):
+                expected = AzureLimits(16, 12800, 290, premium, False)
+                self.assertEqual(azure_limits(vm(), region(size({**SLOTS_AND_SPEEDS, **listed}))), expected)
 
     def test_premium_ssd_v2_goes_where_the_vm_runs(self) -> None:
         """In the VM's zone; without a zone, only in the regions that take nonzonal disks, where it is offered."""

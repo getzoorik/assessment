@@ -87,6 +87,7 @@
      "facts_note": "",
      "id": "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-one",
      "limits": {
+      "premium": true,
       "slots": 16,
       "uncached_iops": 12800,
       "uncached_mbps": 290,
@@ -137,6 +138,7 @@
      "facts_note": "",
      "id": "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-two",
      "limits": {
+      "premium": true,
       "slots": 16,
       "uncached_iops": 12800,
       "uncached_mbps": 290,
