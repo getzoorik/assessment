@@ -208,14 +208,13 @@ class ReadMethodTest(unittest.TestCase):
                 self.assertEqual(result.clusters, ())
 
     def test_each_eks_cluster_not_read_is_named_with_why(self) -> None:
-        """A status other than ACTIVE, node groups that can't be read and an API server out of reach are named."""
+        """A status other than ACTIVE and an API server out of reach are named."""
         result = result_of("eks-named")
         reasons = {named.name: named.reason for named in result.not_assessed}
         self.assertEqual(
             reasons,
             {
                 "cluster-creating": "the cluster's status is CREATING",
-                "cluster-groups": "could not read its node groups: access denied",
                 "cluster-private": PRIVATE_ENDPOINT,
                 "cluster-public": UNREACHABLE,
             },
@@ -261,3 +260,13 @@ class NodeKindsTest(unittest.TestCase):
         self.assertEqual((cluster.today, cluster.after, cluster.not_machines), (379, 58, 1))
         shares = {each.name: each.share for each in cluster.workloads}
         self.assertEqual(shares, {"report": 0, "tools": 0, "web": 150, "worker": 98})
+
+    def test_where_the_instances_are_refused_only_the_node_that_needs_its_own_has_no_price(self) -> None:
+        """The self-managed node is named with the reason; the rest go from 379 - 29 = 350 to the spot machine's 29."""
+        cluster = only_cluster("eks-instances-refused")
+        unpriced = [(line.kind, line.pool, line.note) for line in cluster.lines if line.hourly is None]
+        self.assertEqual(unpriced, [("node", "self-1", "could not read its EC2 instance: access denied")])
+        self.assertEqual((cluster.today, cluster.after), (350, 29))
+        self.assertEqual(
+            [(step.before, step.after) for step in cluster.steps][1:4], [(350, 248), (248, 175), (175, 29)]
+        )

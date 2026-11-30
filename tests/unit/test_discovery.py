@@ -1,16 +1,23 @@
 """The clusters each cloud lists, and how each is read, decided from its settings."""
 
-from typing import Dict, Optional, Sequence
+import unittest
+from typing import Dict, Mapping, Optional, Sequence
+from unittest import mock
 
-from tests.replay.scenarios import AZURE_SCOPE, SUB
+from tests.replay.scenarios import ACCOUNT, AZURE_SCOPE, EU, SUB
 from tests.unit.clis import CloudTestCase, answer, az
+from tests.unit.test_collect import INSTANCES, karpenter, managed, node, provider, snapshot
+from zoorik.cloud.aws import AwsCli, EksCluster
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.keys import AZURE
 from zoorik.cloud.started import StartedCommands
+from zoorik.errors import AccessDenied
 from zoorik.kubectl.direct import DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
-from zoorik.kubernetes.discovery import NO_NAME, STOPPED_REASON, AksDirect, AksSource, Found, Readers
-from zoorik.kubernetes.model import NotAssessed
+from zoorik.kubectl.objects import Node
+from zoorik.kubectl.usage import SampleWindow
+from zoorik.kubernetes.discovery import NO_NAME, STOPPED_REASON, AksDirect, AksSource, EksDirect, Found, Readers
+from zoorik.kubernetes.model import ClusterRead, NotAssessed
 
 
 def record(name: Optional[str], location: Optional[str] = "westeurope", **changes: object) -> Dict[str, object]:
@@ -81,3 +88,46 @@ class AksSourceTest(CloudTestCase):
     def test_a_subscription_is_empty_when_it_lists_no_record_at_all(self) -> None:
         """A subscription that lists only a record that can't be read has a cluster; one that lists none has not."""
         self.assertEqual([self.found(records).empty for records in ([], [record("cluster-odd", None)])], [1, 0])
+
+
+class EksDirectTest(unittest.TestCase):
+    """EksDirect."""
+
+    def setUp(self) -> None:
+        """Answer the region's instances with INSTANCES."""
+        self.cli = mock.create_autospec(AwsCli, instance=True)
+        self.cli.instances.return_value = INSTANCES
+
+    def read(self, *nodes: Node) -> ClusterRead:
+        """Read a cluster of nodes."""
+        api = mock.create_autospec(DirectKubeApi, instance=True)
+        api.read.return_value = snapshot(nodes)
+        readers = Readers(direct=lambda config: api, invoke=mock.Mock())
+        record = EksCluster(EU, "cluster-one", "ACTIVE", public_endpoint=True)
+        return EksDirect(self.cli, ACCOUNT, record, readers).read(SampleWindow(0))
+
+    def test_the_instances_are_read_only_for_a_node_whose_labels_leave_out_its_pool_or_how_it_is_bought(self) -> None:
+        """A managed node group's labels and Karpenter's say both, and a Fargate node has no instance."""
+        marked = (
+            node("od-0", managed("ng-od", "ON_DEMAND")),
+            node("karp-0", karpenter("default", "spot")),
+            node("fargate-ip-10-0-0-1", {"eks.amazonaws.com/compute-type": "fargate"}),
+        )
+        self.assertEqual(self.read(*marked).instances, {})
+        self.cli.instances.assert_not_called()
+        unmarked: Mapping[str, Dict[str, str]] = {
+            "no pool": {},
+            "a node group, not how it is bought": managed("ng-hand", None),
+            "a NodePool, not how it is bought": karpenter("default", None),
+        }
+        for name, labels in unmarked.items():
+            with self.subTest(name):
+                read = self.read(*marked, node("odd-0", labels, provider(1)))
+                self.assertEqual(read.instances, {each.id: each for each in INSTANCES})
+
+    def test_a_cluster_whose_instances_cant_be_read_is_still_read(self) -> None:
+        """It has the reason in place of its region's instances."""
+        self.cli.instances.side_effect = AccessDenied("access denied")
+        read = self.read(node("self-1", {}, provider(1)))
+        self.assertEqual(read.instances, "could not read its EC2 instance: access denied")
+        self.assertEqual([each.name for each in read.snapshot.nodes], ["self-1"])

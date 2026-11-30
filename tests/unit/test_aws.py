@@ -17,7 +17,6 @@ from zoorik.cloud.aws import (
     Ec2Instance,
     EksCluster,
     Invocation,
-    NodeGroup,
     PriceDimension,
     SpotPrice,
 )
@@ -28,19 +27,6 @@ from zoorik.errors import AccessDenied, NotSignedIn, UnexpectedResponse
 SIGNED_OUT = 'Unable to locate credentials. You can configure credentials by running "aws configure".'
 IDENTITY = aws("sts", "get-caller-identity", "--region", "us-east-1")
 REGIONS = aws("ec2", "describe-regions", "--query", "Regions[].RegionName", "--region", "us-east-1")
-
-
-def node_group(name: str, **changes: object) -> Dict[str, object]:
-    """Make one answer of aws eks describe-nodegroup, with changes."""
-    record: Dict[str, object] = {
-        "nodegroupName": name,
-        "capacityType": "ON_DEMAND",
-        "instanceTypes": ["m5.large"],
-        "amiType": "AL2023_x86_64_STANDARD",
-        "scalingConfig": {"minSize": 1, "maxSize": 3, "desiredSize": 2},
-    }
-    record.update(changes)
-    return {"nodegroup": record}
 
 
 def instance(instance_id: str, **changes: object) -> Dict[str, object]:
@@ -98,7 +84,7 @@ class ScopeTest(CloudTestCase):
 
 
 class EksTest(CloudTestCase):
-    """EKS clusters and node groups."""
+    """EKS clusters."""
 
     def test_cluster_names_are_read_once_per_region(self) -> None:
         """A region's clusters are listed once, sorted, however many times they are asked for."""
@@ -136,36 +122,6 @@ class EksTest(CloudTestCase):
         )
         with self.assertRaisesRegex(UnexpectedResponse, r"cluster\.resourcesVpcConfig is missing"):
             AwsCli(host, StartedCommands()).cluster("eu-west-1", "cluster-one")
-
-    def test_node_groups_are_read_in_name_order(self) -> None:
-        """Each node group is described, in name order, with its capacity type."""
-
-        def describe(name: str) -> List[str]:
-            return aws(
-                "eks",
-                "describe-nodegroup",
-                "--cluster-name",
-                "cluster-one",
-                "--nodegroup-name",
-                name,
-                "--region",
-                "eu-west-1",
-            )
-
-        host, _ = self.host(
-            [
-                answer(
-                    aws("eks", "list-nodegroups", "--cluster-name", "cluster-one", "--region", "eu-west-1"),
-                    {"nodegroups": ["spot", "general"]},
-                ),
-                answer(describe("general"), node_group("general")),
-                answer(describe("spot"), node_group("spot", capacityType="SPOT")),
-            ]
-        )
-        self.assertEqual(
-            AwsCli(host, StartedCommands()).node_groups("eu-west-1", "cluster-one"),
-            [NodeGroup("general", "ON_DEMAND"), NodeGroup("spot", "SPOT")],
-        )
 
     def test_the_kubeconfig_goes_to_the_clusters_own_file(self) -> None:
         """update-kubeconfig writes the cluster's kubeconfig in the temporary folder."""

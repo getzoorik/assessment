@@ -102,15 +102,6 @@ class EksCluster:
 
 
 @dataclass(frozen=True)
-class NodeGroup:
-    """One managed node group of an EKS cluster."""
-
-    name: str
-    # ON_DEMAND, SPOT or CAPACITY_BLOCK.
-    capacity_type: str
-
-
-@dataclass(frozen=True)
 class AttachedVolume:
     """An EBS volume attached to an instance, and the device name it is attached at."""
 
@@ -129,7 +120,7 @@ class Ec2Instance:
     platform: Optional[str]
     # None for an untagged instance.
     tags: Optional[Mapping[str, str]]
-    # spot or scheduled; AWS leaves it out for an on-demand instance.
+    # Such as spot or capacity-block; AWS leaves it out for an on-demand instance.
     lifecycle: Optional[str]
     root_device: str
     volumes: Tuple[AttachedVolume, ...]
@@ -265,12 +256,6 @@ class AwsCli:
             status=record.text("status"),
             public_endpoint=network.flag("endpointPublicAccess"),
         )
-
-    def node_groups(self, region: str, cluster: str) -> List[NodeGroup]:
-        """Read the managed node groups of one EKS cluster."""
-        argv = ["aws", "eks", "list-nodegroups", "--cluster-name", cluster, "--region", region]
-        names = Record(self._cli.read(argv), "aws eks list-nodegroups").texts("nodegroups")
-        return [self._node_group(region, cluster, name) for name in sorted(names)]
 
     def write_kubeconfig(self, region: str, cluster: str) -> str:
         """Write the cluster's kubeconfig to the run's temporary folder, and give its path."""
@@ -414,13 +399,6 @@ class AwsCli:
             )
             for entry in history
         ]
-
-    def _node_group(self, region: str, cluster: str, name: str) -> NodeGroup:
-        """Read one managed node group's record."""
-        argv = ["aws", "eks", "describe-nodegroup", "--cluster-name", cluster, "--nodegroup-name", name]
-        answer = self._cli.read([*argv, "--region", region])
-        record = Record(answer, "aws eks describe-nodegroup").record("nodegroup")
-        return NodeGroup(name=record.text("nodegroupName"), capacity_type=record.text("capacityType"))
 
     def _read_cluster_names(self, region: str) -> Tuple[str, ...]:
         """Read the names of a region's EKS clusters."""

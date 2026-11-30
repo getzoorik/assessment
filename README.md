@@ -57,7 +57,7 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
   - a stopped cluster, and one whose record can't be read, is named as not assessed.
 - **EKS,** from `aws eks list-clusters` in each region:
   - an active cluster is read with kubectl, through the kubeconfig `aws eks update-kubeconfig` writes to a temporary file;
-  - a cluster in any other state, or whose node groups can't be read, is named as not assessed;
+  - a cluster in any other state is named as not assessed;
   - a cluster whose API server doesn't answer is named as not assessed. When its endpoint is private only, the reason says to run the assessment from inside its VPC.
 
 In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges, HorizontalPodAutoscalers and PodDisruptionBudgets. It keeps only these fields:
@@ -76,7 +76,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **Usage,** with `kubectl top pods -A --containers`: one sample at the start, then one every 30 seconds for the sample window (5 minutes, or `--sample-minutes`). It keeps each container's peak.
 
-**Self-managed EKS nodes:** `aws ec2 describe-instances` gives each node's Auto Scaling group and whether it runs on spot.
+**EKS nodes whose labels don't give their pool or how they are bought** (self-managed nodes): `aws ec2 describe-instances` gives each one's Auto Scaling group and whether it runs on spot.
 
 **Machine types,** for each region with a node pool whose type may change (step 3): for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk and Ultra Disk support, data-disk slots and zones), without those whose record can't be read; for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, GPUs, network interfaces and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
 
@@ -214,7 +214,7 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 
 **AWS:**
 - `ec2:DescribeRegions`;
-- for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `eks:ListNodegroups`, `eks:DescribeNodegroup`, `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
+- for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
 - for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricStatistics`;
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
@@ -239,7 +239,7 @@ kubectl create clusterrolebinding zoorik-assess-read --clusterrole=zoorik-assess
 
 Each cluster's saving is worked out in steps. Each step works on what the step before left.
 
-**Machines and pools.** Each node belongs to the pool that provisions it: its Karpenter NodePool, its AKS node pool, its EKS managed node group, or else its Auto Scaling group. Its machine type, zone, CPU architecture and operating system come from its labels, and so does whether it runs on spot; for an EKS managed node group that comes from the group's record, and for a node of an Auto Scaling group from its EC2 instance. An AKS pool is a system pool when any of its nodes' labels says so. Fargate nodes, virtual nodes and the nodes AKS hosts in a subscription of its own (the managed system nodes of AKS Automatic) are not machines: they are counted, and their pods are left out.
+**Machines and pools.** Each node belongs to the pool that provisions it: its Karpenter NodePool, its AKS node pool, its EKS managed node group, or else its Auto Scaling group. Its machine type, zone, CPU architecture and operating system come from its labels, and whether it runs on spot from its labels or, for an EKS node whose labels don't say, from its EC2 instance. An AKS pool is a system pool when any of its nodes' labels says so. Fargate nodes, virtual nodes and the nodes AKS hosts in a subscription of its own (the managed system nodes of AKS Automatic) are not machines: they are counted, and their pods are left out.
 
 **Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead. These pods keep their machines:
 - a pod with no controller, since nothing would recreate it;
@@ -304,7 +304,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 6;
 - **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 6, the average over the region's zones of each zone's latest spot price.
 
-Only Linux machines are priced. A machine whose labels don't give its type, or whose pool doesn't say whether it runs on spot, is not priced, with the reason.
+Only Linux machines are priced. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
 
 **Usage:**
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.

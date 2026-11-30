@@ -3,13 +3,14 @@
 A node's pool is its Karpenter NodePool, its AKS node pool or its EKS managed node group; an EKS node none of them
 label belongs to its Auto Scaling group. Fargate, virtual and AKS-hosted nodes are not machines: they are counted, and
 their pods left out. A machine's type, zone, CPU architecture and OS come from its labels, and so does how it is bought;
-for an EKS managed node group that comes from the group's record, and for a node no provisioner labels from its EC2
-instance. A pod's workload is the top controller found above it.
+what an EKS node's labels leave out of its pool and of how it is bought, its EC2 instance says. A pod's workload is the
+top controller found above it.
 """
 
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.azure import node_subscription
 from zoorik.cloud.keys import AWS
 from zoorik.kubectl.objects import Node, OwnerRef, PersistentVolume
@@ -35,7 +36,10 @@ AGENT_POOL_LABEL = "kubernetes.azure.com/agentpool"
 MODE_LABEL = "kubernetes.azure.com/mode"
 SCALE_SET_PRIORITY_LABEL = "kubernetes.azure.com/scalesetpriority"
 NODE_GROUP_LABEL = "eks.amazonaws.com/nodegroup"
-PROVISIONER_LABELS = (NODE_POOL_LABEL, AGENT_POOL_LABEL, NODE_GROUP_LABEL)
+GROUP_CAPACITY_LABEL = "eks.amazonaws.com/capacityType"
+# Karpenter's labels on a machine whose capacity was reserved on AWS.
+RESERVATION_TYPE_LABEL = "karpenter.k8s.aws/capacity-reservation-type"
+INTERRUPTIBLE_LABEL = "karpenter.k8s.aws/capacity-reservation-interruptible"
 # Fargate nodes and virtual nodes run each pod on capacity of their own, which no pool's machines hold.
 NOT_MACHINES = (("eks.amazonaws.com/compute-type", "fargate"), ("type", "virtual-kubelet"))
 # EC2 tags an Auto Scaling group's instances with its name.
@@ -43,8 +47,17 @@ GROUP_TAG = "aws:autoscaling:groupName"
 LINUX = "linux"
 SYSTEM_MODE = "system"
 SPOT_PRIORITY = "spot"
-NODE_POOL_CAPACITIES = {"spot": Capacity.SPOT, "on-demand": Capacity.REGULAR}
-NODE_GROUP_CAPACITIES = {"SPOT": Capacity.SPOT, "ON_DEMAND": Capacity.REGULAR}
+RESERVED = "reserved"
+CAPACITY_BLOCK = "capacity-block"
+INTERRUPTIBLE = "interruptible"
+# What the labels of Karpenter and of EKS managed node groups say. A machine on reserved capacity is billed on demand.
+CAPACITIES = {
+    "spot": Capacity.SPOT,
+    "on-demand": Capacity.REGULAR,
+    RESERVED: Capacity.REGULAR,
+    "SPOT": Capacity.SPOT,
+    "ON_DEMAND": Capacity.REGULAR,
+}
 # EC2 leaves InstanceLifecycle out for an on-demand instance.
 LIFECYCLES = {None: Capacity.REGULAR, "spot": Capacity.SPOT}
 # A pool's kind names what provisions its machines.
@@ -53,6 +66,7 @@ AGENT_POOL = "node pool"
 NODE_GROUP = "node group"
 SCALING_GROUP = "Auto Scaling group"
 LONE_NODE = "node"
+NO_INSTANCE = "its EC2 instance was not found"
 # A pod no controller would recreate is its own workload.
 BARE = "Pod"
 TOP_KINDS = ("ReplicaSet", "Job")
@@ -102,9 +116,25 @@ def not_machine(cluster: ClusterId, node: Node) -> bool:
     return fargate_or_virtual(node) or subscription not in (None, cluster.account.lower())
 
 
+def bought(labels: Mapping[str, str]) -> Optional[str]:
+    """Give what a machine's labels say of how it is bought; None when they leave it or its pool out.
+
+    Karpenter calls a machine of a Capacity Block or of an interruptible reservation reserved too. Neither is billed on
+    demand, so each has a name of its own.
+    """
+    if NODE_POOL_LABEL not in labels:
+        return labels.get(GROUP_CAPACITY_LABEL) if NODE_GROUP_LABEL in labels else None
+    value = labels.get(CAPACITY_LABEL)
+    if value == RESERVED and labels.get(RESERVATION_TYPE_LABEL) == CAPACITY_BLOCK:
+        return CAPACITY_BLOCK
+    if value == RESERVED and labels.get(INTERRUPTIBLE_LABEL) == "true":
+        return INTERRUPTIBLE
+    return value
+
+
 def unmarked(node: Node) -> bool:
-    """Tell whether a machine carries no provisioner's label, so only its EC2 instance can name its pool."""
-    return not fargate_or_virtual(node) and not any(label in node.labels for label in PROVISIONER_LABELS)
+    """Tell whether an EKS machine's labels leave out its pool or how it is bought, so its EC2 instance says."""
+    return not fargate_or_virtual(node) and bought(node.labels) is None
 
 
 def instance_id(node: Node) -> Optional[str]:
@@ -112,62 +142,67 @@ def instance_id(node: Node) -> Optional[str]:
     return None if node.provider_id is None else node.provider_id.rsplit("/", 1)[-1]
 
 
-def priced_or_why(kind: str, value: Optional[str], capacity: Optional[Capacity]) -> str:
+def priced_or_why(value: Optional[str], capacity: Optional[Capacity]) -> str:
     """Say why a machine bought some way has no price; "" when its capacity is known."""
     if capacity is not None:
         return ""
-    return f"its {kind} doesn't say how it is bought" if value is None else f"{value} capacity is not priced"
+    return "its node doesn't say how it is bought" if value is None else f"{value} capacity is not priced"
 
 
 class Memberships:
-    """Finds each node's pool from its labels and the cloud's records."""
+    """Finds each node's pool from its labels and, on EKS, from its EC2 instance."""
 
     def __init__(self, cloud: str, read: ClusterRead) -> None:
-        """Look nodes up in read's records, by the rules of cloud."""
+        """Look nodes up in read's instances, by the rules of cloud."""
         self._cloud = cloud
-        self._node_groups = {group.name: group for group in read.node_groups}
-        self._instances = {instance.id: instance for instance in read.instances}
+        self._instances = read.instances
 
     def of(self, node: Node) -> Membership:
         """Give a machine's pool, by the first provisioner whose label it carries."""
+        if self._cloud == AWS:
+            return self._eks(node)
         labels = node.labels
         if NODE_POOL_LABEL in labels:
             return node_pool(labels)
         if AGENT_POOL_LABEL in labels:
             return agent_pool(labels)
-        if NODE_GROUP_LABEL in labels:
-            return self._node_group(labels[NODE_GROUP_LABEL])
-        if self._cloud == AWS:
-            return self._instance(node)
         return Membership(LONE_NODE, node.name, False, None, "its node names no node pool")
 
-    def _node_group(self, name: str) -> Membership:
-        """Give an EKS node's managed node group, from its record."""
-        group = self._node_groups.get(name)
-        if group is None:
-            return Membership(NODE_GROUP, name, False, None, "its node group is not in the cluster's record")
-        capacity = NODE_GROUP_CAPACITIES.get(group.capacity_type)
-        return Membership(NODE_GROUP, name, False, capacity, priced_or_why("node group", group.capacity_type, capacity))
+    def _eks(self, node: Node) -> Membership:
+        """Give an EKS machine's pool and how it is bought; what its labels leave out, its EC2 instance says."""
+        labels = node.labels
+        kind, name = LONE_NODE, node.name
+        if NODE_POOL_LABEL in labels:
+            kind, name = NODE_POOL, labels[NODE_POOL_LABEL]
+        elif NODE_GROUP_LABEL in labels:
+            kind, name = NODE_GROUP, labels[NODE_GROUP_LABEL]
+        value = bought(labels)
+        if value is not None:
+            capacity = CAPACITIES.get(value)
+            return Membership(kind, name, False, capacity, priced_or_why(value, capacity))
+        instance = self._instance(node)
+        if isinstance(instance, str):
+            return Membership(kind, name, False, None, instance)
+        group = None if instance.tags is None else instance.tags.get(GROUP_TAG)
+        if kind == LONE_NODE and group is not None:
+            kind, name = SCALING_GROUP, group
+        capacity = LIFECYCLES.get(instance.lifecycle)
+        return Membership(kind, name, False, capacity, priced_or_why(instance.lifecycle, capacity))
 
-    def _instance(self, node: Node) -> Membership:
-        """Give a self-managed EKS node's Auto Scaling group, or the node alone, from its EC2 instance."""
+    def _instance(self, node: Node) -> Union[Ec2Instance, str]:
+        """Find an EKS machine's EC2 instance, or say why it isn't known."""
+        if isinstance(self._instances, str):
+            return self._instances
         key = instance_id(node)
         instance = None if key is None else self._instances.get(key)
-        if instance is None:
-            return Membership(LONE_NODE, node.name, False, None, "its EC2 instance was not found")
-        capacity = LIFECYCLES.get(instance.lifecycle)
-        note = priced_or_why("instance", instance.lifecycle, capacity)
-        group = None if instance.tags is None else instance.tags.get(GROUP_TAG)
-        if group is None:
-            return Membership(LONE_NODE, node.name, False, capacity, note)
-        return Membership(SCALING_GROUP, group, False, capacity, note)
+        return NO_INSTANCE if instance is None else instance
 
 
 def node_pool(labels: Mapping[str, str]) -> Membership:
-    """Give a Karpenter node's NodePool, bought as its capacity-type label says."""
-    value = labels.get(CAPACITY_LABEL)
-    capacity = None if value is None else NODE_POOL_CAPACITIES.get(value)
-    return Membership(NODE_POOL, labels[NODE_POOL_LABEL], False, capacity, priced_or_why("node", value, capacity))
+    """Give an AKS machine's Karpenter NodePool, bought as its capacity-type label says."""
+    value = bought(labels)
+    capacity = None if value is None else CAPACITIES.get(value)
+    return Membership(NODE_POOL, labels[NODE_POOL_LABEL], False, capacity, priced_or_why(value, capacity))
 
 
 def agent_pool(labels: Mapping[str, str]) -> Membership:

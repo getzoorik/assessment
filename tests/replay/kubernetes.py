@@ -462,24 +462,6 @@ def eks_cluster(name: str, status: str = "ACTIVE", public: bool = True) -> Call:
     return aws_call(["eks", "describe-cluster", "--name", name, "--region", EU], {"cluster": record})
 
 
-def node_groups(cluster: str, groups: Sequence[Tuple[str, str]]) -> List[Call]:
-    """Make a cluster's managed node groups of m6i.large machines: each one's name and capacity type."""
-    names = [name for name, _ in groups]
-    calls = [aws_call(["eks", "list-nodegroups", "--cluster-name", cluster, "--region", EU], {"nodegroups": names})]
-    for name, capacity in groups:
-        record = {
-            "nodegroupName": name,
-            "capacityType": capacity,
-            "instanceTypes": ["m6i.large"],
-            "amiType": "AL2023_x86_64_STANDARD",
-            # Its autoscaler's minimum, which the steps don't keep.
-            "scalingConfig": {"minSize": 2, "maxSize": 4, "desiredSize": 2},
-        }
-        args = ["eks", "describe-nodegroup", "--cluster-name", cluster, "--nodegroup-name", name, "--region", EU]
-        calls.append(aws_call(args, {"nodegroup": record}))
-    return calls
-
-
 def update_kubeconfig(cluster: str) -> Call:
     """Make aws eks update-kubeconfig writing a cluster's kubeconfig in the run's temporary folder."""
     args = ["eks", "update-kubeconfig", "--name", cluster, "--kubeconfig", kubeconfig("eks", EU, cluster)]
@@ -687,6 +669,21 @@ def aws_scenario(name: str, calls: Sequence[Call], regions: Sequence[str] = (EU,
 # ---------------------------------------------------------------- EKS scenarios
 
 
+def node_kinds_calls(instances: Call, window: SampleWindow = WINDOW) -> List[Call]:
+    """Make the answers for an EKS cluster with a node of each kind, with instances the answer for the region's."""
+    name = "cluster-eks"
+    return [
+        cluster_list([name]),
+        eks_cluster(name),
+        update_kubeconfig(name),
+        *direct_calls(node_kinds(window), kubeconfig=kubeconfig("eks", EU, name)),
+        instances,
+        instance_types(*EC2_TYPES),
+        type_offerings(),
+        *ec2_prices(),
+    ]
+
+
 def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> KubernetesScenario:
     """Read an EKS cluster with kubectl: managed on-demand and spot groups, a self-managed group, Karpenter and Fargate.
 
@@ -696,46 +693,41 @@ def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -
     $73, so $277 goes to $204. Each other pool is on the cheapest type that holds its pods; the spot pools compare
     candidates at spot prices. Step 4: the pods ask 2030m in all, and the two spot machines left, the cheapest per
     share, hold them in their room, so burst and apps-on-demand go: $204 to $58. The Fargate node is counted, and its
-    pod left out. Only the self-managed node carries no provisioner's label, so the region's instances are read for it:
-    it is spot, in the Auto Scaling group workers-self. The region's other instances are others.
+    pod left out. Only the self-managed node's labels leave out its pool and how it is bought, so the region's instances
+    are read for it: it is spot, in the Auto Scaling group workers-self. The region's other instances are others.
     """
-    name = "cluster-eks"
     worker = {
         **instance(1, "m6i.large", [], {"aws:autoscaling:groupName": "workers-self"}),
         "InstanceLifecycle": "spot",
     }
-    calls = [
-        cluster_list([name]),
-        eks_cluster(name),
-        *node_groups(name, [("apps-on-demand", "ON_DEMAND"), ("apps-spot", "SPOT")]),
-        update_kubeconfig(name),
-        *direct_calls(node_kinds(window), kubeconfig=kubeconfig("eks", EU, name)),
-        aws_call(instances_args(EU), {"Reservations": [{"ReservationId": "r-01", "Instances": [worker, *others]}]}),
-        instance_types(*EC2_TYPES),
-        type_offerings(),
-        *ec2_prices(),
-    ]
-    return aws_scenario("eks-node-kinds", calls)
+    found = aws_call(instances_args(EU), {"Reservations": [{"ReservationId": "r-01", "Instances": [worker, *others]}]})
+    return aws_scenario("eks-node-kinds", node_kinds_calls(found, window))
+
+
+def eks_instances_refused() -> KubernetesScenario:
+    """Read the same cluster where its region's instances are refused: only the self-managed node has no price.
+
+    It is named with the reason and takes no part, so its $29 and its pod are left out: the cluster costs $379 - 29 =
+    $350. Each managed group drops a machine, $73 and $29, and burst moves to an m6i.large, $73: $350 to $175. The other
+    four pods ask 1780m in all, which the spot machine left holds, so burst and apps-on-demand go: $175 to $29.
+    """
+    return aws_scenario("eks-instances-refused", node_kinds_calls(aws_failure(instances_args(EU), REFUSED_AWS)))
 
 
 def eks_named() -> KubernetesScenario:
     """Name each EKS cluster the run can't read, with the reason, and the region whose cluster list is refused.
 
-    cluster-creating is not ACTIVE yet, and cluster-groups' node groups can't be read. The API servers of
-    cluster-private and cluster-public don't answer from here; cluster-private's endpoint is private only.
+    cluster-creating is not ACTIVE yet. The API servers of cluster-private and cluster-public don't answer from here;
+    cluster-private's endpoint is private only.
     """
-    names = ["cluster-creating", "cluster-groups", "cluster-private", "cluster-public"]
+    names = ["cluster-creating", "cluster-private", "cluster-public"]
     calls = [
         cluster_list(names),
         eks_cluster("cluster-creating", status="CREATING"),
-        eks_cluster("cluster-groups"),
-        aws_failure(["eks", "list-nodegroups", "--cluster-name", "cluster-groups", "--region", EU], REFUSED_AWS),
         eks_cluster("cluster-private", public=False),
-        *node_groups("cluster-private", []),
         update_kubeconfig("cluster-private"),
         unreachable("cluster-private"),
         eks_cluster("cluster-public"),
-        *node_groups("cluster-public", []),
         update_kubeconfig("cluster-public"),
         unreachable("cluster-public"),
         aws_failure(["eks", "list-clusters", "--region", US], REFUSED_AWS),
@@ -756,5 +748,6 @@ SCENARIOS = (
     aks_entra_without_kubelogin(),
     aks_list_refused(),
     eks_node_kinds(),
+    eks_instances_refused(),
     eks_named(),
 )

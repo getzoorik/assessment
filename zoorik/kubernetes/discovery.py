@@ -5,14 +5,14 @@ API server is private, or limited to authorized IP ranges, is read through az ak
 when command invoke is turned off for it, or under --no-invoke. Any other cluster is read with kubectl, through the
 kubeconfig az aks get-credentials writes in the run's temporary folder; with Entra ID sign-in, kubelogin converts it
 first. EKS, per enabled region: an ACTIVE cluster is read with kubectl through the kubeconfig aws eks update-kubeconfig
-writes; any other status is named, and so is a cluster whose node groups can't be read. An EKS API server that doesn't
-answer is named; when its endpoint is private only, the reason says to run this from inside its VPC.
+writes; any other status is named. An EKS API server that doesn't answer is named; when its endpoint is private only,
+the reason says to run this from inside its VPC.
 """
 
 from dataclasses import dataclass
 from typing import Callable, List, Mapping, Protocol, Tuple, Union
 
-from zoorik.cloud.aws import AwsCli, AwsScope, EksCluster, NodeGroup
+from zoorik.cloud.aws import AwsCli, AwsScope, EksCluster
 from zoorik.cloud.azure import AksCluster, AzureCli, AzureScope, region_of
 from zoorik.cloud.fields import Unreadable
 from zoorik.cloud.keys import AWS, AZURE
@@ -104,7 +104,7 @@ class AksDirect:
         """Write the cluster's kubeconfig, then read the cluster with kubectl."""
         path = self.cli.write_kubeconfig(self.record)
         snapshot = self.readers.direct(Kubeconfig(path, self.record.entra_id)).read(window)
-        return ClusterRead(snapshot, (), ())
+        return ClusterRead(snapshot, {})
 
 
 @dataclass(frozen=True)
@@ -121,7 +121,7 @@ class AksInvoke:
 
     def read(self, window: SampleWindow) -> ClusterRead:
         """Read the cluster through command invoke."""
-        return ClusterRead(self.readers.invoke(self.record).read(window), (), ())
+        return ClusterRead(self.readers.invoke(self.record).read(window), {})
 
 
 class AksSource:
@@ -181,7 +181,6 @@ class EksDirect:
     cli: AwsCli
     account: str
     record: EksCluster
-    node_groups: Tuple[NodeGroup, ...]
     readers: Readers
 
     @property
@@ -190,9 +189,8 @@ class EksDirect:
         return ClusterId(AWS, self.account, self.record.region, self.record.name)
 
     def read(self, window: SampleWindow) -> ClusterRead:
-        """Write the cluster's kubeconfig, read it with kubectl, then the instances of nodes no label places."""
-        region = self.record.region
-        path = self.cli.write_kubeconfig(region, self.record.name)
+        """Write the cluster's kubeconfig, read it with kubectl, then its region's instances where a node needs one."""
+        path = self.cli.write_kubeconfig(self.record.region, self.record.name)
         try:
             snapshot = self.readers.direct(Kubeconfig(path, False)).read(window)
         except ApiUnreachable:
@@ -201,12 +199,12 @@ class EksDirect:
                 raise
             raise ApiUnreachable(PRIVATE_ENDPOINT) from None
         if not any(unmarked(node) for node in snapshot.nodes):
-            return ClusterRead(snapshot, self.node_groups, ())
+            return ClusterRead(snapshot, {})
         try:
-            instances = self.cli.instances(region)
+            instances = self.cli.instances(self.record.region)
         except AssessmentError as error:
-            raise type(error)(f"could not read its EC2 instances: {error}") from error
-        return ClusterRead(snapshot, self.node_groups, instances)
+            return ClusterRead(snapshot, f"could not read its EC2 instance: {error}")
+        return ClusterRead(snapshot, {instance.id: instance for instance in instances})
 
 
 class EksSource:
@@ -242,15 +240,11 @@ class EksSource:
         return [self._cluster(region, name) for name in self._cli.cluster_names(region)]
 
     def _cluster(self, region: str, name: str) -> Union[Target, NotAssessed]:
-        """Read one cluster's record and node groups."""
+        """Read one cluster's record."""
         try:
             record = self._cli.cluster(region, name)
         except AssessmentError as error:
             return NotAssessed(AWS, self._scope.account, region, name, f"could not read the cluster: {error}")
         if record.status != ACTIVE:
             return NotAssessed(AWS, self._scope.account, region, name, f"the cluster's status is {record.status}")
-        try:
-            groups = self._cli.node_groups(region, name)
-        except AssessmentError as error:
-            return NotAssessed(AWS, self._scope.account, region, name, f"could not read its node groups: {error}")
-        return EksDirect(self._cli, self._scope.account, record, tuple(groups), self._readers)
+        return EksDirect(self._cli, self._scope.account, record, self._readers)

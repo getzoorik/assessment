@@ -2,10 +2,10 @@
 
 import unittest
 from dataclasses import replace
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from tests.unit.fleet import api_pod
-from zoorik.cloud.aws import Ec2Instance, NodeGroup
+from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.kubectl.api import Scaling, Snapshot
 from zoorik.kubectl.objects import (
@@ -70,7 +70,7 @@ def nap_labels(node_pool: str, mode: str, capacity: str = "on-demand", priority:
 
 def aks_read(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> ClusterRead:
     """Make what the run read of an AKS cluster of nodes and pods, with any other kind given by name."""
-    return ClusterRead(snapshot(nodes, pods, **kinds), (), ())
+    return ClusterRead(snapshot(nodes, pods, **kinds), {})
 
 
 def instance(number: int, tags: Optional[Dict[str, str]], lifecycle: Optional[str]) -> Ec2Instance:
@@ -83,11 +83,35 @@ def provider(number: int) -> str:
     return f"aws:///zone-1/i-0{number}"
 
 
-def eks_read(nodes: Sequence[Node], pods: Sequence[ApiPod] = ()) -> ClusterRead:
-    """Make what the run read of an EKS cluster with two managed node groups and two self-managed instances."""
-    groups = (NodeGroup("ng-od", "ON_DEMAND"), NodeGroup("ng-block", "CAPACITY_BLOCK"), NodeGroup("ng-spot", "SPOT"))
-    instances = (instance(1, {"aws:autoscaling:groupName": "asg-one"}, "spot"), instance(2, None, None))
-    return ClusterRead(snapshot(nodes, pods), groups, instances)
+# The instances of an EKS cluster's region: on spot and on demand in an Auto Scaling group each, on demand in none, and
+# one of each lifecycle that has no price.
+INSTANCES = (
+    instance(1, {"aws:autoscaling:groupName": "asg-one"}, "spot"),
+    instance(2, {"aws:autoscaling:groupName": "asg-two"}, None),
+    instance(3, {"Name": "node-3"}, None),
+    instance(4, None, "scheduled"),
+    instance(5, None, "capacity-block"),
+    instance(6, None, "interruptible-capacity-reservation"),
+)
+
+
+def eks_read(nodes: Sequence[Node], instances: Union[Sequence[Ec2Instance], str] = INSTANCES) -> ClusterRead:
+    """Make what the run read of an EKS cluster of nodes: its region's instances, or why they couldn't be read."""
+    found = instances if isinstance(instances, str) else {each.id: each for each in instances}
+    return ClusterRead(snapshot(nodes), found)
+
+
+def managed(group: str, capacity: Optional[str]) -> Dict[str, str]:
+    """Give the labels of a machine of an EKS managed node group; with no capacity, of one labelled by hand."""
+    labels = {"eks.amazonaws.com/nodegroup": group}
+    return labels if capacity is None else {**labels, "eks.amazonaws.com/capacityType": capacity}
+
+
+def karpenter(pool: str, capacity: Optional[str], **reservation: str) -> Dict[str, str]:
+    """Give the labels of a machine of a Karpenter NodePool, with those of the reservation it runs on."""
+    labels = {f"karpenter.k8s.aws/capacity-reservation-{key}": value for key, value in reservation.items()}
+    labels["karpenter.sh/nodepool"] = pool
+    return labels if capacity is None else {**labels, "karpenter.sh/capacity-type": capacity}
 
 
 def lines(collected: Collected) -> List[Tuple[str, Optional[str], Optional[Capacity], str]]:
@@ -98,7 +122,7 @@ def lines(collected: Collected) -> List[Tuple[str, Optional[str], Optional[Capac
 
 
 class PoolsTest(unittest.TestCase):
-    """Each node's pool comes from the provisioner that labels it, and so does how an AKS machine is bought."""
+    """Each node's pool and how its machine is bought come from its labels or, on EKS, from its instance."""
 
     def test_aks_nodes_are_in_the_pools_their_labels_name(self) -> None:
         """A machine is on spot when its label says so, and regular without the label, as a scale set's regular one is.
@@ -176,35 +200,108 @@ class PoolsTest(unittest.TestCase):
         """Give the labels of a machine of an AKS agent pool: the pool's, and those of kubernetes.azure.com in own."""
         return {f"kubernetes.azure.com/{key}": value for key, value in {"agentpool": pool, **own}.items()}
 
-    def test_eks_nodes_are_in_node_groups_node_pools_or_auto_scaling_groups(self) -> None:
-        """Managed groups and NodePools come from their labels; an unlabelled node from its EC2 instance's group."""
+    def test_an_eks_nodes_labels_say_its_pool_and_how_it_is_bought(self) -> None:
+        """The labels of a managed node group and of Karpenter do, so no instance is needed; a Fargate node has none."""
         nodes = [
-            node("od-0", {"eks.amazonaws.com/nodegroup": "ng-od"}),
-            node("spot-0", {"eks.amazonaws.com/nodegroup": "ng-spot"}),
-            node("block-0", {"eks.amazonaws.com/nodegroup": "ng-block"}),
-            node("karp-0", {"karpenter.sh/nodepool": "default", "karpenter.sh/capacity-type": "spot"}),
-            node("karp-1", {"karpenter.sh/nodepool": "default"}),
-            node("self-1", {}, provider(1)),
-            node("self-2", {}, provider(2)),
-            node("self-3", {}, provider(3)),
+            node("od-0", managed("ng-od", "ON_DEMAND")),
+            node("spot-0", managed("ng-spot", "SPOT")),
+            node("block-0", managed("ng-block", "CAPACITY_BLOCK")),
+            node("karp-0", karpenter("default", "spot")),
+            node("karp-1", karpenter("default", "on-demand")),
             node("fargate-ip-10-0-0-1", {"eks.amazonaws.com/compute-type": "fargate"}),
         ]
-        collected = collect(EKS_CLUSTER, eks_read(nodes))
+        collected = collect(EKS_CLUSTER, eks_read(nodes, ()))
         self.assertEqual(
             lines(collected),
             [
-                ("Auto Scaling group asg-one", "m5.xlarge", Capacity.SPOT, ""),
-                ("NodePool default", "m5.xlarge", None, "its node doesn't say how it is bought"),
+                ("NodePool default", "m5.xlarge", Capacity.REGULAR, ""),
                 ("NodePool default", "m5.xlarge", Capacity.SPOT, ""),
                 ("node group ng-block", "m5.xlarge", None, "CAPACITY_BLOCK capacity is not priced"),
                 ("node group ng-od", "m5.xlarge", Capacity.REGULAR, ""),
                 ("node group ng-spot", "m5.xlarge", Capacity.SPOT, ""),
-                ("node self-2", "m5.xlarge", Capacity.REGULAR, ""),
-                ("node self-3", "m5.xlarge", None, "its EC2 instance was not found"),
             ],
         )
-        self.assertEqual((len(collected.state.machines), collected.not_machines), (8, 1))
-        self.assertEqual([each.name for each in nodes if unmarked(each)], ["self-1", "self-2", "self-3"])
+        self.assertEqual((len(collected.state.machines), collected.not_machines), (5, 1))
+        self.assertEqual([each.name for each in nodes if unmarked(each)], [])
+
+    def test_what_an_eks_nodes_labels_leave_out_its_instance_says(self) -> None:
+        """An unlabelled node is in its instance's Auto Scaling group, or alone; a labelled one keeps its own pool.
+
+        A node group labelled by hand and a NodePool that don't say how their nodes are bought take that from the
+        instance, and so does a node whose labels say only how it is bought. A lifecycle that isn't billed by the hour
+        has no price, nor has a node whose instance isn't listed.
+        """
+        nodes = [
+            node("by-hand-0", managed("ng-hand", None), provider(2)),
+            node("karp-0", karpenter("default", None), provider(1)),
+            node("self-1", {}, provider(1)),
+            node("self-2", {}, provider(2)),
+            node("self-3", {"eks.amazonaws.com/capacityType": "SPOT"}, provider(3)),
+            node("self-4", {}, provider(4)),
+            node("self-5", {}, provider(5)),
+            node("self-6", {}, provider(6)),
+            node("self-7", {}, provider(7)),
+            node("self-8", {}),
+        ]
+        self.assertEqual(
+            lines(collect(EKS_CLUSTER, eks_read(nodes))),
+            [
+                ("Auto Scaling group asg-one", "m5.xlarge", Capacity.SPOT, ""),
+                ("Auto Scaling group asg-two", "m5.xlarge", Capacity.REGULAR, ""),
+                ("NodePool default", "m5.xlarge", Capacity.SPOT, ""),
+                ("node group ng-hand", "m5.xlarge", Capacity.REGULAR, ""),
+                ("node self-3", "m5.xlarge", Capacity.REGULAR, ""),
+                ("node self-4", "m5.xlarge", None, "scheduled capacity is not priced"),
+                ("node self-5", "m5.xlarge", None, "capacity-block capacity is not priced"),
+                ("node self-6", "m5.xlarge", None, "interruptible-capacity-reservation capacity is not priced"),
+                ("node self-7", "m5.xlarge", None, "its EC2 instance was not found"),
+                ("node self-8", "m5.xlarge", None, "its EC2 instance was not found"),
+            ],
+        )
+        self.assertTrue(all(unmarked(each) for each in nodes))
+
+    def test_a_machine_on_reserved_capacity_is_bought_on_demand(self) -> None:
+        """One of a Capacity Block or of an interruptible reservation isn't: Karpenter calls each of them reserved."""
+        nodes = [
+            node("odcr-0", karpenter("odcr", "reserved", type="default", interruptible="false")),
+            node("older-0", karpenter("older", "reserved")),
+            node("block-0", karpenter("block", "reserved", type="capacity-block", interruptible="false")),
+            node("shared-0", karpenter("shared", "reserved", type="default", interruptible="true")),
+        ]
+        self.assertEqual(
+            lines(collect(EKS_CLUSTER, eks_read(nodes, ()))),
+            [
+                ("NodePool block", "m5.xlarge", None, "capacity-block capacity is not priced"),
+                ("NodePool odcr", "m5.xlarge", Capacity.REGULAR, ""),
+                ("NodePool older", "m5.xlarge", Capacity.REGULAR, ""),
+                ("NodePool shared", "m5.xlarge", None, "interruptible capacity is not priced"),
+            ],
+        )
+
+    def test_where_the_instances_cant_be_read_only_the_nodes_that_need_them_have_no_price(self) -> None:
+        """The reason is theirs. A labelled node is priced; an unlabelled one is alone, since its group isn't known."""
+        nodes = [
+            node("od-0", managed("ng-od", "ON_DEMAND")),
+            node("by-hand-0", managed("ng-hand", None), provider(2)),
+            node("self-1", {}, provider(1)),
+        ]
+        refused = "could not read its EC2 instance: access denied"
+        self.assertEqual(
+            lines(collect(EKS_CLUSTER, eks_read(nodes, refused))),
+            [
+                ("node group ng-hand", "m5.xlarge", None, refused),
+                ("node group ng-od", "m5.xlarge", Capacity.REGULAR, ""),
+                ("node self-1", "m5.xlarge", None, refused),
+            ],
+        )
+
+    def test_a_node_pool_of_node_auto_provisioning_that_doesnt_say_how_it_is_bought_has_no_price(self) -> None:
+        """AKS has no other record of the machine."""
+        labels = {"kubernetes.azure.com/agentpool": "aksmanagedap", "karpenter.sh/nodepool": "default"}
+        self.assertEqual(
+            lines(collect(AKS_CLUSTER, aks_read([node("aks-aksmanagedap-default-1", labels)]))),
+            [("NodePool default", "m5.xlarge", None, "its node doesn't say how it is bought")],
+        )
 
     def test_a_line_names_why_it_has_no_price(self) -> None:
         """A Windows node is not priced, nor is a node that doesn't name its machine type."""

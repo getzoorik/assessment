@@ -7,9 +7,9 @@ whole units, and one pod slot under "pods".
 """
 
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Mapping, Optional, Sequence, Tuple, Union
 
-from zoorik.cloud.aws import Ec2Instance, NodeGroup
+from zoorik.cloud.aws import Ec2Instance
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
@@ -37,13 +37,12 @@ class ClusterId:
 
 @dataclass(frozen=True)
 class ClusterRead:
-    """What the run read of one cluster: its API, and what the cloud's records say of its machines."""
+    """What the run read of one cluster: its API, and the EC2 instances of its region where its nodes need them."""
 
     snapshot: Snapshot
-    # The EKS cluster's managed node groups.
-    node_groups: Tuple[NodeGroup, ...]
-    # The region's EC2 instances, read only when an EKS node carries no provisioner's label.
-    instances: Tuple[Ec2Instance, ...]
+    # The region's EC2 instances by id, or why they couldn't be read; read only when an EKS node's labels leave out its
+    # pool or how it is bought.
+    instances: Union[Mapping[str, Ec2Instance], str]
 
 
 @dataclass(frozen=True)
