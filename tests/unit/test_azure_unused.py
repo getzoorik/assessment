@@ -60,13 +60,19 @@ PRICES = {
     AzureMeter(APP_GATEWAYS, "Application Gateway WAF v2 - Discounted", "Standard Fixed Cost"): 0.26,
     AzureMeter(APP_GATEWAYS, "Application Gateway WAF v2 - Discounted", "Standard Capacity Units"): 0.008,
     AzureMeter(APP_GATEWAYS, "Application Gateway Basic v2", "Basic Fixed Cost"): 0.027,
+    AzureMeter(APP_GATEWAYS, "Basic Application Gateway", "Small Gateway"): 0.03,
     AzureMeter(APP_GATEWAYS, "Basic Application Gateway", "Medium Gateway"): 0.0784,
+    AzureMeter(APP_GATEWAYS, "Basic Application Gateway", "Large Gateway"): 0.35,
+    AzureMeter(APP_GATEWAYS, "WAF Application Gateway", "Medium Gateway"): 0.14,
     AzureMeter(APP_GATEWAYS, "WAF Application Gateway", "Large Gateway"): 0.5,
     AzureMeter(FIREWALLS, "Azure Firewall", "Standard Deployment"): 1.25,
+    AzureMeter(FIREWALLS, "Azure Firewall", "Basic Secured Virtual Hub Deployment"): 0.4,
+    AzureMeter(FIREWALLS, "Azure Firewall", "Standard Secure Virtual Hub Deployment"): 1.3,
     AzureMeter(FIREWALLS, "Azure Firewall", "Premium Secured Virtual Hub Deployment"): 1.75,
     AzureMeter(APP_SERVICE, "Windows", "p1v3"): 0.315,
     AzureMeter(APP_SERVICE, "Windows", "p1v3", dev_test=True): 0.113,
     AzureMeter(APP_SERVICE, "Linux", "b1"): 0.017,
+    AzureMeter(APP_SERVICE, "Linux", "s1"): 0.1,
     AzureMeter(APP_SERVICE, "Windows", "i1v2"): 0.4,
     AzureMeter(FUNCTIONS, "Premium Functions", "Premium vCPU Duration"): 0.173,
     AzureMeter(FUNCTIONS, "Premium Functions", "Premium Memory Duration"): 0.0123,
@@ -399,9 +405,15 @@ class AppGatewayTest(AzureUnusedTest):
         self.assert_unused(446.76, self.WHY, app_gateway("WAF_v2", 1), network(ddos=False))
 
     def test_the_other_sizes_have_prices_of_their_own(self) -> None:
-        """Basic: 0.027 x 730 = $19.71. Two Medium: 2 x 0.0784 x 730 = $114.464. WAF_Large: 0.5 x 730 = $365."""
+        """Basic: 0.027 x 730 = $19.71. Two Medium: 2 x 0.0784 x 730 = $114.464. WAF_Large: 0.5 x 730 = $365.
+
+        Small: 0.03 x 730 = $21.90. Large: 0.35 x 730 = $255.50. WAF_Medium: 0.14 x 730 = $102.20.
+        """
         self.assert_unused(19.71, self.WHY, app_gateway("Basic", 1))
+        self.assert_unused(21.9, self.WHY, app_gateway("Standard_Small", 1))
         self.assert_unused(114.46, self.WHY, app_gateway("Standard_Medium", 2))
+        self.assert_unused(255.5, self.WHY, app_gateway("Standard_Large", 1))
+        self.assert_unused(102.2, self.WHY, app_gateway("WAF_Medium", 1))
         self.assert_unused(365.0, self.WHY, app_gateway("WAF_Large", 1))
 
     def test_a_member_of_any_pool_uses_it(self) -> None:
@@ -438,10 +450,15 @@ class FirewallTest(AzureUnusedTest):
     WHY = "firewall with no rules"
 
     def test_one_with_no_rules_is_unused(self) -> None:
-        """In a network, Standard: 1.25 x 730 = $912.50. In a hub, Premium: 1.75 x 730 = $1,277.50."""
+        """In a network, Standard: 1.25 x 730 = $912.50.
+
+        In a hub, Basic: 0.4 x 730 = $292. Standard: 1.3 x 730 = $949. Premium: 1.75 x 730 = $1,277.50.
+        """
         self.assert_unused(912.5, self.WHY, firewall())
-        hub = firewall(sku={"name": "AZFW_Hub", "tier": "Premium"}, addresses=0, virtualHub=OTHER)
-        self.assert_unused(1277.5, self.WHY, hub)
+        for tier, dollars in (("Basic", 292.0), ("Standard", 949.0), ("Premium", 1277.5)):
+            with self.subTest(tier):
+                hub = firewall(sku={"name": "AZFW_Hub", "tier": tier}, addresses=0, virtualHub=OTHER)
+                self.assert_unused(dollars, self.WHY, hub)
 
     def test_a_stopped_firewall_is_not_charged(self) -> None:
         """A firewall with no address and no hub is stopped."""
@@ -468,6 +485,7 @@ class FirewallTest(AzureUnusedTest):
     def test_a_firewall_that_answers_dns_is_used(self) -> None:
         """Its network asks it for names, whatever its rules: its own setting or its policy's says so."""
         self.assert_used(firewall(settings={"Network.DNS.EnableProxy": "true"}))
+        self.assert_used(firewall(settings={"Network.DNS.EnableProxy": "True"}))
         self.assert_unused(912.5, self.WHY, firewall(settings={"Network.DNS.EnableProxy": "false"}))
         mine = firewall(firewallPolicy={"id": POLICY + "child"})
         self.assert_used(mine, policy("child", dns={"enableProxy": True}))
@@ -493,9 +511,10 @@ class PlanTest(AzureUnusedTest):
     WHY = "App Service plan with no apps"
 
     def test_a_plan_with_no_apps_costs_each_of_its_instances(self) -> None:
-        """Two P1v3: 2 x 0.315 x 730 = $459.90. One B1 on Linux: 0.017 x 730 = $12.41."""
+        """Two P1v3: 2 x 0.315 x 730 = $459.90. On Linux, B1: 0.017 x 730 = $12.41, and S1: 0.1 x 730 = $73."""
         self.assert_unused(459.9, self.WHY, plan("P1v3", "PremiumV3", instances=2))
         self.assert_unused(12.41, self.WHY, plan("B1", "Basic", linux=True))
+        self.assert_unused(73.0, self.WHY, plan("S1", "Standard", linux=True))
 
     def test_a_plan_of_a_dev_test_subscription_costs_the_dev_test_price(self) -> None:
         """0.113 x 730 = $82.49 under each offer that has such prices; 0.315 x 730 = $229.95 under any other."""
@@ -510,7 +529,9 @@ class PlanTest(AzureUnusedTest):
         """EP2 has 2 vCPUs and 7 GB: (2 x 0.173 + 7 x 0.0123) x 730 = 0.4321 x 730 = $315.433.
 
         WS1 has 1 and 3.5: (0.2 + 3.5 x 0.0143) x 730 = 0.25005 x 730 = $182.5365, $182.54.
+        EP3 has 4 and 14: two are 2 x (4 x 0.173 + 14 x 0.0123) x 730 = 1.7284 x 730 = $1,261.732.
         """
+        self.assert_unused(1261.73, self.WHY, plan("EP3", "ElasticPremium", instances=2))
         self.assert_unused(315.43, self.WHY, plan("EP2", "ElasticPremium"))
         self.assert_unused(182.54, self.WHY, plan("WS1", "WorkflowStandard"))
 

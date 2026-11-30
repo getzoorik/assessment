@@ -49,8 +49,29 @@ def machine_meter(machine: str, operation: str, usage: str) -> AwsMeter:
     return AwsMeter("AmazonEC2", terms, f"{usage}:{machine}")
 
 
+# The operation AWS lists each platform's price under, as its billing details of an AMI give them.
+OPERATIONS = {
+    "Linux/UNIX": "RunInstances",
+    "Red Hat Enterprise Linux": "RunInstances:0010",
+    "RHEL with HA": "RunInstances:1010",
+    "RHEL with HA and SQL Server Standard": "RunInstances:1014",
+    "RHEL with HA and SQL Server Enterprise": "RunInstances:1110",
+    "RHEL with SQL Server Standard": "RunInstances:0014",
+    "RHEL with SQL Server Web": "RunInstances:0210",
+    "RHEL with SQL Server Enterprise": "RunInstances:0110",
+    "Linux with SQL Server Enterprise": "RunInstances:0100",
+    "Linux with SQL Server Standard": "RunInstances:0004",
+    "Linux with SQL Server Web": "RunInstances:0200",
+    "SUSE Linux": "RunInstances:000g",
+    "Ubuntu Pro": "RunInstances:0g00",
+    "Windows": "RunInstances:0002",
+    "Windows with SQL Server Enterprise": "RunInstances:0102",
+    "Windows with SQL Server Standard": "RunInstances:0006",
+    "Windows with SQL Server Web": "RunInstances:0202",
+}
 # The hourly list prices, the same in every region.
 PRICES = {
+    **{machine_meter("r5.large", operation, "UnusedBox"): 1.0 + n for n, operation in enumerate(OPERATIONS.values())},
     AwsMeter("AmazonVPC", (), "PublicIPv4:IdleAddress"): 0.005,
     balancer_meter("LoadBalancing:Application"): 0.0225,
     balancer_meter("LoadBalancing:Network"): 0.02,
@@ -441,6 +462,14 @@ class ReservationTest(AwsUnusedTest):
         windows = reservation(InstancePlatform="Windows")
         self.assert_unused("cr-1", 274.48, why, self.free(2.0), reservations=[windows])
         self.assert_unused("cr-1", 148.92, why, self.free(2.0), reservations=[reservation(Tenancy="dedicated")])
+
+    def test_each_platform_has_a_price_of_its_own(self) -> None:
+        """The first of the platforms costs $1 an hour and each next one $1 more: two machines, 2 x 730 x its price."""
+        why = "machine reservation, 2 of 3 r5.large unused"
+        for n, platform in enumerate(OPERATIONS):
+            with self.subTest(platform):
+                mine = reservation(InstancePlatform=platform, InstanceType="r5.large")
+                self.assert_unused("cr-1", 1460.0 * (1 + n), why, self.free(2.0), reservations=[mine])
 
     def test_one_that_was_full_at_any_time_stays(self) -> None:
         """All three had an instance in one hour, or have one now."""

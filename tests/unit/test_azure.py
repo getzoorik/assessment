@@ -589,9 +589,16 @@ class ResourceGraphTest(CloudTestCase):
 
     def test_a_reservation_that_does_not_say_what_it_is_charged_for_is_not_read(self) -> None:
         """Without what it is charged for, nothing is known of it."""
-        host, _ = self.host([rest_get("/one?api-version=2024-07-01&%24expand=instanceView", {"properties": {}})])
-        with self.assertRaisesRegex(UnexpectedResponse, "properties.instanceView is missing$"):
-            AzureCli(host, StartedCommands()).reserved_machines("/one")
+        empty: Dict[str, object] = {"instanceView": {"utilizationInfo": {}}}
+        for properties, missing in (
+            ({}, "instanceView"),
+            (empty, "instanceView.utilizationInfo.currentCapacity"),
+        ):
+            with self.subTest(missing):
+                url = "/one?api-version=2024-07-01&%24expand=instanceView"
+                host, _ = self.host([rest_get(url, {"properties": properties})])
+                with self.assertRaisesRegex(UnexpectedResponse, f"properties.{missing} is missing$"):
+                    AzureCli(host, StartedCommands()).reserved_machines("/one")
 
 
 class RunCommandTest(CloudTestCase):
