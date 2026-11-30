@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Dict, List, Sequence
 from unittest import mock
 
+from tests.unit.bills import COMPUTE, DAYS, cost_and_usage, cost_month
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.cloud.aws import (
     EC2_PRICES,
@@ -15,6 +16,7 @@ from zoorik.cloud.aws import (
     AttachedVolume,
     AutoScalingGroup,
     AwsCli,
+    AwsCost,
     AwsScope,
     CloudWatchSeries,
     EbsVolume,
@@ -793,6 +795,50 @@ class MetricsAndPricesTest(CloudTestCase):
             AwsCli(host, StartedCommands()).spot_prices("eu-west-1", "Linux/UNIX", at),
             [SpotPrice("m5.large", "eu-west-1a", 0.035, "t1")],
         )
+
+    def test_a_bill_is_read_in_its_months_and_pages(self) -> None:
+        """30 days touch two months, each with its own groups. An empty token, like none, ends the pages."""
+        lines = (COMPUTE, ["Usage"], ["USAGE_TYPE", "OPERATION"])
+        box, other = ("EU-BoxUsage:m6i.xlarge", "RunInstances"), ("EU-BoxUsage:m6i.large", "RunInstances:0002")
+        first = {
+            "ResultsByTime": [
+                cost_month([(box, "432.0000000000", "Hrs", "86.4000000000")]),
+                cost_month([(box, "288", "Hrs", "57.6"), (other, "1.5", "N/A", "0.15")]),
+            ],
+            "NextPageToken": "page-two",
+        }
+        second = {"ResultsByTime": [cost_month([]), cost_month([(other, "2", "Hrs", "0.2")])], "NextPageToken": ""}
+        calls = [answer(cost_and_usage(*lines), first), answer(cost_and_usage(*lines, "page-two"), second)]
+        host, _ = self.host(calls)
+        kinds = {"SERVICE": (COMPUTE,), "RECORD_TYPE": ("Usage",)}
+        self.assertEqual(
+            AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE", "OPERATION"), DAYS),
+            [
+                AwsCost(box, 432.0, "Hrs", 86.4),
+                AwsCost(box, 288.0, "Hrs", 57.6),
+                AwsCost(other, 1.5, "N/A", 0.15),
+                AwsCost(other, 2.0, "Hrs", 0.2),
+            ],
+        )
+
+    def test_a_bill_of_another_shape_is_unexpected(self) -> None:
+        """A metric that isn't there fails the bill, and is named by its place."""
+        group = {"Keys": ["EU-EBS:VolumeUsage.gp3"], "Metrics": {"UsageQuantity": {"Amount": "1", "Unit": "GB-Mo"}}}
+        argv = cost_and_usage("EC2 - Other", ["Usage"], ["USAGE_TYPE"])
+        host, _ = self.host([answer(argv, {"ResultsByTime": [{"Groups": [group]}]})])
+        place = r"aws ce get-cost-and-usage\.ResultsByTime\[0\]\.Groups\[0\]\.Metrics\.NetAmortizedCost"
+        with self.assertRaisesRegex(UnexpectedResponse, rf"^unexpected answer: {place} is missing$"):
+            kinds = {"SERVICE": ("EC2 - Other",), "RECORD_TYPE": ("Usage",)}
+            AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS)
+
+    def test_cost_explorers_own_limit_is_a_throttle(self) -> None:
+        """Its LimitExceededException is tried again, as every throttled call is."""
+        argv = cost_and_usage("EC2 - Other", ["Usage"], ["USAGE_TYPE"])
+        limited = "An error occurred (LimitExceededException) when calling the GetCostAndUsage operation: ..."
+        host, runner = self.host([failing(argv, limited), answer(argv, {"ResultsByTime": []})])
+        kinds = {"SERVICE": ("EC2 - Other",), "RECORD_TYPE": ("Usage",)}
+        self.assertEqual(AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS), [])
+        self.assertEqual(len(runner.argvs), 2)
 
     def test_every_call_names_its_region(self) -> None:
         """No aws call takes its region from the environment or a profile."""

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Dict, FrozenSet, List, Optional, Tuple, Type
 
 from tests.replay.recording import Call
+from tests.unit.bills import COSTS_URL, DAYS, cost_page, cost_query
 from tests.unit.clis import CloudTestCase, answer, az, failing
 from zoorik.cloud.azure import (
     AUTOSCALE_QUERY,
@@ -25,6 +26,7 @@ from zoorik.cloud.azure import (
     AccessProfile,
     AksCluster,
     AzureCli,
+    AzureCost,
     Changes,
     ComputeSku,
     Container,
@@ -977,6 +979,58 @@ class MonitorTest(CloudTestCase):
         reason = "^Cloud Shell sign-in issue; run az login, then run this again$"
         with self.assertRaisesRegex(NotSignedIn, reason):
             self.cli(failing(self.argv(), refused)).metric_batch(self.BATCH, self.WINDOW)
+
+
+class CostTest(CloudTestCase):
+    """Cost Management."""
+
+    def test_each_page_of_a_bill_is_read_with_the_same_query(self) -> None:
+        """A row is read by the names of its columns, and one that names no meter has none."""
+        following = "https://management.azure.com" + COSTS_URL + "&$skiptoken=two"
+        first = cost_page([(45.5, 720, "Reservation", "Meter-One"), (3.0, 1.5, "OnDemand", None)], following)
+        second = cost_page([(1, 2.0, "", "meter-two")])
+        host, runner = self.host([answer(cost_query(COSTS_URL), first), answer(cost_query(following), second)])
+        self.assertEqual(
+            AzureCli(host, StartedCommands()).cost_rows("sub-one", DAYS),
+            [
+                AzureCost("Meter-One", "Reservation", 720.0, 45.5),
+                AzureCost("", "OnDemand", 1.5, 3.0),
+                AzureCost("meter-two", "", 2.0, 1.0),
+            ],
+        )
+        self.assertEqual(len(runner.argvs), 2)
+
+    def test_a_subscription_with_no_lines_has_no_rows(self) -> None:
+        """A bill with nothing of the kinds that are read."""
+        host, _ = self.host([answer(cost_query(COSTS_URL), cost_page([]))])
+        self.assertEqual(AzureCli(host, StartedCommands()).cost_rows("sub-one", DAYS), [])
+
+    def test_a_bill_of_another_shape_is_unexpected(self) -> None:
+        """A column that isn't there, or a figure that isn't one, is named by its place and fails the bill."""
+        no_cost = {"columns": [{"name": "Cost"}, {"name": "UsageQuantity"}, {"name": "PricingModel"}]}
+        for page, message in (
+            ({"properties": {**no_cost, "rows": [[1.0, 2.0, "OnDemand"]]}}, r"rows\[0\]\.CostUSD is missing$"),
+            (cost_page([("1.0", 2.0, "OnDemand", "m")]), r"rows\[0\]\.CostUSD is not a number$"),
+            (cost_page([(1.0, 2.0, None, "m")]), r"rows\[0\]\.PricingModel is missing$"),
+        ):
+            host, _ = self.host([answer(cost_query(COSTS_URL), page)])
+            with self.assertRaisesRegex(
+                UnexpectedResponse, r"^unexpected answer: Cost Management\.properties\." + message
+            ):
+                AzureCli(host, StartedCommands()).cost_rows("sub-one", DAYS)
+
+    def test_a_bill_that_shows_no_charges_says_which_setting_hides_them(self) -> None:
+        """The account's, the department's or the partner's view charges are off; without a role, access is denied."""
+        for code, message in (
+            ("AccountCostDisabled", "view charges is off"),
+            ("DepartmentCostDisabled", "view charges is off"),
+            ("IndirectCostDisabled", "view charges is off"),
+            ("RBACAccessDenied", "access denied"),
+        ):
+            stderr = f'ERROR: Forbidden({{"error":{{"code":"{code}","message":"..."}}}})'
+            host, _ = self.host([failing(cost_query(COSTS_URL), stderr)])
+            with self.assertRaisesRegex(AccessDenied, f"^{message}$"):
+                AzureCli(host, StartedCommands()).cost_rows("sub-one", DAYS)
 
 
 class ComputeSkusTest(CloudTestCase):

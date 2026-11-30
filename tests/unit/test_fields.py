@@ -85,6 +85,31 @@ class ListedTest(unittest.TestCase):
             listed(records_of([{}], "az aks list"), denied)
 
 
+class TableTest(unittest.TestCase):
+    """Record.table."""
+
+    def test_each_row_is_read_by_its_columns_names(self) -> None:
+        """The columns say what each value of a row is, in their order; a short row lacks the columns it ends before."""
+        table = {"columns": [{"name": "cost"}, {"name": "meter"}], "rows": [[1.5, "m-one"], [2, None], [3.0]]}
+        first, second, short = Record(table, "answer").table("columns", "rows")
+        self.assertEqual((first.number("cost"), first.text("meter")), (1.5, "m-one"))
+        self.assertEqual((second.number("cost"), second.optional_text("meter")), (2.0, None))
+        with self.assertRaisesRegex(UnexpectedResponse, r"^unexpected answer: answer\.rows\[2\]\.meter is missing$"):
+            short.text("meter")
+
+    def test_a_table_of_another_shape_is_unexpected(self) -> None:
+        """Its columns, its rows or one of them aren't what the API documents."""
+        columns = [{"name": "cost"}]
+        for table, message in (
+            ({"rows": []}, r"answer\.columns is missing$"),
+            ({"columns": [{}], "rows": []}, r"answer\.columns\[0\]\.name is missing$"),
+            ({"columns": columns}, r"answer\.rows is not a list$"),
+            ({"columns": columns, "rows": [[1.0], {"cost": 1.0}]}, r"answer\.rows\[1\] is not a list$"),
+        ):
+            with self.assertRaisesRegex(UnexpectedResponse, message):
+                Record(table, "answer").table("columns", "rows")
+
+
 class RecordTest(unittest.TestCase):
     """Record."""
 

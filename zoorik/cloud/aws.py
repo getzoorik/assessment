@@ -1,4 +1,4 @@
-"""AWS through aws: the account, EKS, EC2, CloudWatch, Systems Manager, the Price List and spot price history.
+"""AWS through aws: the account and its bill, EKS, EC2, CloudWatch, Systems Manager, the Price List and spot prices.
 
 AwsCli is the only class that builds aws commands. Every call names its region, so no region is taken from the
 environment or a profile. Each answer is parsed into the dataclasses below, with a field Optional only where AWS
@@ -31,7 +31,7 @@ NOT_DELIVERED = Reason(r"invocationdoesnotexist", CommandFailed, "the command ha
 # comes first: a throttled call is tried again whatever else its error says.
 AWS_REASONS = (
     Reason(
-        r"requestlimitexceeded|throttl|rate exceeded|too ?many ?requests|\b429\b",
+        r"limitexceeded|throttl|rate exceeded|too ?many ?requests|\b429\b",
         Throttled,
         "AWS is throttling requests; try again later",
     ),
@@ -85,6 +85,8 @@ QUERIES_LENGTH = 24_000
 SERIES_FAILED = ("InternalError", "Forbidden")
 # The term of a 1-year commitment with nothing paid upfront, as the Price List names it.
 ONE_YEAR_TERM = {"LeaseContractLength": "1yr", "OfferingClass": "standard", "PurchaseOption": "No Upfront"}
+# What a bill's figures are, with the payments of its commitments spread over what they cover.
+COST_METRICS = ("NetAmortizedCost", "UsageQuantity")
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
 NITRO_ATTACHMENTS = 28
@@ -301,6 +303,17 @@ class SpotPrice:
     stamp: str
 
 
+@dataclass(frozen=True)
+class AwsCost:
+    """What one group of lines of an account's bill comes to over a month or a part of one, in US dollars."""
+
+    # The group's value of each dimension, such as its usage type.
+    keys: Tuple[str, ...]
+    quantity: float
+    unit: str
+    paid: float
+
+
 class AwsCli:
     """AWS, read through aws."""
 
@@ -495,6 +508,30 @@ class AwsCli:
         history = listed(answer.records("SpotPriceHistory"), _spot_price)
         unknown = {entry.record.known_text("InstanceType") for entry in history.unreadable}
         return [price for price in history.read if price.machine_type not in unknown]
+
+    def cost_rows(
+        self, account: str, lines: Mapping[str, Sequence[str]], groups: Sequence[str], days: Window
+    ) -> List[AwsCost]:
+        """Read what the account's lines of these kinds come to over whole days, in groups of one or two dimensions.
+
+        lines gives the values of each dimension that are read. An organization's management account answers for all
+        its accounts, so the account is one of the filters.
+        """
+        kinds = {"LINKED_ACCOUNT": (account,), **lines}
+        terms = [{"Dimensions": {"Key": key, "Values": list(values)}} for key, values in kinds.items()]
+        argv = ["aws", "ce", "get-cost-and-usage"]
+        argv += ["--time-period", f"Start={days.start:%Y-%m-%d},End={days.end:%Y-%m-%d}", "--granularity", "MONTHLY"]
+        argv += ["--metrics", *COST_METRICS, "--filter", json.dumps({"And": terms})]
+        argv += ["--group-by", *(f"Type=DIMENSION,Key={group}" for group in groups), "--region", ACCOUNT_REGION]
+        costs: List[AwsCost] = []
+        token: Sequence[str] = ()
+        while True:
+            page = Record(self._cli.read([*argv, *token]), "aws ce get-cost-and-usage")
+            costs.extend(_cost(group) for month in page.records("ResultsByTime") for group in month.records("Groups"))
+            following = page.optional_text("NextPageToken")
+            if not following:
+                return costs
+            token = ("--next-page-token", following)
 
     def _read_cluster_names(self, region: str) -> Tuple[str, ...]:
         """Read the names of a region's EKS clusters."""
@@ -707,6 +744,18 @@ def _instance_type(record: Record) -> InstanceType:
 def _offering(record: Record) -> Tuple[str, str]:
     """Read one offering of aws ec2 describe-instance-type-offerings: an instance type and a zone that offers it."""
     return record.text("InstanceType"), record.text("Location")
+
+
+def _cost(group: Record) -> AwsCost:
+    """Read one group of aws ce get-cost-and-usage."""
+    metrics = group.record("Metrics")
+    paid, used = (metrics.record(metric) for metric in COST_METRICS)
+    return AwsCost(
+        keys=tuple(group.texts("Keys")),
+        quantity=_decimal(used, "Amount"),
+        unit=used.text("Unit"),
+        paid=_decimal(paid, "Amount"),
+    )
 
 
 def _spot_price(record: Record) -> SpotPrice:

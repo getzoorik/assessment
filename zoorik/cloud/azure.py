@@ -1,4 +1,4 @@
-"""Azure through az: the account, AKS, Resource Graph, Azure Monitor, Run Command and the Compute SKUs.
+"""Azure through az: the account and its bill, AKS, Resource Graph, Azure Monitor, Run Command and the Compute SKUs.
 
 AzureCli is the only class that builds az commands. Each answer is parsed into the dataclasses below, with a field
 Optional only where Azure documents that it may leave it out or send null.
@@ -9,6 +9,7 @@ import math
 import re
 import urllib.parse
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from zoorik.cloud.cli import DEFAULT_TIMEOUT, CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
@@ -44,6 +45,7 @@ AZURE_REASONS = (
     Reason(r"aadsts", NotSignedIn, "Entra ID sign-in failed; run az login, then run this again"),
     Reason(r"please run 'az login'", NotSignedIn, "not signed in to Azure; run az login"),
     Reason(r"az login", NotSignedIn, "Azure sign-in has expired; run az login"),
+    Reason(r"costdisabled", AccessDenied, "view charges is off"),
     Reason(r"authorizationfailed|forbidden", AccessDenied, "access denied"),
     Reason(r"execution is in progress", CommandFailed, "another Run Command is already running on this VM"),
     Reason(r"vmagentstatuscommunicationerror", CommandFailed, "the VM agent is not reporting"),
@@ -89,6 +91,12 @@ METRICS_HOSTS = {
 }
 # The most series of one metric that Azure Monitor gives of one resource; a VM has at most 64 data disks.
 SERIES_A_RESOURCE = 500
+COST_API = "2023-11-01"
+# What a bill's figures are added up into, and what they are added up by.
+COST_FIGURES = ("CostUSD", "UsageQuantity")
+COST_GROUPS = ("PricingModel", "ResourceGuid")
+# The lines of a bill that are read: what machines and disks use.
+COST_LINES = {"MeterCategory": ("Virtual Machines", "Storage"), "ChargeType": ("Usage",)}
 # Run Command's answer marks where the script's output starts and where its errors start.
 STDOUT_MARK = "[stdout]"
 STDERR_MARK = "[stderr]"
@@ -546,6 +554,18 @@ class RegionSkus:
     disk_types: Mapping[str, ComputeSku]
 
 
+@dataclass(frozen=True)
+class AzureCost:
+    """What one meter of a subscription's bill comes to, bought one way, in US dollars."""
+
+    meter: str
+    # Such as OnDemand, Reservation or SavingsPlan.
+    pricing: str
+    # In the unit its price is for, such as 1 Hour or 1/Month.
+    quantity: float
+    paid: float
+
+
 class AzureCli:
     """Azure, read through az."""
 
@@ -728,6 +748,21 @@ class AzureCli:
         values = Record(self._cli.read(argv), "Azure Monitor").records("values")
         return {value.text("resourceid").lower(): _resource_metrics(value, batch.dimension) for value in values}
 
+    def cost_rows(self, subscription: str, days: Window) -> List[AzureCost]:
+        """Read what the subscription's machines and disks used over whole days, and what is paid for it.
+
+        The upfront and monthly payments of its commitments are spread over what they cover.
+        """
+        query = f"query?api-version={COST_API}"
+        url: Optional[str] = f"/subscriptions/{subscription}/providers/Microsoft.CostManagement/{query}"
+        body = _cost_query(days)
+        costs: List[AzureCost] = []
+        while url:
+            page = Record(self._rest("post", url, body), "Cost Management").record("properties")
+            costs.extend(_cost(row) for row in page.table("columns", "rows"))
+            url = page.optional_text("nextLink")
+        return costs
+
     def compute_skus(self, subscription: str, region: str) -> RegionSkus:
         """Read the VM sizes and disk types the subscription may use in region; read once per run."""
         return self._skus.get((subscription, region))
@@ -813,6 +848,37 @@ class AzureCli:
 
 
 _SKU_KINDS = ("virtualMachines", "disks")
+
+
+def _cost_query(days: Window) -> Dict[str, object]:
+    """Give the query for a bill's machine and disk lines over whole days; the last day's last second is its end."""
+    end = days.end - timedelta(seconds=1)
+    return {
+        "type": "AmortizedCost",
+        "timeframe": "Custom",
+        "timePeriod": {"from": utc_text(days.start), "to": utc_text(end)},
+        "dataset": {
+            "granularity": "None",
+            "aggregation": {name: {"name": name, "function": "Sum"} for name in COST_FIGURES},
+            "grouping": [{"type": "Dimension", "name": name} for name in COST_GROUPS],
+            "filter": {
+                "and": [
+                    {"dimensions": {"name": name, "operator": "In", "values": list(values)}}
+                    for name, values in COST_LINES.items()
+                ]
+            },
+        },
+    }
+
+
+def _cost(row: Record) -> AzureCost:
+    """Read one row of a bill, whose meter is empty when the row names none."""
+    return AzureCost(
+        meter=row.optional_text("ResourceGuid") or "",
+        pricing=row.text("PricingModel"),
+        quantity=row.number("UsageQuantity"),
+        paid=row.number("CostUSD"),
+    )
 
 
 def region_of(location: str) -> str:

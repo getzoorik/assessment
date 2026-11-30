@@ -206,6 +206,15 @@ class Record:
         items = value.items() if isinstance(value, dict) else ()
         return {str(name): item for name, item in items if isinstance(item, str)}
 
+    def table(self, columns: str, rows: str) -> List["Record"]:
+        """Read a required list of rows, each a list of values in the order of the columns, as objects by column."""
+        names = [column.text("name") for column in self.records(columns)]
+        path = f"{self.path}.{rows}"
+        return [
+            Record(dict(zip(names, _list(row, f"{path}[{index}]"))), f"{path}[{index}]")
+            for index, row in enumerate(_list(self._fields.get(rows), path))
+        ]
+
     def _present(self, key: str, value: Optional[Value]) -> Value:
         """Give a required field's value; a missing or null one is unexpected."""
         if value is None:
