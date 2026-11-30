@@ -1,7 +1,7 @@
 """The disk part's values: VMs and their data disks as the clouds describe them, and what the part finds on each."""
 
 from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence, Tuple, Union
+from typing import FrozenSet, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.format import cents, half_up
 from zoorik.metrics.model import Hourly
@@ -277,6 +277,11 @@ class DisksResult:
     def in_saving(self) -> Tuple[VmResult, ...]:
         """Give the VMs with a saving."""
         return tuple(result for result in self.vms if result.saving is not None)
+
+    @property
+    def taken(self) -> FrozenSet[str]:
+        """Give the ids of the disks that a pool replaces."""
+        return frozenset(disk.id for vm in self.vms if vm.saving is not None for disk in vm.saving.pooled)
 
     @property
     def saving(self) -> int:

@@ -1,14 +1,14 @@
-"""Made-up accounts for the account part's tests: disks, price lists at real list prices, and what reads them."""
+"""Made-up accounts for the account part's tests: disks, their activity, real list prices, and what reads them."""
 
 from dataclasses import replace
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
-from zoorik.account.model import AccountDisk, AccountEstate, DiskState, Machine
+from zoorik.account.model import AccountDisk, AccountEstate, DiskState, DiskTrait, Machine
 from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
-from zoorik.errors import PriceNotFound
-from zoorik.metrics.model import OS_DISK, MetricKey
+from zoorik.errors import AssessmentError, PriceNotFound
+from zoorik.metrics.model import MEGABYTE, OS_DISK, Hourly, Load, MachineUse, MetricKey
 from zoorik.pricing.aws_ebs import EbsRate, ebs_monthly
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.disks import DiskSpec
@@ -19,15 +19,25 @@ VIRGINIA = Place(AWS, "111122223333", "us-east-1")
 VM = "/vms/vm-one"
 
 # East US's list prices on 1 Dec 2026: the size tiers' a month, and the hourly meters of the provisioned types.
-EASTUS_TIERS = {"P10 LRS": 19.71, "P30 LRS": 135.17, "P10 ZRS": 29.57}
 PREMIUM = "Premium SSD Managed Disks"
+STANDARD = "Standard SSD Managed Disks"
+HDD = "Standard HDD Managed Disks"
+EASTUS_TIERS = {
+    PREMIUM: {"P10 LRS": 19.71, "P15 LRS": 38.012142, "P30 LRS": 135.17, "P10 ZRS": 29.565},
+    STANDARD: {"E6 LRS": 4.80, "E10 LRS": 9.60},
+    HDD: {"S10 LRS": 5.888},
+}
 PREMIUM_V2 = "Azure Premium SSD v2"
+ULTRA = "Ultra Disks"
 EASTUS_HOURLY = (
     (PREMIUM_V2, "Premium LRS Provisioned Capacity", "1 GiB/Hour", 0, 0.00011),
     (PREMIUM_V2, "Premium LRS Provisioned IOPS", "1/Hour", 0, 0.0),
     (PREMIUM_V2, "Premium LRS Provisioned IOPS", "1/Hour", 3000, 0.000007),
     (PREMIUM_V2, "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0, 0.0),
     (PREMIUM_V2, "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 125, 0.000055),
+    (ULTRA, "Ultra LRS Provisioned Capacity", "1 GiB/Hour", 0, 0.000164),
+    (ULTRA, "Ultra LRS Provisioned IOPS", "1/Hour", 0, 0.000068),
+    (ULTRA, "Ultra LRS Provisioned Throughput (MBps)", "1/Hour", 0, 0.000479),
 )
 # us-east-1's list prices on 1 Dec 2026, a month.
 VIRGINIA_PRICES: Mapping[str, EbsRate] = {
@@ -39,6 +49,18 @@ VIRGINIA_PRICES: Mapping[str, EbsRate] = {
     "sc1": EbsRate(0.015),
     "standard": EbsRate(0.05),
 }
+# What an Azure data disk has when it may become a Premium SSD v2.
+TO_V2 = frozenset(
+    (
+        DiskTrait.DATA,
+        DiskTrait.SECTORS_512,
+        DiskTrait.NO_IMAGE,
+        DiskTrait.NO_ADE,
+        DiskTrait.ONE_ENCRYPTION,
+        DiskTrait.V2_OFFERED,
+        DiskTrait.PREMIUM_VM,
+    )
+)
 
 
 def spec(sku: str, size_gb: int, tier: str = "", iops: Optional[int] = None, mbps: Optional[int] = None) -> DiskSpec:
@@ -94,12 +116,42 @@ class Inventory:
         return self._found
 
 
+def busy(place: Place, iops: float, mbps: float) -> Hourly:
+    """Make the metrics of a disk whose busiest minute was at iops and mbps."""
+    return {"10:00": Load(iops, mbps * MEGABYTE[place.cloud], 0.0, 0.0)}
+
+
+class Uses:
+    """Metrics that are there already: each disk's, by its name, or why they can't be read."""
+
+    def __init__(self, hourly: Mapping[str, Union[Hourly, AssessmentError]]) -> None:
+        """Give hourly, and no hours for any other disk."""
+        self._hourly = hourly
+        self.asked: List[Tuple[str, MetricKey, int, Window]] = []
+
+    def machine(self, vm: MetricKey, window: Window) -> MachineUse:
+        """Fail: no disk is told by its VM's metrics."""
+        raise AssertionError(vm)
+
+    def disk(self, disk: str, vm: MetricKey, lun: int, window: Window) -> Hourly:
+        """Keep what is asked, and give a disk's hours."""
+        self.asked.append((disk, vm, lun, window))
+        found = self._hourly.get(disk.rsplit("/", maxsplit=1)[-1], {})
+        if isinstance(found, AssessmentError):
+            raise found
+        return found
+
+
 class EastUs:
     """The Azure Retail Prices API, which gives East US's items whatever it is asked."""
 
     def get_json(self, url: str) -> object:
         """Give every item of the region's managed disks."""
-        tiers = [retail_item(PREMIUM, f"{tier} Disk", "1/Month", 0, price) for tier, price in EASTUS_TIERS.items()]
+        tiers = [
+            retail_item(product, f"{tier} Disk", "1/Month", 0, price)
+            for product, prices in EASTUS_TIERS.items()
+            for tier, price in prices.items()
+        ]
         return {"Items": [*tiers, *(retail_item(*each) for each in EASTUS_HOURLY)]}
 
 

@@ -33,6 +33,7 @@ from zoorik.disks.model import (
     AzureLimits,
     DataDisk,
     Disk,
+    DisksResult,
     EbsLimits,
     Guest,
     Inside,
@@ -471,6 +472,19 @@ class AssessTest(unittest.TestCase):
     def test_a_disk_whose_metrics_dont_say_what_it_did_keeps_the_reason_as_it_is(self) -> None:
         """Its metrics could be read, so nothing says they couldn't."""
         self.assertEqual(activity_of(NotMeasured("its disk moved")), Activity(None, "its disk moved"))
+
+
+class TakenTest(unittest.TestCase):
+    """DisksResult.taken."""
+
+    def test_the_disks_that_a_pool_replaces_are_taken(self) -> None:
+        """/busy's disk stays beside /quiet's pool, as does the disk of a VM with no saving."""
+        pooled = vm("vm-one", attached(0, disk("busy")), attached(1, disk("quiet")))
+        found = guest({0: ("/busy",), 1: ("/quiet",)}, {"/busy": 100, "/quiet": 100})
+        prices = figures({"busy": 500.0, "quiet": 500.0}, {"busy": busy(5000), "quiet": busy(100)})
+        none = vm("vm-two", attached(0, disk("alone")))
+        results = (assess(pooled, Inside(found, ""), prices), assess(none, None, figures({"alone": 500.0}, {})))
+        self.assertEqual(DisksResult(results, (), (), {}, 0).taken, {"quiet"})
 
 
 class Listed:

@@ -10,13 +10,14 @@ from zoorik.savings import Item, Kind, Saving, counted
 
 ROW = "Disks attached to nothing"
 ASSUMPTION = "nobody needs what is on them"
+WHAT = "unattached disk"
 TODO = "Delete them. Take a snapshot of any you are unsure of."
 
 
 def free_disks(disks: Iterable[AccountDisk], prices: Mapping[str, DiskPrices], progress: Progress) -> Saving:
     """Give the saving of every disk that nothing holds: its whole list price."""
-    free, unsure = to_change(disks, DiskState.FREE)
-    costs, unpriced = priced(free, prices, progress)
+    free, unsure = to_change(disks, DiskState.FREE, WHAT)
+    costs, unpriced = priced(free, prices, progress, WHAT)
     items = (Item(Kind.DISK, cost.disk.name, cost.disk.place, made_for(cost.disk), cost.monthly) for cost in costs)
     return Saving(ROW, ASSUMPTION, TODO, counted(items), (*unsure, *unpriced))
 

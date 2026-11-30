@@ -66,7 +66,8 @@ zoorik/
                    pools.py, model.py and assessment.py
   account/         the account part: azure_inventory.py and aws_inventory.py (the account's disks and VMs),
                    reading.py (what the two share), disks.py (what each disk costs), free_disks.py (disks attached to
-                   nothing), model.py and assessment.py
+                   nothing), cheaper_disks.py, disk_types.py, azure_disk_types.py and aws_disk_types.py (what each
+                   disk may become), model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
@@ -142,6 +143,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `VmInventory`: the VMs and their data disks | `zoorik/disks/assessment.py` |
 | `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |
 | `AccountInventory`: the account's disks and VMs | `zoorik/account/model.py` |
+| `DiskTypes`: how fast a disk can be, and what it may become | `zoorik/account/disk_types.py` |
 | `UseMetrics`: what a VM did, and a disk's busiest minute of each hour | `zoorik/metrics/model.py` |
 | `DiskPrices`: a disk's monthly list price | `zoorik/pricing/disks.py` |
 
@@ -151,7 +153,7 @@ A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds i
 
 - **Regions** come from the cloud at run time, and prices are looked up by region, so most new regions need no code. If a report says there is no list price in a region, first check that the public price list has that region.
 - **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/cloud/premium_v2.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
-- **Disk sizes and limits:** the sizes in `zoorik/pricing/azure_disks.py`, what each type may be set to and does in `zoorik/pricing/disk_limits.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. The pool sizing constants at the top of `zoorik/disks/pools.py` are the disk method's own; please open an issue before changing one.
+- **Disk sizes and limits:** the sizes in `zoorik/pricing/azure_disks.py`, what each type may be set to and does in `zoorik/pricing/disk_limits.py`, what a disk may become in `zoorik/account/azure_disk_types.py` and `zoorik/account/aws_disk_types.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. The pool sizing constants at the top of `zoorik/disks/pools.py` are the disk method's own; please open an issue before changing one.
 
 ## Code style
 

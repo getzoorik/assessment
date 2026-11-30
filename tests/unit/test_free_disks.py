@@ -81,7 +81,9 @@ class FreeDisksTest(unittest.TestCase):
             free("mine", P10, EASTUS),
         )
         self.assertEqual([item.name for item in row.items], ["mine"])
-        self.assertEqual(row.unread, ("2 disks not counted: could not tell what a cluster or another service manages",))
+        self.assertEqual(
+            row.unread, ("2 unattached disks not counted: could not tell what a cluster or another service manages",)
+        )
 
     def test_a_disk_with_no_price_is_named_by_its_reason(self) -> None:
         """Two have no price in the region's list, and one is of a type the list doesn't know; the fourth counts."""
@@ -95,8 +97,8 @@ class FreeDisksTest(unittest.TestCase):
         self.assertEqual(
             row.unread,
             (
-                "1 disk not counted: no io9 list price in us-east-1",
-                "2 disks not counted: no list price for P20 LRS in eastus",
+                "1 unattached disk not counted: no io9 list price in us-east-1",
+                "2 unattached disks not counted: no list price for P20 LRS in eastus",
             ),
         )
 
@@ -106,7 +108,7 @@ class FreeDisksTest(unittest.TestCase):
         row = free_disks(disks, {AZURE: Closed(), AWS: EbsPrices()}, quiet)
         self.assertEqual([item.name for item in row.items], ["b"])
         reason = "price list not readable for eastus: prices.azure.com is not reachable"
-        self.assertEqual(row.unread, (f"1 disk not counted: {reason}",))
+        self.assertEqual(row.unread, (f"1 unattached disk not counted: {reason}",))
 
     def test_the_progress_is_shown(self) -> None:
         """Each free disk priced moves it on; a disk that isn't counted has no price read."""
