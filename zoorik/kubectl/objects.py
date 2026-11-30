@@ -410,8 +410,7 @@ class Node:
     provider_id: Optional[str]
     capacity: Mapping[str, int]
     allocatable: Mapping[str, int]
-    # "" when the node doesn't give it.
-    kubelet_version: str
+    kubelet_version: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -662,7 +661,7 @@ def read_node(record: Record) -> Node:
         provider_id=None if spec is None else spec.optional_text("providerID"),
         capacity=_resources(status, "capacity"),
         allocatable=_resources(status, "allocatable"),
-        kubelet_version="" if version is None else version,
+        kubelet_version=version,
     )
 
 

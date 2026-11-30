@@ -159,6 +159,15 @@ class NotInTheSavingTest(unittest.TestCase):
         self.assertEqual(cluster_issues(replace(cluster, not_machines=1)), f"1 node {why}")
         self.assertEqual(cluster_issues(replace(cluster, not_machines=3)), f"3 nodes {why}")
 
+    def test_pools_without_a_model_of_a_new_machine_are_named_by_their_reasons(self) -> None:
+        """One reason, and two in the order the result gives them."""
+        cluster = clusters_of("aks-public").clusters[0]
+        capacity = "its Standard_D4s_v5 nodes don't give their capacity"
+        listed = "the region's list of machine types has no Standard_D4s_v9"
+        one, two = (replace(cluster, cheaper_types=each) for each in ((listed,), (capacity, listed)))
+        self.assertEqual(cluster_issues(one), f"cheaper machine types not counted: {listed}")
+        self.assertEqual(cluster_issues(two), f"cheaper machine types not counted: {capacity}; {listed}")
+
     def test_unread_autoscalers_and_machines_with_no_spot_price_are_named_with_why(self) -> None:
         """Fewer copies weren't counted, as no autoscaler could be read, and apps' 4 machines have no spot price."""
         cluster = clusters_of("aks-quiet-hours-not-counted").clusters[0]

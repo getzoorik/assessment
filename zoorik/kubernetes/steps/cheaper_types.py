@@ -22,15 +22,15 @@ the pool's name stays on the first type. A Karpenter NodePool or an Auto Scaling
 
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import AbstractSet, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import AbstractSet, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from zoorik.cloud.keys import AZURE
 from zoorik.format import half_up
-from zoorik.kubectl.objects import HostPort, Taint
+from zoorik.kubectl.objects import HostPort, Node, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubernetes.allocatable import EPHEMERAL_STORAGE, ClusterNodes, TypeRoom, machine_model
-from zoorik.kubernetes.catalogue import PREMIUM, ULTRA, MachineType
+from zoorik.kubernetes.allocatable import EPHEMERAL_STORAGE, ClusterNodes, PoolModel, TypeRoom, pool_model
+from zoorik.kubernetes.catalogue import GPU_RESOURCES, PREMIUM, ULTRA, MachineType
 from zoorik.kubernetes.collect import AGENT_POOL, AGENT_POOL_LABEL, MODE_LABEL, NODE_GROUP, NODE_GROUP_LABEL, TYPE_LABEL
 from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Machine, Pod, Pool, Rate, Resources
 from zoorik.kubernetes.packing import Job, largest_share, pack
@@ -115,6 +115,14 @@ class Plan:
     capacity: Capacity
     # The pool's kind runs one machine type, so a second type goes to a new pool.
     one_type: bool
+
+
+@dataclass(frozen=True)
+class Planned:
+    """A cluster's plans by pool id, and why other pools have none: each reason once, naming machine types only."""
+
+    plans: Mapping[str, Plan]
+    reasons: Tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -225,35 +233,35 @@ def zones_of(state: ClusterState, pool: Pool) -> Tuple[Zone, ...]:
     return tuple(zones)
 
 
-def runs_gpus(machines: Sequence[Machine], types: Mapping[str, MachineType]) -> bool:
-    """Tell whether a pool's machine type has GPUs; a type the region's list lacks is the model's to name."""
+def runs_gpus(machines: Sequence[Machine], nodes: Mapping[str, Node], types: Mapping[str, MachineType]) -> bool:
+    """Tell whether a pool runs GPUs: one of its machines' types has them, or one of its nodes gives them."""
     names = {each.machine_type.lower() for each in machines if each.machine_type is not None}
-    return any(name in types and types[name].gpu for name in names)
+    given = any(nodes[each.name].capacity.get(resource) for each in machines for resource in GPU_RESOURCES)
+    return given or any(name in types and types[name].gpu for name in names)
 
 
-def plans(
-    cluster: ClusterNodes, pools: Sequence[Searchable], types: Mapping[str, MachineType]
-) -> Union[Dict[str, Plan], str]:
-    """Give each pool's candidates, or why the cluster's nodes leave the model untrusted; GPU pools keep their type."""
-    kept = [each for each in pools if not runs_gpus(pool_machines(cluster.state, each.pool), types)]
-    if not kept:
-        return {}
-    model = machine_model(cluster, [each.pool for each in kept], types)
-    if isinstance(model, str):
-        return model
+def plans(cluster: ClusterNodes, pools: Sequence[Searchable], types: Mapping[str, MachineType]) -> Planned:
+    """Give each pool's candidates, or why its nodes don't show what a new machine gives; GPU pools keep their type."""
     zonal = frozenset(zone for kind in types.values() for zone in kind.zones)
     found: Dict[str, Plan] = {}
-    for each in kept:
+    reasons: Set[str] = set()
+    for each in pools:
         pool = each.pool
+        if runs_gpus(pool_machines(cluster.state, pool), cluster.nodes, types):
+            continue
+        model = pool_model(cluster, pool, types)
+        if not isinstance(model, PoolModel):
+            reasons.update(model)
+            continue
         needs = needs_of(cluster, pool)
         rooms = [
-            (kind, model.room(pool.id, kind))
+            (kind, model.room(kind))
             for kind in sorted(types.values(), key=lambda kind: kind.name)
             if candidate(kind, needs, zonal)
         ]
         candidates = tuple(Candidate(kind, room, kind.gives | needs.disks) for kind, room in rooms if room is not None)
         found[pool.id] = Plan(candidates, zones_of(cluster.state, pool), each.capacity, pool.kind in ONE_TYPE_KINDS)
-    return found
+    return Planned(found, tuple(sorted(reasons)))
 
 
 # ---------------------------------------------------------------- the search

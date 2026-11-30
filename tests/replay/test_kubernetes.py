@@ -143,17 +143,13 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual(lines, [("Standard_D4s_v5", 5, 0, 0, 0), ("Standard_F4s_v2", 0, 3, 1, 248)])
         self.assertEqual([(each.name, each.share) for each in cluster.workloads], [("a", 134), ("b", 158)])
         self.assertEqual([(each.name, each.copies, each.quiet) for each in cluster.apps], [("a", 8, 2), ("b", 4, 2)])
-        self.assertIsNone(cluster.cheaper_types)
+        self.assertEqual(cluster.cheaper_types, ())
 
-    def test_nodes_off_the_reservation_rule_get_no_step_3_named(self) -> None:
-        """A cluster whose nodes show another reservation's allocatable memory saves nothing in step 3, and says why."""
+    def test_nodes_off_the_reservation_rule_get_step_3_by_what_they_show(self) -> None:
+        """A cluster whose nodes show another reservation's allocatable memory has no reason to leave step 3 out."""
         for name in ("aks-private", "aks-authorized-ranges"):
             with self.subTest(name):
-                cluster = only_cluster(name)
-                step_3 = cluster.steps[2]
-                self.assertEqual((step_3.name, step_3.saving), ("Cheaper machine types", 0))
-                reason = "the allocatable memory of its Standard_D4s_v5 nodes doesn't follow the platform's reservation"
-                self.assertEqual(cluster.cheaper_types, reason)
+                self.assertEqual(only_cluster(name).cheaper_types, ())
 
 
 class QuietHoursTest(unittest.TestCase):
@@ -219,7 +215,7 @@ class VolumesNotReadTest(unittest.TestCase):
         outcome = run(azure_scenario("aks-claim", d4s_reads("cluster-disks", cluster, None), (MACHINE_PRICES,)))
         result = outcome.result.clusters[0]
         self.assertEqual((result.today, result.after), (584, 292))
-        self.assertEqual((result.cheaper_types, result.volumes), (None, None))
+        self.assertEqual((result.cheaper_types, result.volumes), ((), None))
 
     def test_no_reason_is_named_when_it_leaves_no_pod_in_place(self) -> None:
         """Only a DaemonSet's pod has a disk, and it stays on its machine whether its volume is known or not."""
@@ -259,7 +255,7 @@ class UnreadableListTest(unittest.TestCase):
         """Step 3 saves nothing, and names the region's machine types and why they weren't read."""
         outcome = run(with_call(BY_NAME["aks-public"], az_failure(SKUS_ARGS, REFUSED_AZURE)))
         (cluster,) = outcome.result.clusters
-        self.assertEqual(cluster.cheaper_types, "machine types not readable for westeurope: access denied")
+        self.assertEqual(cluster.cheaper_types, ("machine types not readable for westeurope: access denied",))
         self.assertEqual(cluster.steps[2].saving, 0)
 
 

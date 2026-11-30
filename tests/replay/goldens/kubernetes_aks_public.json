@@ -23,7 +23,7 @@
      }
     ],
     "bare_pods": 0,
-    "cheaper_types": null,
+    "cheaper_types": [],
     "cluster": {
      "account": "sub-one",
      "cloud": "azure",

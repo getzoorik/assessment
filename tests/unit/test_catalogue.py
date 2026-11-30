@@ -101,6 +101,7 @@ class AzureTypeTest(unittest.TestCase):
                 ultra_zones=frozenset({"westeurope-1"}),
                 ultra_regional=True,
                 attach={AZURE_DISK: Slots(DATA_DISKS, 8)},
+                store=False,
                 pods=None,
             ),
         )
@@ -178,10 +179,20 @@ class AwsTypeTest(unittest.TestCase):
         kinds = (aws_type(instance_type(gpu=gpu), "amd64", ("eu-west-1a",)) for gpu in (False, True))
         self.assertEqual([kind.gpu for kind in kinds], [False, True])
 
+    def test_a_type_with_instance_store_has_it(self) -> None:
+        """An instance type with instance-store disks has instance store; one without hasn't."""
+        kinds = (aws_type(instance_type(store_disks=disks), "amd64", ("eu-west-1a",)) for disks in (0, 1))
+        self.assertEqual([kind.store for kind in kinds], [False, True])
+
     def test_a_type_keeps_its_zones_and_the_vpc_cnis_max_pods(self) -> None:
-        """3 interfaces of 10 addresses give 3 x 9 + 2 = 29 pods, and 3 x 9 x 16 + 2 = 434 with prefix delegation."""
+        """3 interfaces of 10 addresses give 3 x 9 + 2 = 29 pods, and 3 x 9 x 16 + 2 = 434 with prefix delegation.
+
+        With one interface unused they give 2 x 9 + 2 = 20, and with 2 pods set apart 27.
+        """
         kind = aws_type(instance_type(), "amd64", ("eu-west-1a", "eu-west-1b"))
-        self.assertEqual(kind.pods, EniPods(29, 434))
+        pods = EniPods(3, 9)
+        self.assertEqual(kind.pods, pods)
+        self.assertEqual([pods.figure(0, 0), pods.figure(1, 0), pods.figure(0, 2), pods.prefix], [29, 20, 27, 434])
         self.assertEqual((kind.zones, kind.regional), (frozenset({"eu-west-1a", "eu-west-1b"}), False))
         self.assertEqual(kind.attach, {EBS: Slots(SHARED, 27)})
 

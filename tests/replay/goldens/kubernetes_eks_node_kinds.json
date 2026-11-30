@@ -8,7 +8,7 @@
    {
     "apps": [],
     "bare_pods": 0,
-    "cheaper_types": null,
+    "cheaper_types": [],
     "cluster": {
      "account": "123456789012",
      "cloud": "aws",

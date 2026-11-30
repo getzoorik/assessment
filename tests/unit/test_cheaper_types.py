@@ -40,6 +40,7 @@ from zoorik.kubernetes.steps.cheaper_types import (
     CheaperTypes,
     Offer,
     Plan,
+    Planned,
     Search,
     covers,
     plans,
@@ -89,6 +90,7 @@ def kind(name: str, vcpus: int = 4, memory_gib: int = 16, **changes: Any) -> Mac
         ultra_zones=frozenset(),
         ultra_regional=False,
         attach={},
+        store=False,
         pods=None,
     )
     return replace(made, **changes)
@@ -139,8 +141,7 @@ def candidates(before: ClusterState, types: Sequence[MachineType]) -> List[str]:
     """Name the candidates plans gives the pool apps among types and its own D4s v5, which has no Ultra Disk."""
     listed = {each.name.lower(): each for each in (kind(TYPE), *types)}
     planned = plans(aks_cluster(before), searchable(before), listed)
-    assert not isinstance(planned, str), planned
-    return [each.kind.name for each in planned[APPS].candidates]
+    return [each.kind.name for each in planned.plans[APPS].candidates]
 
 
 class WorkedFigureTest(unittest.TestCase):
@@ -156,6 +157,33 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual(figures, [("Cheaper machine types", "cheaper machine types", 292, 219, 73)])
         self.assertEqual([(each.pool, each.machine_type) for each in after.machines], [(APPS, D8S)])
         self.assertEqual({pod.node for pod in after.pods}, {after.machines[0].name})
+
+
+class BoundedRoomTest(unittest.TestCase):
+    """A pool whose nodes follow no reservation the platform documents."""
+
+    def test_a_pool_moves_to_what_its_nodes_show_a_new_machine_gives(self) -> None:
+        """Nodes that keep 3,512,832 KiB leave an F4s v2 of 8 GiB 8,388,608 - 383,852 - 3,512,832 KiB: 4,386 MiB.
+
+        Four pods of 1,500m go two to a machine. At 2,100 MiB each two F4s v2 at $0.17 hold them, 2 x 0.17 x 730 =
+        $248.20; at 2,250 one F4s v2 holds one, and the two D4s v5 stay at 2 x 0.20 x 730 = $292.
+        """
+        given = {**D4S_ALLOCATABLE, "memory": 12880532 * 1024}
+        listed = {each.name.lower(): each for each in (kind(TYPE), kind("Standard_F4s_v2", memory_gib=8))}
+        for mebibytes, expected in ((2100, 248), (2250, 292)):
+            with self.subTest(mebibytes):
+                machines = [aks_machine(name, allocatable=given) for name in ("m1", "m2")]
+                pods = [placed(api_pod(f"p-{n}", 1500, mebibytes * MEBIBYTE), f"m{1 + n // 2}") for n in range(4)]
+                before = state([pool()], machines, pods)
+                planned = plans(aks_cluster(before), searchable(before), listed)
+                prices: Dict[PriceKey, Price] = {
+                    (AZURE, REGION, name, capacity): price
+                    for name, price in ((TYPE, 0.2), ("Standard_F4s_v2", 0.17))
+                    for capacity in (Capacity.REGULAR, Capacity.SPOT)
+                }
+                found = searches(ClusterId(AZURE, "sub-one", REGION, "cluster-one"), planned.plans, prices)
+                after, _ = Pipeline([CheaperTypes(found)]).run(before)
+                self.assertEqual((month(before), month(after)), (292, expected))
 
 
 class ConstrainedSizeTest(unittest.TestCase):
@@ -175,14 +203,13 @@ class ConstrainedSizeTest(unittest.TestCase):
             zonal_size("Standard_E16as_v5", size_capabilities(16, 16, 128)),
         ]
         planned = plans(aks_cluster(before), searchable(before), {each.name.lower(): each for each in types})
-        assert not isinstance(planned, str), planned
         hourly = {TYPE: 0.4, "Standard_E16-4as_v5": 0.572, "Standard_E16as_v5": 0.572}
         prices: Dict[PriceKey, Price] = {
             (AZURE, REGION, name, capacity): price
             for name, price in hourly.items()
             for capacity in (Capacity.REGULAR, Capacity.SPOT)
         }
-        found = searches(ClusterId(AZURE, "sub-one", REGION, "cluster-one"), planned, prices)
+        found = searches(ClusterId(AZURE, "sub-one", REGION, "cluster-one"), planned.plans, prices)
         after, [result] = Pipeline([CheaperTypes(found)]).run(before)
         self.assertEqual([each.machine_type for each in after.machines], ["Standard_E16as_v5"])
         self.assertEqual((result.before, result.after, result.saving), (1168, 418, 750))
@@ -261,8 +288,7 @@ class NewMachineDiskTest(unittest.TestCase):
         for tier in ("UltraSSD_LRS", "StandardSSD_LRS"):
             before = apps_cluster([disk("pv", tier)])
             planned = plans(aks_cluster(before), searchable(before), types)
-            assert not isinstance(planned, str), planned
-            gives[tier] = {each.kind.name: each.gives for each in planned[APPS].candidates}
+            gives[tier] = {each.kind.name: each.gives for each in planned.plans[APPS].candidates}
         self.assertEqual(
             gives,
             {"UltraSSD_LRS": {TYPE: {PREMIUM, ULTRA}}, "StandardSSD_LRS": {TYPE: {PREMIUM}, "Standard_D4_v5": set()}},
@@ -308,8 +334,41 @@ class KeepTypeTest(unittest.TestCase):
         before = state([pool(), gpu_pool], machines, pods)
         listed = {each.name.lower(): each for each in (kind(TYPE), kind(gpu, memory_gib=28, gpu=True))}
         planned = plans(aks_cluster(before), searchable(before), listed)
-        assert not isinstance(planned, str), planned
-        self.assertEqual(sorted(planned), [APPS])
+        self.assertEqual((sorted(planned.plans), planned.reasons), ([APPS], ()))
+
+    def test_a_pool_whose_node_gives_gpus_keeps_its_type(self) -> None:
+        """A pool of a type the list doesn't know has GPUs when a node gives one; it names no reason, as it keeps it."""
+        other = pool("gpu")
+        for resource in ("nvidia.com/gpu", "amd.com/gpu"):
+            for given, expected in ((1, ([APPS], ())), (0, ([APPS, other.id], ()))):
+                with self.subTest(resource=resource, given=given):
+                    machines = [aks_machine("m1"), aks_machine("g1", "gpu")]
+                    before = state([pool(), other], machines, [])
+                    cluster = aks_cluster(before)
+                    node = replace(cluster.nodes["g1"], capacity={**D4S_CAPACITY, resource: given})
+                    changed = replace(cluster, nodes={**cluster.nodes, "g1": node})
+                    planned = plans(changed, searchable(before), {TYPE.lower(): kind(TYPE)})
+                    self.assertEqual((sorted(planned.plans), planned.reasons), expected)
+
+    def test_a_pool_without_a_model_is_named_and_leaves_the_others_their_plans(self) -> None:
+        """Two pools of a type the list lacks and one whose nodes give no capacity, beside the pool apps.
+
+        Each reason is given once, in order.
+        """
+        kinds = {"apps": TYPE, "old-a": "Standard_D4s_v9", "old-b": "Standard_D4s_v9", "bare": TYPE}
+        machines = [aks_machine(name, name, machine_type=each) for name, each in kinds.items()]
+        before = state([pool(name) for name in kinds], machines, [])
+        cluster = aks_cluster(before)
+        nodes = {**cluster.nodes, "bare": replace(cluster.nodes["bare"], capacity={})}
+        planned = plans(replace(cluster, nodes=nodes), searchable(before), {TYPE.lower(): kind(TYPE)})
+        self.assertEqual(sorted(planned.plans), [APPS])
+        self.assertEqual(
+            planned.reasons,
+            (
+                "its Standard_D4s_v5 nodes don't give their capacity",
+                "the region's list of machine types has no Standard_D4s_v9",
+            ),
+        )
 
     def test_a_pod_that_selects_its_type_or_asks_for_what_comes_with_it_keeps_the_pool(self) -> None:
         """A pod that selects the type by its label or a Karpenter key, or asks for a GPU or hugepages, keeps it.
@@ -546,7 +605,7 @@ class SpotTest(unittest.TestCase):
         rooms = [(kind(TYPE), offer(TYPE, 0, 4, 16)), (kind(D8S, 8, 32), offer(D8S, 0, 8, 32))]
         gives = frozenset({PREMIUM})
         found = tuple(Candidate(each, TypeRoom(room.allocatable, {}), gives) for each, room in rooms)
-        planned = {spot.id: Plan(found, zones_of(before, spot), Capacity.SPOT, True)}
+        planned = Planned({spot.id: Plan(found, zones_of(before, spot), Capacity.SPOT, True)}, ())
         keys = {(AZURE, REGION, TYPE, Capacity.SPOT), (AZURE, REGION, D8S, Capacity.SPOT)}
         self.assertEqual(candidate_keys(cluster, planned), keys)
         prices = {
@@ -555,7 +614,7 @@ class SpotTest(unittest.TestCase):
             (AZURE, REGION, TYPE, Capacity.REGULAR): 0.2,
             (AZURE, REGION, D8S, Capacity.REGULAR): 0.3,
         }
-        after, [result] = Pipeline([CheaperTypes(searches(cluster, planned, prices))]).run(before)
+        after, [result] = Pipeline([CheaperTypes(searches(cluster, planned.plans, prices))]).run(before)
         self.assertEqual((result.before, result.after), (117, 44))
         found_machines = [(each.machine_type, each.capacity, each.rate, each.gives) for each in after.machines]
         self.assertEqual(found_machines, [(D8S, Capacity.SPOT, Rate(0.06), gives)])

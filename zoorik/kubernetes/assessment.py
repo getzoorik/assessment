@@ -38,7 +38,7 @@ from zoorik.kubernetes.model import (
 )
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, line_months
-from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Offer, Plan, Search, plans, searchable
+from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Offer, Plan, Planned, Search, plans, searchable
 from zoorik.kubernetes.steps.fewer_copies import FewerCopies
 from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
@@ -58,8 +58,6 @@ Price = Union[float, str]
 RegionKey = Tuple[str, str, str]
 # Each region's machine types, or why they couldn't be read.
 TypeLists = Mapping[RegionKey, Union[Mapping[str, MachineType], AssessmentError]]
-# A cluster's planned pools by pool id, or why its cheaper machine types can't be counted.
-Planned = Union[Dict[str, Plan], str]
 
 
 @dataclass(frozen=True)
@@ -123,7 +121,7 @@ class KubernetesAssessment:
         prices = self._prices(assessed, planned)
         return KubernetesResult(
             clusters=tuple(
-                assess(each, types_of(each.cluster, listed), prices, planned.get(each.cluster, {})) for each in assessed
+                assess(each, types_of(each.cluster, listed), prices, planned[each.cluster]) for each in assessed
             ),
             not_assessed=(*(named for each in found for named in each.not_assessed), *failed),
             unread=tuple(scope for each in found for scope in each.unread),
@@ -156,7 +154,7 @@ class KubernetesAssessment:
 
         A list of machine types that can't be read is named once for each cloud.
         """
-        planned: Dict[ClusterId, Planned] = {}
+        planned = {each.cluster: Planned({}, ()) for each in assessed}
         unreadable: Dict[str, List[str]] = {}
         for each in assessed:
             cluster, pools = each.cluster, searchable(each.collected.state)
@@ -164,7 +162,7 @@ class KubernetesAssessment:
                 continue
             types = listed[region_key(cluster)]
             if isinstance(types, AssessmentError):
-                planned[cluster] = f"machine types not readable for {cluster.region}: {types}"
+                planned[cluster] = Planned({}, (f"machine types not readable for {cluster.region}: {types}",))
                 unreadable.setdefault(cluster.cloud, []).append(str(types))
             else:
                 planned[cluster] = plans(cluster_nodes(each), pools, types)
@@ -186,7 +184,7 @@ class KubernetesAssessment:
         """
         found: Set[PriceKey] = set()
         for each in assessed:
-            found |= price_keys(each) | candidate_keys(each.cluster, planned.get(each.cluster, {}))
+            found |= price_keys(each) | candidate_keys(each.cluster, planned[each.cluster])
         found |= {(key[0], key[1], key[2], Capacity.SPOT) for key in found if key[3] is Capacity.REGULAR}
         keys = sorted(found, key=lambda key: (key[0], key[1], key[2], key[3].value))
         regions = sorted({(cloud, region) for cloud, region, _, _ in keys})
@@ -270,17 +268,15 @@ def equipped(state: ClusterState, types: Mapping[str, MachineType]) -> ClusterSt
 
 def candidate_keys(cluster: ClusterId, planned: Planned) -> Set[PriceKey]:
     """Give what each planned candidate is priced by: its type, bought as its pool's machines are."""
-    if isinstance(planned, str):
-        return set()
     return {
         (cluster.cloud, cluster.region, each.kind.name, plan.capacity)
-        for plan in planned.values()
+        for plan in planned.plans.values()
         for each in plan.candidates
     }
 
 
 def cluster_nodes(reading: Reading) -> ClusterNodes:
-    """Give a cluster as the allocatable rules are checked on it: its nodes and their attach limits by name."""
+    """Give a cluster as its pools' models are made from it: its nodes and their attach limits by name."""
     snapshot = reading.source.snapshot
     return ClusterNodes(
         cloud=reading.cluster.cloud,
@@ -406,7 +402,7 @@ def assess(
     """Price one cluster's machines and run the steps on it, step 3 on its planned pools."""
     snapshot = reading.source.snapshot
     today = rated(reading.cluster, equipped(reading.collected.state, types), prices)
-    cheaper = CheaperTypes({} if isinstance(planned, str) else searches(reading.cluster, planned, prices))
+    cheaper = CheaperTypes(searches(reading.cluster, planned.plans, prices))
     pipeline = Pipeline(
         [
             SmallerPods(snapshot.usage.peaks, snapshot.limit_ranges),
@@ -430,6 +426,6 @@ def assess(
         not_machines=reading.collected.not_machines,
         usage=snapshot.usage.reason,
         volumes=snapshot.storage.reason if unknown else None,
-        cheaper_types=planned if isinstance(planned, str) else None,
+        cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
     )

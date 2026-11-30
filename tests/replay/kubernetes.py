@@ -370,7 +370,7 @@ def invoked(scenario: str, name: str, access: Mapping[str, object]) -> Kubernete
     """Make a scenario whose one cluster, with access settings that need command invoke, is read through it.
 
     The read takes longer than az waits for it, as it does over the default window. The cluster's nodes run 1.30.4 but
-    show the allocatable memory of AKS's reservation before 1.29, so step 3 is not counted.
+    show the allocatable memory of AKS's reservation before 1.29, so step 3 goes by what they show.
     """
     logs = invoke_logs(invoke_text(Cluster(small_objects(), SAMPLES[:1])))
     calls = [
@@ -378,7 +378,7 @@ def invoked(scenario: str, name: str, access: Mapping[str, object]) -> Kubernete
         *long_invoke_calls(WINDOW, logs, replace(AKS, name=name)),
         skus(*VM_TYPES),
     ]
-    return azure_scenario(scenario, calls, (MACHINE_PRICES,))
+    return azure_scenario(scenario, calls, (CANDIDATE_PRICES,))
 
 
 # ---------------------------------------------------------------- AKS scenarios

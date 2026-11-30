@@ -8,7 +8,7 @@
    {
     "apps": [],
     "bare_pods": 2,
-    "cheaper_types": "the allocatable memory of its Standard_D4s_v5 nodes doesn't follow the platform's reservation",
+    "cheaper_types": [],
     "cluster": {
      "account": "sub-one",
      "cloud": "azure",

@@ -118,8 +118,8 @@ def cluster_issues(cluster: ClusterResult) -> str:
         issues.append(f"{count(held, 'workload')} kept at today's requests: the machines have no room to raise {them}")
     if cluster.not_machines:
         issues.append(f"{count(cluster.not_machines, 'node')} not counted: {NOT_MACHINES}")
-    if cluster.cheaper_types is not None:
-        issues.append(f"cheaper machine types not counted: {cluster.cheaper_types}")
+    if cluster.cheaper_types:
+        issues.append(f"cheaper machine types not counted: {'; '.join(cluster.cheaper_types)}")
     if cluster.fewer_copies is not None:
         issues.append(f"fewer copies at quiet times not counted: {cluster.fewer_copies}")
     regular = [line for line in cluster.lines if line.spot_note and line.quiet]

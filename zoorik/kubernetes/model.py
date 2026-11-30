@@ -265,8 +265,8 @@ class ClusterResult:
     # Why the pods' volumes weren't read, so the pods with volume claims stay on their nodes; None when they were, or
     # no pod stays for it.
     volumes: Optional[str]
-    # Why cheaper machine types couldn't be counted on the cluster; None when they could, or no pool could change.
-    cheaper_types: Optional[str]
+    # Why cheaper machine types couldn't be counted on some of the cluster's pools, each reason once.
+    cheaper_types: Tuple[str, ...]
     # Why fewer copies at quiet times couldn't be counted on the cluster; None when they could.
     fewer_copies: Optional[str]
 

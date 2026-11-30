@@ -3,7 +3,7 @@
 Azure's come from the Compute SKUs of the subscription and region, AWS's from the region's instance types and the
 zones that offer each. A type keeps what the candidate filters and the allocatable model need: its vCPUs and nominal
 memory, its CPU architecture, whether it bursts or has GPUs, the zones it is offered in, the disks it takes, its CSI
-driver's attach slots and, on AWS, the VPC CNI's max pods.
+driver's attach slots and, on AWS, whether it has instance store and what the VPC CNI's max pods follow.
 """
 
 from dataclasses import dataclass
@@ -38,6 +38,10 @@ UNSUPPORTED = "unsupported"
 DEDICATED = "dedicated"
 # Prefix delegation gives each address slot of an interface 16 addresses.
 PREFIX_ADDRESSES = 16
+# The pods of a machine that take no address: the VPC CNI's and kube-proxy.
+HOST_PODS = 2
+# The resources a machine's GPUs are to pods.
+GPU_RESOURCES = ("nvidia.com/gpu", "amd.com/gpu")
 
 
 @dataclass(frozen=True)
@@ -50,10 +54,19 @@ class Slots:
 
 @dataclass(frozen=True)
 class EniPods:
-    """The VPC CNI's max pods on an AWS type: from its interfaces' addresses, and with prefix delegation."""
+    """What the VPC CNI's max pods follow on an AWS type: its interfaces, and the addresses each has for pods."""
 
-    standard: int
-    prefix: int
+    interfaces: int
+    addresses: int
+
+    def figure(self, unused: int, apart: int) -> int:
+        """Give the max pods with some of the interfaces unused, and some pods set apart."""
+        return (self.interfaces - unused) * self.addresses + HOST_PODS - apart
+
+    @property
+    def prefix(self) -> int:
+        """Give the max pods with prefix delegation."""
+        return self.interfaces * self.addresses * PREFIX_ADDRESSES + HOST_PODS
 
 
 @dataclass(frozen=True)
@@ -79,6 +92,8 @@ class MachineType:
     ultra_regional: bool
     # By CSI driver.
     attach: Mapping[str, Slots]
+    # It has instance store, which its nodes' ephemeral storage may be; False on Azure.
+    store: bool
     # None on Azure, where the pool's nodes show it.
     pods: Optional[EniPods]
 
@@ -154,6 +169,7 @@ def azure_type(region: str, sku: ComputeSku) -> Optional[MachineType]:
         ultra_zones=frozenset(azure_zone(region, zone) for zone in sku.ultra_ssd_zones),
         ultra_regional=sku.ultra_ssd,
         attach={} if disks is None else {AZURE_DISK: Slots(DATA_DISKS, disks)},
+        store=False,
         pods=None,
     )
 
@@ -183,7 +199,6 @@ def aws_architecture(architectures: Sequence[str]) -> Optional[str]:
 
 def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> MachineType:
     """Give an instance type as step 3 compares it."""
-    addresses = kind.max_interfaces * (kind.ipv4_per_interface - 1)
     return MachineType(
         name=kind.name,
         vcpus=kind.vcpus,
@@ -197,7 +212,8 @@ def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> Mac
         ultra_zones=frozenset(),
         ultra_regional=False,
         attach={EBS: ebs_slots(kind)},
-        pods=EniPods(addresses + 2, addresses * PREFIX_ADDRESSES + 2),
+        store=kind.store_disks > 0,
+        pods=EniPods(kind.max_interfaces, kind.ipv4_per_interface - 1),
     )
 
 

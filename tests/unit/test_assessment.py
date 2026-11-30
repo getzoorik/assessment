@@ -14,6 +14,7 @@ from zoorik.kubernetes.assessment import Price, PriceKey, Reading, assess, equip
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.model import ClusterId, Rate
+from zoorik.kubernetes.steps.cheaper_types import Planned
 from zoorik.pricing.machines import Capacity
 
 REGION = "westeurope"
@@ -102,7 +103,7 @@ class EquippedTest(unittest.TestCase):
             (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR): 0.1,
         }
         types = {each.name.lower(): each for each in (kind(TYPE), kind(OTHER_TYPE))}
-        found = [assess(reading, listed, hourly, {}) for listed in (types, {})]
+        found = [assess(reading, listed, hourly, Planned({}, ())) for listed in (types, {})]
         self.assertEqual([(each.today, each.after) for each in found], [(219, 73), (219, 146)])
 
     def test_a_region_whose_types_were_not_read_has_none(self) -> None:

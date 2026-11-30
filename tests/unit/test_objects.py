@@ -304,7 +304,7 @@ class ReadTest(unittest.TestCase):
         ]
         for status in cases:
             with self.subTest(status=status):
-                self.assertEqual(without(status), Node("node-one", {}, (), None, {}, {}, ""))
+                self.assertEqual(without(status), Node("node-one", {}, (), None, {}, {}, None))
         version = without({"status": {"nodeInfo": {"kubeletVersion": "v1.30.4"}}})
         self.assertEqual(version, Node("node-one", {}, (), None, {}, {}, "v1.30.4"))
 
