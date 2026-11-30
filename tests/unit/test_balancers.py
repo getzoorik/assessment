@@ -391,13 +391,13 @@ class SavingTest(unittest.TestCase):
         self.assertEqual(saving.row, "Shared load balancer (EKS)")
         self.assertEqual(
             saving.assumption,
-            "one name and one set of tags do for all of them, each host name leads to one load balancer, and you move "
-            "its DNS",
+            "one set of load balancer settings does for all of them, each host name leads to one load balancer, and "
+            "you move its DNS",
         )
         self.assertEqual(
             saving.todo,
-            "Put the Ingresses of each shared load balancer in one group, those with a wildcard host or none last. "
-            "Then move their DNS names to it.",
+            "Give the Ingresses of each shared load balancer one group and one set of settings, with a wildcard host, "
+            "or none, after the hosts it takes. Then move their DNS names to it.",
         )
         one, two = (f"shared load balancer {number} of its cluster" for number in (1, 2))
         self.assertEqual(

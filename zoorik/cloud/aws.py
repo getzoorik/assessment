@@ -245,10 +245,9 @@ class AppBalancer:
     vpc: str
     # ipv4, dualstack or dualstack-without-public-ipv4.
     addresses: str
-    subnets: FrozenSet[str]
+    # Where it stands: its Outpost, or the name its zones have in common, which is the region's or a Local Zone's.
+    sites: FrozenSet[str]
     security_groups: FrozenSet[str]
-    # The account's own pools it takes its addresses from.
-    pools: Tuple[Optional[str], Optional[str]]
     created: str
 
 
@@ -286,9 +285,9 @@ class AppListener:
     port: int
     # HTTP or HTTPS.
     protocol: str
-    tls_policy: Optional[str]
-    # How it checks its clients' certificates: the mode, the trust store and its two settings; none when it doesn't.
-    client_tls: Tuple[Optional[str], ...]
+    # How it checks its clients' certificates: the mode, the trust store and whether one may be out of date; none when
+    # it doesn't.
+    client_tls: Tuple[str, ...]
     default: Tuple[ListenerAction, ...]
 
 
@@ -518,12 +517,6 @@ class AwsCli:
         limits = Record(answer, "aws elbv2 describe-account-limits").records("Limits")
         return dict(listed(limits, lambda limit: (limit.text("Name"), int(_decimal(limit, "Max")))).read)
 
-    def balancer_attributes(self, region: str, balancer: str) -> FrozenSet[Tuple[str, str]]:
-        """Read a load balancer's attributes: each one's key and value."""
-        argv = ["aws", "elbv2", "describe-load-balancer-attributes", "--load-balancer-arn", balancer]
-        answer = self._cli.read([*argv, "--region", region])
-        return _attributes(Record(answer, "aws elbv2 describe-load-balancer-attributes"))
-
     def balancer_firewall(self, region: str, balancer: str) -> Optional[str]:
         """Name the web ACL that guards a load balancer; None when none does."""
         argv = ["aws", "wafv2", "get-web-acl-for-resource", "--resource-arn", balancer, "--query", "{acl: WebACL.ARN}"]
@@ -551,11 +544,6 @@ class AwsCli:
         argv = ["aws", "elbv2", "describe-listeners", "--load-balancer-arn", balancer, "--region", region]
         answer = Record(self._cli.read(argv), "aws elbv2 describe-listeners")
         return tuple(_app_listener(record) for record in answer.records("Listeners"))
-
-    def listener_attributes(self, region: str, listener: str) -> FrozenSet[Tuple[str, str]]:
-        """Read a listener's attributes: each one's key and value."""
-        argv = ["aws", "elbv2", "describe-listener-attributes", "--listener-arn", listener, "--region", region]
-        return _attributes(Record(self._cli.read(argv), "aws elbv2 describe-listener-attributes"))
 
     def listener_rules(self, region: str, listener: str) -> Tuple[ListenerRule, ...]:
         """Read a listener's rules in the order they are tried, without its default one."""
@@ -758,26 +746,17 @@ def _tags(record: Record) -> Dict[str, str]:
     return {tag.text("Key"): tag.optional_text("Value") or "" for tag in record.optional_records("Tags") or ()}
 
 
-def _attributes(answer: Record) -> FrozenSet[Tuple[str, str]]:
-    """Read the attributes of a load balancer or a listener."""
-    return frozenset((each.text("Key"), each.text("Value")) for each in answer.records("Attributes"))
-
-
 def _app_balancer(record: Record) -> AppBalancer:
     """Read one Application Load Balancer of aws elbv2 describe-load-balancers."""
-    pools = record.optional_record("IpamPools")
+    zones = record.records("AvailabilityZones")
     return AppBalancer(
         arn=record.text("LoadBalancerArn"),
         state=record.record("State").text("Code"),
         scheme=record.text("Scheme"),
         vpc=record.text("VpcId"),
         addresses=record.text("IpAddressType"),
-        subnets=frozenset(zone.text("SubnetId") for zone in record.records("AvailabilityZones")),
+        sites=frozenset(zone.optional_text("OutpostId") or zone.text("ZoneName")[:-1] for zone in zones),
         security_groups=frozenset(record.optional_texts("SecurityGroups") or ()),
-        pools=(
-            record.optional_text("CustomerOwnedIpv4Pool"),
-            None if pools is None else pools.optional_text("Ipv4IpamPoolId"),
-        ),
         created=record.text("CreatedTime"),
     )
 
@@ -788,19 +767,18 @@ def _app_listener(record: Record) -> AppListener:
         arn=record.text("ListenerArn"),
         port=record.integer("Port"),
         protocol=record.text("Protocol"),
-        tls_policy=record.optional_text("SslPolicy"),
         client_tls=_client_tls(record.optional_record("MutualAuthentication")),
         default=_actions(record.records("DefaultActions")),
     )
 
 
-def _client_tls(client: Optional[Record]) -> Tuple[Optional[str], ...]:
+def _client_tls(client: Optional[Record]) -> Tuple[str, ...]:
     """Read how a listener checks its clients' certificates: nothing for one that doesn't."""
-    if client is None or client.optional_text("Mode") in (None, "off"):
+    mode = None if client is None else client.optional_text("Mode")
+    if client is None or mode is None or mode == "off":
         return ()
-    settings = ("Mode", "TrustStoreArn", "AdvertiseTrustStoreCaNames")
-    ignores = client.optional_flag("IgnoreClientCertificateExpiry")
-    return (*(client.optional_text(key) for key in settings), str(ignores))
+    ignores = client.optional_flag("IgnoreClientCertificateExpiry") or False
+    return mode, client.optional_text("TrustStoreArn") or "", str(ignores)
 
 
 def _listener_rule(record: Record) -> ListenerRule:

@@ -4,9 +4,9 @@ The AWS Load Balancer Controller makes them, Application Load Balancers, and tag
 serves: an Ingress, as its namespace and name with a slash between them, or a group of Ingresses, whose name has no
 slash and whose load balancer is shared already. EKS Auto Mode writes neither tag, so its load balancers aren't counted.
 
-What the Ingresses of a group have once is in the settings: the controller refuses a group whose Ingresses say different
-things, and where one says nothing it gets what the others say, which would change its app's traffic. A load balancer is
-read in full only when another one of its cluster may share with it.
+Load balancers share when the same clients reach them and the same guards stand before them. Their other settings, such
+as the idle timeout, aren't read: the controller refuses a group whose Ingresses say different things, so one set is
+given to all of them. A load balancer is read in full only when another one of its cluster may share with it.
 """
 
 from collections import Counter
@@ -47,8 +47,6 @@ CLUSTER_TAG = "elbv2.k8s.aws/cluster"
 STACK_TAG = "ingress.k8s.aws/stack"
 # An impaired load balancer serves too, with no room to grow.
 SERVING = ("active", "active_impaired")
-# The attributes that change nothing for an app.
-OTHER_ATTRIBUTES = frozenset(("deletion_protection.enabled",))
 # The controller's answer to a request that none of an Ingress's rules takes.
 NOT_FOUND = (ListenerAction("fixed-response", ("404", "")),)
 HOSTS = "host-header"
@@ -168,24 +166,16 @@ class AwsBalancers:
         record, reads, region = candidate.record, candidate.reads, candidate.place.region
         if not record.security_groups <= set(reads.security_groups):
             raise UnexpectedResponse("its security groups can't be read")
-        groups = {group: reads.security_groups[group] for group in record.security_groups}
-        attributes = self._aws.balancer_attributes(region, record.arn)
+        groups = [reads.security_groups[group] for group in record.security_groups]
         target_groups = reads.target_groups.get(record.arn, ())
         requests = reads.requests.get(record.arn)
         return Balancer(
             arn=record.arn,
             ingress=candidate.ingress,
             place=candidate.place,
-            settings=(
-                placing(record),
-                # The security groups the controller makes for an Ingress are its own; what they let in is compared.
-                frozenset(name for name, group in groups.items() if CLUSTER_TAG not in group.tags),
-                frozenset((key, value) for key, value in attributes if key not in OTHER_ATTRIBUTES),
-                self._aws.balancer_firewall(region, record.arn),
-            ),
+            settings=(placing(record), self._aws.balancer_firewall(region, record.arn)),
             listeners=tuple(
-                self._listener(region, listener, groups.values())
-                for listener in self._aws.app_listeners(region, record.arn)
+                self._listener(region, listener, groups) for listener in self._aws.app_listeners(region, record.arn)
             ),
             target_groups=len(target_groups),
             targets=sum(self._aws.target_count(region, group) for group in target_groups),
@@ -196,12 +186,11 @@ class AwsBalancers:
         """Read one listener of a load balancer behind some security groups."""
         rules = self._aws.listener_rules(region, record.arn)
         plain = record.protocol == "HTTP"
-        attributes = self._aws.listener_attributes(region, record.arn)
         own = let_in([group for group in groups if CLUSTER_TAG in group.tags], record.port)
         return Listener(
             port=record.port,
             plain=plain,
-            settings=(record.protocol, record.tls_policy, record.client_tls, attributes, let_in(groups, record.port)),
+            settings=(record.protocol, record.client_tls, let_in(groups, record.port)),
             checks_clients="verify" in record.client_tls,
             # A prefix list counts for all the rules it may hold, which can be as many as a security group takes.
             inbound=sum(INBOUND_RULES if source.startswith(PREFIX_LIST) else 1 for source in own),
@@ -217,7 +206,7 @@ class AwsBalancers:
 
 def placing(balancer: AppBalancer) -> Hashable:
     """Give where a load balancer is, and who can reach it: what load balancers that share have the same."""
-    return balancer.scheme, balancer.vpc, balancer.addresses, balancer.subnets, balancer.pools
+    return balancer.scheme, balancer.vpc, balancer.addresses, balancer.sites
 
 
 def limits_of(quotas: Mapping[str, int]) -> Limits:

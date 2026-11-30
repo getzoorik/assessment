@@ -2,7 +2,8 @@
 
 Ingresses share one when the cloud and the load balancer's controller take them together, and every request still gets
 the answer it gets today. Today's rules are all that is read, so a host name is taken to lead to one load balancer: the
-one whose rules name it, or the one whose rules take any host.
+one whose rules name it, or the one whose rules take any host. A setting a load balancer has once, and that doesn't
+decide who reaches its apps, is taken to do for all of them.
 
 What is saved is the hourly fee of each load balancer that goes. The shared one tries more rules on a request than
 today's did, and what that adds to its capacity units, at most, is taken off.
@@ -19,11 +20,12 @@ from zoorik.savings import Item, Kind, Place, Saving, counted
 
 ROW = "Shared load balancer (EKS)"
 ASSUMPTION = (
-    "one name and one set of tags do for all of them, each host name leads to one load balancer, and you move its DNS"
+    "one set of load balancer settings does for all of them, each host name leads to one load balancer, and you move "
+    "its DNS"
 )
 TODO = (
-    "Put the Ingresses of each shared load balancer in one group, those with a wildcard host or none last. "
-    "Then move their DNS names to it."
+    "Give the Ingresses of each shared load balancer one group and one set of settings, with a wildcard host, or none, "
+    "after the hosts it takes. Then move their DNS names to it."
 )
 # A rule's host that stands for every host.
 ANY_HOST = "*"
@@ -44,7 +46,7 @@ class Listener:
     port: int
     # Plain HTTP, the one protocol that is redirected.
     plain: bool
-    # What a listener has once for all its rules, so that load balancers which differ in it on a port can't share one.
+    # What decides who reaches all its rules, so that load balancers which differ in it on a port can't share one.
     settings: Hashable
     # It checks its clients' certificates against a trust store.
     checks_clients: bool
@@ -69,7 +71,7 @@ class Balancer:
     # Its namespace and its name.
     ingress: str
     place: Place
-    # What a load balancer has once for all its listeners, so that those which differ in it can't share one.
+    # What decides who reaches all its listeners, and what guards them: those which differ in it can't share one.
     settings: Hashable
     listeners: Tuple[Listener, ...]
     target_groups: int

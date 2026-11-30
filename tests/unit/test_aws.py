@@ -620,19 +620,16 @@ class LoadBalancersTest(CloudTestCase):
             "Scheme": "internal",
             "VpcId": "vpc-one",
             "IpAddressType": "ipv4",
-            "AvailabilityZones": [{"ZoneName": "a", "SubnetId": "subnet-a"}, {"ZoneName": "b", "SubnetId": "subnet-b"}],
+            "AvailabilityZones": [{"ZoneName": "eu-west-1a"}, {"ZoneName": "eu-west-1b"}],
             "SecurityGroups": ["sg-one", "sg-two"],
             "CreatedTime": "2026-01-05T09:00:00.120000+00:00",
         }
-        pooled = {
-            **record,
-            "LoadBalancerArn": "arn-two",
-            "CustomerOwnedIpv4Pool": "pool-one",
-            "IpamPools": {"Ipv4IpamPoolId": "pool-two"},
-        }
+        outpost = {"ZoneName": "eu-west-1a", "OutpostId": "op-one"}
+        placed = {**record, "LoadBalancerArn": "arn-two", "AvailabilityZones": [outpost]}
+        local = {**record, "LoadBalancerArn": "arn-three", "AvailabilityZones": [{"ZoneName": "eu-west-1-abc-1a"}]}
         odd = {key: value for key, value in record.items() if key != "VpcId"}
         others = [{"LoadBalancerArn": f"arn-{kind}", "Type": kind} for kind in ("network", "gateway")]
-        listing = answer(self.elb("describe-load-balancers"), {"LoadBalancers": [record, *others, odd, pooled]})
+        listing = answer(self.elb("describe-load-balancers"), {"LoadBalancers": [record, *others, odd, placed, local]})
         found = self.cli(listing).app_balancers("eu-west-1")
         one = AppBalancer(
             arn="arn-one",
@@ -640,12 +637,13 @@ class LoadBalancersTest(CloudTestCase):
             scheme="internal",
             vpc="vpc-one",
             addresses="ipv4",
-            subnets=frozenset(("subnet-a", "subnet-b")),
+            sites=frozenset(("eu-west-1",)),
             security_groups=frozenset(("sg-one", "sg-two")),
-            pools=(None, None),
             created="2026-01-05T09:00:00.120000+00:00",
         )
-        self.assertEqual(found.read, (one, replace(one, arn="arn-two", pools=("pool-one", "pool-two"))))
+        two = replace(one, arn="arn-two", sites=frozenset(("op-one",)))
+        three = replace(one, arn="arn-three", sites=frozenset(("eu-west-1-abc-1",)))
+        self.assertEqual(found.read, (one, two, three))
         self.assertEqual([row.reason for row in found.unreadable], ["its record can't be read: VpcId is missing"])
 
     def test_tags_are_read_twenty_load_balancers_at_a_time(self) -> None:
@@ -689,17 +687,6 @@ class LoadBalancersTest(CloudTestCase):
                 found = self.cli(answer(self.elb("describe-account-limits"), limits)).balancer_limits("eu-west-1")
                 self.assertEqual(found, {"targets": 1000})
 
-    def test_attributes_are_read(self) -> None:
-        """A load balancer's and a listener's, each with its key and value."""
-        listed = {"Attributes": [{"Key": "idle_timeout.timeout_seconds", "Value": "60"}]}
-        cli = self.cli(
-            answer(self.elb("describe-load-balancer-attributes", "--load-balancer-arn", "arn-one"), listed),
-            answer(self.elb("describe-listener-attributes", "--listener-arn", "listener-one"), {"Attributes": []}),
-        )
-        found = cli.balancer_attributes("eu-west-1", "arn-one")
-        self.assertEqual(found, frozenset((("idle_timeout.timeout_seconds", "60"),)))
-        self.assertEqual(cli.listener_attributes("eu-west-1", "listener-one"), frozenset())
-
     def test_the_web_acl_of_a_load_balancer_is_named(self) -> None:
         """None when it has none: the query gives an answer that is never empty, which aws would print nothing for."""
         asked = ("wafv2", "get-web-acl-for-resource", "--resource-arn", "arn-one", "--query", "{acl: WebACL.ARN}")
@@ -728,17 +715,15 @@ class LoadBalancersTest(CloudTestCase):
         self.assertEqual(found, 2)
 
     def test_listeners_are_read(self) -> None:
-        """An HTTPS listener's TLS and client settings, and what each does with a request no rule takes."""
+        """How an HTTPS listener checks its clients, and what each does with a request no rule takes."""
         https = {
             "ListenerArn": "listener-one",
             "Port": 443,
             "Protocol": "HTTPS",
-            "SslPolicy": "policy-one",
             "MutualAuthentication": {
                 "Mode": "verify",
                 "TrustStoreArn": "store-one",
                 "IgnoreClientCertificateExpiry": False,
-                "AdvertiseTrustStoreCaNames": "off",
                 "TrustStoreAssociationStatus": "active",
             },
             "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}],
@@ -764,15 +749,8 @@ class LoadBalancersTest(CloudTestCase):
         self.assertEqual(
             found,
             (
-                AppListener(
-                    "listener-one",
-                    443,
-                    "HTTPS",
-                    "policy-one",
-                    ("verify", "store-one", "off", "False"),
-                    (not_found,),
-                ),
-                AppListener("listener-two", 80, "HTTP", None, (), (redirect, ListenerAction("forward", ()))),
+                AppListener("listener-one", 443, "HTTPS", ("verify", "store-one", "False"), (not_found,)),
+                AppListener("listener-two", 80, "HTTP", (), (redirect, ListenerAction("forward", ()))),
             ),
         )
 

@@ -52,11 +52,6 @@ def tags_of(tags: Mapping[str, str]) -> List[Dict[str, str]]:
     return [{"Key": key, "Value": value} for key, value in tags.items()]
 
 
-def attributes_of(attributes: Mapping[str, str]) -> Dict[str, object]:
-    """Write attributes as AWS does."""
-    return {"Attributes": tags_of(attributes)}
-
-
 def rule_for(priority: int, *conditions: Dict[str, object]) -> Dict[str, object]:
     """Make one rule that forwards what its conditions take."""
     forward = [{"Type": "forward", "TargetGroupArn": "group-one"}]
@@ -87,7 +82,7 @@ class Alb:
             "Scheme": "internet-facing",
             "VpcId": "vpc-one",
             "IpAddressType": "ipv4",
-            "AvailabilityZones": [{"SubnetId": "subnet-a"}, {"SubnetId": "subnet-b"}],
+            "AvailabilityZones": [{"ZoneName": "us-east-1a"}, {"ZoneName": "us-east-1b"}],
             "SecurityGroups": [f"sg-{name}", "sg-backend"],
             "CreatedTime": OLD,
         }
@@ -95,17 +90,14 @@ class Alb:
         self.group_tags = {"elbv2.k8s.aws/cluster": "cluster-one"}
         self.sources = ["0.0.0.0/0"]
         self.prefix_lists: List[Dict[str, str]] = []
-        self.attributes = {"idle_timeout.timeout_seconds": "60", "deletion_protection.enabled": "false"}
         self.firewall: Answer = {"acl": None}
         self.listener: Dict[str, object] = {
             "ListenerArn": f"listener-{name}",
             "Port": 443,
             "Protocol": "HTTPS",
-            "SslPolicy": "policy-one",
             "MutualAuthentication": {"Mode": "off"},
             "DefaultActions": [NOT_FOUND],
         }
-        self.listener_attributes: Dict[str, str] = {"routing.http.response.server.enabled": "true"}
         self.rules = [rule_for(1, for_host(f"{name}.com"), for_path("/*"))]
         self.certificates = [f"cert-{name}"]
         self.targets = 2
@@ -129,15 +121,11 @@ class Alb:
         default = {"Priority": "default", "IsDefault": True, "Conditions": [], "Actions": [NOT_FOUND]}
         targets = [{"Target": {"Id": f"i-{index}"}} for index in range(self.targets)]
         certificates = [{"CertificateArn": each, "IsDefault": False} for each in self.certificates]
-        attributes = attributes_of(self.attributes)
-        of_listener = attributes_of(self.listener_attributes)
         firewall = aws(*acl, "--region", REGION)
         return [
-            answer(elb("describe-load-balancer-attributes", "--load-balancer-arn", arn), attributes),
             failing(firewall, DENIED) if isinstance(self.firewall, Exception) else answer(firewall, self.firewall),
             answer(elb("describe-listeners", "--load-balancer-arn", arn), {"Listeners": [self.listener]}),
             answer(elb("describe-rules", "--listener-arn", listener), {"Rules": [default, *self.rules]}),
-            answer(elb("describe-listener-attributes", "--listener-arn", listener), of_listener),
             answer(elb("describe-listener-certificates", "--listener-arn", listener), {"Certificates": certificates}),
             answer(
                 elb("describe-target-health", "--target-group-arn", f"group-{self.name}"),
@@ -302,16 +290,15 @@ class AwsBalancersTest(CloudTestCase):
         self.assertEqual([round(item.dollars, 4) for item in saving.items], [8.2125] * 4)
 
     def test_where_a_load_balancer_is_keeps_it_apart(self) -> None:
-        """Its scheme, network, kind of addresses, subnets and address pools: the controller refuses a group of two."""
+        """Its scheme, network and kind of addresses, and whether it is in the region, a Local Zone or an Outpost."""
         for field, value in (
             ("Scheme", "internal"),
             ("VpcId", "vpc-two"),
             ("IpAddressType", "dualstack"),
-            ("AvailabilityZones", [{"SubnetId": "subnet-a"}]),
-            ("CustomerOwnedIpv4Pool", "pool-one"),
-            ("IpamPools", {"Ipv4IpamPoolId": "pool-one"}),
+            ("AvailabilityZones", [{"ZoneName": "us-east-1-bos-1a"}]),
+            ("AvailabilityZones", [{"ZoneName": "us-east-1a", "OutpostId": "op-one"}]),
         ):
-            with self.subTest(field):
+            with self.subTest(value):
                 one, two, other = Alb("a"), Alb("b"), Alb("c")
                 other.record[field] = value
                 albs = [one, two, other]
@@ -319,35 +306,39 @@ class AwsBalancersTest(CloudTestCase):
                 shared, _ = self.shared(calls)
                 self.assertEqual(shared.taken, frozenset((one.arn, two.arn)))
 
-    def test_the_settings_of_a_load_balancer_keep_it_apart(self) -> None:
-        """Its attributes, its web ACL, and security groups of the customer's own."""
-        idle, logs, guarded, secured, closed = (Alb("b") for _ in range(5))
-        idle.attributes["idle_timeout.timeout_seconds"] = "120"
-        logs.attributes["access_logs.s3.enabled"] = "true"
+    def test_what_guards_a_load_balancer_keeps_it_apart(self) -> None:
+        """Its web ACL, and where its security groups let a port of both be reached from."""
+        guarded, closed, secured = (Alb("b") for _ in range(3))
         guarded.firewall = {"acl": "acl-one"}
-        secured.record["SecurityGroups"] = ["sg-b", "sg-one"]
         closed.sources = ["10.0.0.0/8"]
-        for other in (idle, logs, guarded, secured, closed):
+        secured.record["SecurityGroups"] = ["sg-one"]
+        for other in (guarded, closed, secured):
             with self.subTest(vars(other)):
                 self.assertEqual(self.names(Alb("a"), other), [])
 
-    def test_security_groups_of_the_customers_own(self) -> None:
-        """Two behind the same one may share; behind two they can't, even when both let the same in."""
-        for group, found in (("sg-one", ["web/a", "web/b"]), ("sg-two", [])):
-            with self.subTest(group):
+    def test_security_groups_that_let_the_same_in(self) -> None:
+        """Two may share behind one of the customer's own, behind two, and where the controller made one's."""
+        for groups in (("sg-one", "sg-one"), ("sg-one", "sg-two"), ("sg-a", "sg-b")):
+            with self.subTest(groups):
                 one, other = Alb("a"), Alb("b")
-                one.record["SecurityGroups"], other.record["SecurityGroups"] = ["sg-one"], [group]
-                self.assertEqual(self.names(one, other), found)
+                one.record["SecurityGroups"], other.record["SecurityGroups"] = [groups[0]], [groups[1]]
+                other.group_tags = {}
+                self.assertEqual(self.names(one, other), ["web/a", "web/b"])
 
-    def test_the_settings_of_a_listener_keep_it_apart(self) -> None:
-        """Its protocol, its TLS policy, how it checks its clients, and its attributes."""
-        policy, client, headers = (Alb("b") for _ in range(3))
-        policy.listener["SslPolicy"] = "policy-two"
-        client.listener["MutualAuthentication"] = {"Mode": "verify", "TrustStoreArn": "store-one"}
-        headers.listener_attributes["routing.http.response.server.enabled"] = "false"
-        for other in (policy, client, headers):
-            with self.subTest(vars(other)):
-                self.assertEqual(self.names(Alb("a"), other), [])
+    def test_how_a_listener_checks_its_clients_keeps_it_apart(self) -> None:
+        """Whether it does, by which trust store, and whether a certificate may be out of date."""
+        check = {"Mode": "verify", "TrustStoreArn": "store-one"}
+        for client, found in (
+            (None, 0),
+            ({**check, "Mode": "passthrough"}, 0),
+            ({**check, "TrustStoreArn": "store-two"}, 0),
+            ({**check, "IgnoreClientCertificateExpiry": True}, 0),
+            ({**check, "IgnoreClientCertificateExpiry": False, "AdvertiseTrustStoreCaNames": "on"}, 2),
+        ):
+            with self.subTest(client):
+                one, other = Alb("a"), Alb("b")
+                one.listener["MutualAuthentication"], other.listener["MutualAuthentication"] = check, client
+                self.assertEqual(len(self.names(one, other)), found)
 
     def test_a_listener_that_does_not_check_its_clients(self) -> None:
         """One that says so, with any other setting, and one that says nothing are the same."""
@@ -387,24 +378,30 @@ class AwsBalancersTest(CloudTestCase):
     def test_plain_http_and_https_on_one_port(self) -> None:
         """A port has one protocol; an HTTP listener has no certificates to ask for."""
         one, other = Alb("a"), Alb("b")
-        for field in ("SslPolicy", "MutualAuthentication"):
-            del one.listener[field]
-            del other.listener[field]
+        for alb in (one, other):
+            del alb.listener["MutualAuthentication"]
         other.listener["Protocol"] = "HTTP"
         calls = [*self.region([one, other], [one, other]), *one.calls(), *other.calls()]
         shared, runner = self.shared(calls)
         self.assertEqual(shared.savings, ())
         self.assertNotIn(elb("describe-listener-certificates", "--listener-arn", "listener-b"), runner.argvs)
 
-    def test_what_changes_nothing_for_an_app_keeps_no_load_balancer_apart(self) -> None:
-        """Protection against deletion, other tags, and the namespace of the Ingress."""
-        protected, tagged, elsewhere = (Alb("b") for _ in range(3))
-        protected.attributes["deletion_protection.enabled"] = "true"
+    def test_what_one_set_of_settings_gives_to_all_keeps_no_load_balancer_apart(self) -> None:
+        """Its zones of the region, its tags, its TLS policy, and the namespace of the Ingress; the others aren't read.
+
+        One goes: 0.0225 x 730 = $16.425, $8.2125 for each.
+        """
+        zoned, tagged, policy, elsewhere = (Alb("b") for _ in range(4))
+        zoned.record["AvailabilityZones"] = [{"ZoneName": "us-east-1c"}]
         tagged.tags["team"] = "shop"
+        policy.listener["SslPolicy"] = "policy-two"
         elsewhere.tags["ingress.k8s.aws/stack"] = "shop/b"
-        for other in (protected, tagged, elsewhere):
+        for other in (zoned, tagged, policy, elsewhere):
             with self.subTest(vars(other)):
-                self.assertEqual(len(self.names(Alb("a"), other)), 2)
+                albs = [Alb("a"), other]
+                calls = [*self.region(albs, albs), *(call for alb in albs for call in alb.calls())]
+                (saving,) = self.shared(calls)[0].savings
+                self.assertEqual([round(item.dollars, 4) for item in saving.items], [8.2125] * 2)
 
     def test_the_quotas_of_the_account_count(self) -> None:
         """One rule, one certificate, one target group and two targets each: one less than both together is too few."""
@@ -581,7 +578,7 @@ class ListenerRulesTest(unittest.TestCase):
             ((ListenerAction("fixed-response", ("404", "")),), (), ()),
         ):
             with self.subTest(default=default, rules=rules):
-                listener = AppListener("listener-one", 80, "HTTP", None, (), default)
+                listener = AppListener("listener-one", 80, "HTTP", (), default)
                 self.assertEqual(redirect_of(listener, rules), found)
 
 
