@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import List, Sequence, Union
 
 from tests.replay.golden import check, check_structure, pdf_facts
+from tests.replay.golden import text as pages_of
 from zoorik.report.blocks import (
     BANNER,
     BOTTOM,
@@ -336,6 +337,27 @@ class CardTest(unittest.TestCase):
         card = Card.of(rows(3, total=False))
         self.assertIsNone(card.split(card.min_height - 1))
         self.assertIsNone(card.split(card.height + 1))
+
+    def test_a_later_part_repeats_what_the_card_is_called(self) -> None:
+        """A part that goes on opens with the card's title or name again, and says it is continued."""
+        for heading in (Title("Every disk", "a month"), Name("Every disk", "90 disks", "\u2212$90 a month")):
+            with self.subTest(type(heading).__name__):
+                report = Report("Title", "Subtitle", DATE, "Footer")
+                report.add(Card.of(rows(90, total=False), heading))
+                first, *later = pages_of(report.pdf())
+                self.assertNotIn("continued", first)
+                self.assertGreater(len(later), 0)
+                for page in later:
+                    self.assertIn("Every disk", page)
+                    self.assertIn("continued", page)
+                    self.assertNotIn("\u2212$90 a month", page)
+
+    def test_a_later_part_is_as_tall_as_what_it_draws(self) -> None:
+        """A part that goes on under a title is 16.5 points taller than one under none: the title's height counts."""
+        titled, plain = Card.of(rows(4, total=False), Title("Title")), Card.of(rows(4, total=False))
+        later = [card.split(card.height - card.rows[-1].height) for card in (titled, plain)]
+        [(_, after), (_, bare)] = [parts for parts in later if parts is not None]
+        self.assertAlmostEqual(after.height - bare.height, 16.5)
 
     def test_a_rows_height_is_worked_out_once(self) -> None:
         """90 rows over pages: each cell is measured once for its row and once to centre it, 180 times in all."""
