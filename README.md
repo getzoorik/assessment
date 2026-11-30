@@ -113,7 +113,7 @@ What may be charged for though nothing uses it.
 - **prices.azure.com:** the public list price of each.
 
 **AWS, in each enabled region:**
-- **EC2:** your Elastic IP addresses, NAT gateways, route tables, Site-to-Site VPN connections and capacity reservations. Of a VPN connection it reads only the id, the state and the concentrator, so the keys of its tunnels never reach the run.
+- **EC2:** your Elastic IP addresses, NAT gateways, route tables, Site-to-Site VPN connections and capacity reservations. Of a VPN connection it reads only the id, the state, the concentrator and how large its tunnels are, so the keys of its tunnels never reach the run.
 - **Elastic Load Balancing:** your load balancers, of every kind.
 - **CloudWatch:** for each one that may be unused, 14 days of a metric or two, by the hour: ConsumedLCUs and NewConnectionCount or NewFlowCount of a load balancer, HealthyHostCount and UnHealthyHostCount of a Classic Load Balancer, TunnelState of a VPN connection, and AvailableInstanceCount of a capacity reservation. AWS charges $0.01 for each 1,000 metrics asked for.
 - **The AWS Price List API:** the list price of each, through `aws pricing get-products`.

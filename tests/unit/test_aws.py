@@ -613,8 +613,8 @@ class UnusedTest(CloudTestCase):
 
     def test_the_keys_of_a_vpn_connections_tunnels_are_never_kept(self) -> None:
         """AWS gives them with the connection, so only the fields that are used are taken from its answer."""
-        fields = "{VpnConnectionId: VpnConnectionId, State: State, VpnConcentratorId: VpnConcentratorId}"
-        query = f"{{VpnConnections: VpnConnections[].{fields}}}"
+        fields = "VpnConnectionId: VpnConnectionId, State: State, VpnConcentratorId: VpnConcentratorId"
+        query = f"{{VpnConnections: VpnConnections[].{{{fields}, TunnelBandwidth: Options.TunnelBandwidth}}}}"
         argv = aws("ec2", "describe-vpn-connections", "--query", query, "--region", "eu-west-1")
         host, _ = self.host([answer(argv, {"VpnConnections": [{"VpnConnectionId": "vpn-1"}]})])
         (record,) = AwsCli(host, StartedCommands()).vpn_connections("eu-west-1")

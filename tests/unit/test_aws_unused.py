@@ -60,6 +60,7 @@ PRICES = {
     AwsMeter("AmazonEC2", (("operation", "NatGateway"),), "NatGateway-Hours"): 0.045,
     AwsMeter("AmazonEC2", (("operation", "RegionalNatGateway"),), "RegionalNatGateway-Hours"): 0.05,
     vpn_meter("VPN-Usage-Hours:ipsec.1"): 0.05,
+    vpn_meter("VPN-large-Usage-Hours:ipsec.1"): 0.6,
     vpn_meter("VPN-concentrator-site-Usage-Hours:ipsec.1"): 0.01,
     machine_meter("m5.large", "RunInstances", "UnusedBox"): 0.096,
     machine_meter("m5.large", "RunInstances", "UnusedDed"): 0.102,
@@ -108,7 +109,8 @@ def table(*gateways: str) -> Row:
 
 def vpn(**changes: object) -> Row:
     """Make an available VPN connection, with changes."""
-    return {"VpnConnectionId": "vpn-1", "State": "available", "VpnConcentratorId": None, **changes}
+    fields: Row = {"VpnConnectionId": "vpn-1", "State": "available", "VpnConcentratorId": None}
+    return {**fields, "TunnelBandwidth": "standard", **changes}
 
 
 def reservation(**changes: object) -> Row:
@@ -378,6 +380,13 @@ class VpnConnectionTest(AwsUnusedTest):
     def test_one_that_is_newer_than_the_window_stays(self) -> None:
         """It isn't known for the hours before it was made."""
         self.assert_used([metrics([TUNNELS], {**ZERO, "Hours": 300})], vpns=[vpn()])
+
+    def test_one_with_large_tunnels_has_a_price_of_its_own(self) -> None:
+        """0.6 x 730 = $438; one that doesn't say how large its tunnels are, 0.05 x 730 = $36.50."""
+        mine = vpn(TunnelBandwidth="large")
+        self.assert_unused("vpn-1", 438.0, self.WHY, [metrics([TUNNELS], ZERO)], vpns=[mine])
+        mine = vpn(TunnelBandwidth=None)
+        self.assert_unused("vpn-1", 36.5, self.WHY, [metrics([TUNNELS], ZERO)], vpns=[mine])
 
     def test_one_of_a_concentrator_has_a_price_of_its_own(self) -> None:
         """0.01 x 730 = $7.30."""

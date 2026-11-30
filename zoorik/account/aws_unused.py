@@ -42,6 +42,8 @@ ZONAL_NAT = AwsMeter(EC2_PRICES, (("operation", "NatGateway"),), "NatGateway-Hou
 REGIONAL_NAT = AwsMeter(EC2_PRICES, (("operation", "RegionalNatGateway"),), "RegionalNatGateway-Hours")
 CREATE_VPN = (("operation", "CreateVpnConnection"),)
 VPN = AwsMeter(VPC_PRICES, CREATE_VPN, "VPN-Usage-Hours:ipsec.1")
+# A connection whose tunnels carry more.
+LARGE_VPN = AwsMeter(VPC_PRICES, CREATE_VPN, "VPN-large-Usage-Hours:ipsec.1")
 # A connection of a concentrator costs less; the concentrator itself is charged too, and stays.
 CONCENTRATOR_VPN = AwsMeter(VPC_PRICES, CREATE_VPN, "VPN-concentrator-site-Usage-Hours:ipsec.1")
 # The operation that prices each platform of a reservation.
@@ -284,7 +286,9 @@ def vpn_connection(window: Window, row: Record) -> Optional[Candidate]:
     if row.text("State") != "available":
         return None
     name = row.text("VpnConnectionId")
-    meter = CONCENTRATOR_VPN if row.optional_text("VpnConcentratorId") else VPN
+    meter = LARGE_VPN if row.optional_text("TunnelBandwidth") == "large" else VPN
+    if row.optional_text("VpnConcentratorId"):
+        meter = CONCENTRATOR_VPN
     tunnels = MetricQuery("AWS/VPN", "TunnelState", "VpnId", name, "Maximum")
     return Candidate(name, (tunnels,), partial(quiet, window, Spare(f"VPN connection down for {days(window)}", meter)))
 

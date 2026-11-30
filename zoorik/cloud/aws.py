@@ -90,7 +90,8 @@ METRIC_FAILED = ("InternalError", "Forbidden")
 # What is kept of a VPN connection: its whole record holds the keys of its tunnels.
 VPN_FIELDS = (
     "{VpnConnections: VpnConnections[]"
-    ".{VpnConnectionId: VpnConnectionId, State: State, VpnConcentratorId: VpnConcentratorId}}"
+    ".{VpnConnectionId: VpnConnectionId, State: State, VpnConcentratorId: VpnConcentratorId,"
+    " TunnelBandwidth: Options.TunnelBandwidth}}"
 )
 SPOT_PRODUCT = "Linux/UNIX"
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
