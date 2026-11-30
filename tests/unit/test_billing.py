@@ -236,10 +236,24 @@ class WithDiscountsTest(unittest.TestCase):
         rows = [disks(SUB, 10.4), disks(SUB, 10.4)]
         found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 50.0))}))
         self.assertEqual((found.month, found.line), (20, ""))
+        # At 98 cents they are worth 20.384, the $20 that the report says already.
+        found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 49.0))}))
+        self.assertEqual((found.month, found.line), (20, ""))
         # At half of list they are worth 20.80 x 0.5 = $10.40, 50 cents of each dollar.
         found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 25.0))}))
         self.assertEqual(found.month, 10)
         self.assertIn("Your bill pays 50 cents for", found.assumption)
+
+    def test_rows_that_round_up_are_no_discount(self) -> None:
+        """Two disk rows of $10.50 are $11 each, $22 in all; their 21.00 at list, rounded once, is no discount.
+
+        At 96 cents they are worth 21.00 x 0.96 = 20.16, $20, which is one.
+        """
+        rows = [disks(SUB, 10.5), disks(SUB, 10.5)]
+        found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 50.0))}))
+        self.assertEqual((found.month, found.line, found.assumption), (22, "", ""))
+        found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 48.0))}))
+        self.assertEqual(found.line, "With your current discounts: $20 a month.")
 
     def test_a_discount_never_costs_the_whole_dollar(self) -> None:
         """$10,000 at 99.6 cents is $9,960: the line says 99 cents, never 100. At 1 cent, a dollar costs 1 cent."""

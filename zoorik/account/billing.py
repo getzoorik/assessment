@@ -192,7 +192,8 @@ def with_discounts(machines: Sequence[Saving], disks: Sequence[Saving], bills: B
     ]
     unread = (*bills.unread, *named(gaps))
     month = half_up(worth)
-    if month >= regular:
+    # Each row is rounded apart, so what they add up to may pass what their things do, with no discount at all.
+    if month >= min(regular, half_up(exact)):
         return Discounts(regular, "", "", unread)
     # With a discount, a dollar of regular price never costs the whole dollar.
     cents = min(99, half_up(100 * worth / exact))
