@@ -210,7 +210,7 @@ def offered(kind: MachineType, needs: Needs, zonal: FrozenSet[str]) -> bool:
 
 def candidate(kind: MachineType, needs: Needs, zonal: FrozenSet[str]) -> bool:
     """Tell whether a type passes the candidate filters for a pool."""
-    if kind.architecture not in needs.architectures or kind.burstable or kind.gpus:
+    if kind.architecture not in needs.architectures or kind.burstable or kind.gpu:
         return False
     if needs.aks and (kind.vcpus < AKS_MIN_VCPUS or kind.memory_mib < AKS_MIN_MEMORY_MIB):
         return False
@@ -242,7 +242,7 @@ def runs_gpus(pool: Pool, types: Mapping[str, MachineType]) -> bool:
     """Tell whether one of the pool's machine types has GPUs; a type the region's list lacks is the model's to name."""
     for line in pool.lines:
         kind = types.get("" if line.machine_type is None else line.machine_type.lower())
-        if kind is not None and kind.gpus:
+        if kind is not None and kind.gpu:
             return True
     return False
 

@@ -68,7 +68,7 @@ def kind(name: str, vcpus: int = 4, memory_gib: int = 16, **changes: Any) -> Mac
         memory_mib=memory_gib * 1024,
         architecture="amd64",
         burstable=False,
-        gpus=0,
+        gpu=False,
         zones=frozenset({ZONE}),
         regional=False,
         premium_io=True,
@@ -78,6 +78,25 @@ def kind(name: str, vcpus: int = 4, memory_gib: int = 16, **changes: Any) -> Mac
         pods=None,
     )
     return replace(made, **changes)
+
+
+def size_capabilities(vcpus: int, available: int, memory_gb: int) -> Dict[str, str]:
+    """Give a VM size's capabilities: its vCPUs, how many of them it runs, and its memory, with premium disks."""
+    return {
+        "vCPUs": str(vcpus),
+        "vCPUsAvailable": str(available),
+        "MemoryGB": str(memory_gb),
+        "CpuArchitectureType": "x64",
+        "PremiumIO": "True",
+    }
+
+
+def zonal_size(name: str, capabilities: Dict[str, str]) -> MachineType:
+    """Give the VM size name of capabilities, offered in zone 1 alone, as step 3 compares it."""
+    sku = ComputeSku("virtualMachines", name, "standardEASv5Family", capabilities, frozenset({"1"}), True, frozenset())
+    made = azure_type(REGION, sku)
+    assert made is not None
+    return made
 
 
 def aks_machine(name: str, pool_name: str = "apps", **changes: Any) -> Machine:
@@ -125,6 +144,32 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual({pod.node for pod in after.pods}, {after.machines[0].name})
 
 
+class ConstrainedSizeTest(unittest.TestCase):
+    """A size that runs fewer vCPUs than the size it is made from, at the same price."""
+
+    def test_a_pool_moves_to_the_size_that_runs_its_vcpus(self) -> None:
+        """Four pods of 3,500m need 14,000m: one E16as v5 holds them, where an E16-4as v5, with 4 vCPUs, holds one.
+
+        Four D4s v5 at $0.40 cost 4 x 0.40 x 730 = $1,168; one E16as v5 at $0.572 costs 0.572 x 730 = $417.56.
+        """
+        machines = [aks_machine(f"m{index}") for index in (1, 2, 3, 4)]
+        pods = [placed(api_pod(f"p-{index}", 3500, GIB), f"m{index}") for index in (1, 2, 3, 4)]
+        before = state([pool(hourly=0.4)], machines, pods)
+        types = [
+            kind(TYPE),
+            zonal_size("Standard_E16-4as_v5", size_capabilities(16, 4, 128)),
+            zonal_size("Standard_E16as_v5", size_capabilities(16, 16, 128)),
+        ]
+        planned = plans(aks_cluster(before), searchable(before), {each.name.lower(): each for each in types})
+        assert not isinstance(planned, str), planned
+        hourly = {TYPE: 0.4, "Standard_E16-4as_v5": 0.572, "Standard_E16as_v5": 0.572}
+        prices = {(AZURE, REGION, name, Capacity.REGULAR): price for name, price in hourly.items()}
+        found = searches(ClusterId(AZURE, "sub-one", REGION, "cluster-one"), planned, prices)
+        after, [result] = Pipeline([CheaperTypes(found)]).run(before)
+        self.assertEqual([each.machine_type for each in after.machines], ["Standard_E16as_v5"])
+        self.assertEqual((result.before, result.after, result.saving), (1168, 418, 750))
+
+
 class CandidateFilterTest(unittest.TestCase):
     """A type is a candidate for a pool only when it passes every filter."""
 
@@ -136,7 +181,7 @@ class CandidateFilterTest(unittest.TestCase):
                 resource_type="virtualMachines",
                 name="Standard_D4as_v5",
                 family="standardDASv5Family",
-                capabilities={"vCPUs": "4", "MemoryGB": "16", "CpuArchitectureType": "x64", "PremiumIO": "True"},
+                capabilities=size_capabilities(4, 4, 16),
                 zones=frozenset(),
                 offered=False,
                 ultra_ssd_zones=frozenset(),
@@ -147,7 +192,7 @@ class CandidateFilterTest(unittest.TestCase):
             kind("Standard_F4s_v2", memory_gib=8),
             kind("Standard_D4ps_v5", architecture="arm64"),
             kind("Standard_B4ms", burstable=True),
-            kind("Standard_NC4as_T4_v3", memory_gib=28, gpus=1),
+            kind("Standard_NC4as_T4_v3", memory_gib=28, gpu=True),
             kind("Standard_E4s_v5", memory_gib=32, zones=frozenset({"westeurope-2", "westeurope-3"})),
             restricted,
             kind("Standard_A1_v2", vcpus=1, memory_gib=2),
@@ -195,7 +240,7 @@ class KeepTypeTest(unittest.TestCase):
         machines = [aks_machine("m1"), aks_machine("m2"), aks_machine("g1", "gpu", machine_type=gpu)]
         pods = [placed(api_pod("web-1", 500, GIB), "m1"), placed(api_pod("train-1", 500, GIB), "g1", "node pool gpu")]
         before = state([pool(), gpu_pool], machines, pods)
-        listed = {each.name.lower(): each for each in (kind(TYPE), kind(gpu, memory_gib=28, gpus=1))}
+        listed = {each.name.lower(): each for each in (kind(TYPE), kind(gpu, memory_gib=28, gpu=True))}
         planned = plans(aks_cluster(before), searchable(before), listed)
         assert not isinstance(planned, str), planned
         self.assertEqual(sorted(planned), [APPS])

@@ -83,6 +83,8 @@ STDERR_MARK = "[stderr]"
 NODE_SUBSCRIPTION = re.compile(r"azure:///subscriptions/([^/]+)/", re.IGNORECASE)
 # Azure's burstable sizes are the B-series, whose families all start so.
 BURSTABLE_FAMILY = "standardb"
+# Azure's GPU sizes are the N-series, whose names all start so; some of them list no GPUs.
+GPU_SERIES = "standard_n"
 
 SUBSCRIPTIONS_QUERY = "resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId"
 VM_QUERY = """resources
@@ -250,8 +252,8 @@ class ComputeSku:
 
     @property
     def vcpus(self) -> Optional[int]:
-        """Give the size's vCPUs."""
-        return self._integer("vCPUs")
+        """Give the vCPUs a machine of the size runs, fewer than the vCPUs listed for a constrained size."""
+        return self._integer("vCPUsAvailable")
 
     @property
     def memory_gb(self) -> Optional[float]:
@@ -291,10 +293,9 @@ class ComputeSku:
         return None if per_second is None else per_second // 1_000_000
 
     @property
-    def gpus(self) -> int:
-        """Give the size's GPUs; sizes without GPUs list no GPUs capability."""
-        listed = self._integer("GPUs")
-        return 0 if listed is None else listed
+    def gpu(self) -> bool:
+        """Tell whether the size has GPUs (the N-series)."""
+        return self.name.lower().startswith(GPU_SERIES)
 
     @property
     def burstable(self) -> bool:

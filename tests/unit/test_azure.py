@@ -576,7 +576,8 @@ class ComputeSkusTest(CloudTestCase):
     def test_sizes_and_disk_types_are_read_once_per_region(self) -> None:
         """Both pages are read, other kinds of SKU are left out, and a second ask reads nothing."""
         capabilities = [
-            {"name": "vCPUs", "value": "4"},
+            {"name": "vCPUs", "value": "8"},
+            {"name": "vCPUsAvailable", "value": "4"},
             {"name": "MemoryGB", "value": "16"},
             {"name": "CpuArchitectureType", "value": "x64"},
             {"name": "PremiumIO", "value": "True"},
@@ -604,7 +605,7 @@ class ComputeSkusTest(CloudTestCase):
             family="standardBSFamily",
             restrictions=[{"type": "Location", "restrictionInfo": {"locations": ["westeurope"]}}],
         )
-        gpu = self.sku("virtualMachines", "Standard_NC6s_v3", capabilities=[{"name": "GPUs", "value": "1"}])
+        gpu = self.sku("virtualMachines", "Standard_NC6s_v3", capabilities=[{"name": "GPUs", "value": "0"}])
         page_two = self.URL + "&%24skiptoken=two"
         host, runner = self.host(
             [
@@ -625,18 +626,18 @@ class ComputeSkusTest(CloudTestCase):
             (size.vcpus, size.memory_gb, size.architecture, size.premium_io, size.max_data_disks),
             (4, 16.0, "x64", True, 8),
         )
-        self.assertEqual((size.uncached_iops, size.uncached_mbps, size.gpus, size.burstable), (6400, 145, 0, False))
+        self.assertEqual((size.uncached_iops, size.uncached_mbps, size.gpu, size.burstable), (6400, 145, False, False))
         self.assertEqual((size.zones, size.offered), (frozenset({"1", "2"}), True))
         self.assertEqual((size.ultra_ssd_zones, size.ultra_ssd), ({"2"}, False))
         small = skus.vm_sizes["standard_b2s"]
         self.assertEqual((small.zones, small.offered, small.burstable, small.vcpus), (frozenset(), False, True, None))
-        self.assertEqual(skus.vm_sizes["standard_nc6s_v3"].gpus, 1)
+        self.assertIs(skus.vm_sizes["standard_nc6s_v3"].gpu, True)
         self.assertEqual(skus.disk_types["PremiumV2_LRS"].zones, frozenset({"1", "2", "3"}))
 
     def test_a_capability_of_another_form_is_unexpected(self) -> None:
         """A capability the run reads as a number or a flag, written otherwise, raises UnexpectedResponse."""
-        odd = self.sku("virtualMachines", "Standard_X", capabilities=[{"name": "vCPUs", "value": "four"}])
+        odd = self.sku("virtualMachines", "Standard_X", capabilities=[{"name": "vCPUsAvailable", "value": "four"}])
         host, _ = self.host([rest_get(self.URL, {"value": [odd]})])
         size = AzureCli(host, StartedCommands()).compute_skus("sub-one", "westeurope").vm_sizes["standard_x"]
-        with self.assertRaisesRegex(UnexpectedResponse, "the vCPUs capability of Standard_X"):
+        with self.assertRaisesRegex(UnexpectedResponse, "the vCPUsAvailable capability of Standard_X"):
             _ = size.vcpus

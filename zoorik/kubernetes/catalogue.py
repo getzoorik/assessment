@@ -61,7 +61,7 @@ class MachineType:
     # As the kubernetes.io/arch label names it.
     architecture: str
     burstable: bool
-    gpus: int
+    gpu: bool
     # The zones it is offered in, as the topology.kubernetes.io/zone label names them.
     zones: FrozenSet[str]
     # Offered in the region outside its zones, to a machine in no zone.
@@ -120,7 +120,7 @@ def azure_type(region: str, sku: ComputeSku) -> Optional[MachineType]:
         memory_mib=int(memory * MIB_PER_GIB),
         architecture=architecture,
         burstable=sku.burstable,
-        gpus=sku.gpus,
+        gpu=sku.gpu,
         zones=frozenset(azure_zone(region, zone) for zone in sku.zones),
         regional=sku.offered,
         premium_io=sku.premium_io is True,
@@ -163,7 +163,7 @@ def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> Mac
         memory_mib=kind.memory_mib,
         architecture=architecture,
         burstable=kind.burstable,
-        gpus=kind.gpus,
+        gpu=kind.gpus > 0,
         zones=frozenset(zones),
         regional=False,
         premium_io=True,

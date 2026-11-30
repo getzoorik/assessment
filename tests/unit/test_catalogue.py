@@ -31,6 +31,7 @@ from zoorik.kubernetes.catalogue import (
 REGION = "westeurope"
 SIZE_CAPABILITIES = {
     "vCPUs": "4",
+    "vCPUsAvailable": "4",
     "MemoryGB": "16",
     "CpuArchitectureType": "x64",
     "PremiumIO": "True",
@@ -88,7 +89,7 @@ class AzureTypeTest(unittest.TestCase):
                 memory_mib=16384,
                 architecture="amd64",
                 burstable=False,
-                gpus=0,
+                gpu=False,
                 zones=frozenset({"westeurope-1", "westeurope-2", "westeurope-3"}),
                 regional=True,
                 premium_io=True,
@@ -107,11 +108,26 @@ class AzureTypeTest(unittest.TestCase):
 
     def test_a_size_without_its_figures_or_of_another_architecture_is_left_out(self) -> None:
         """A size that lacks its vCPUs, its memory or a known CPU architecture gives no type."""
-        for left_out in ("vCPUs", "MemoryGB", "CpuArchitectureType"):
+        for left_out in ("vCPUsAvailable", "MemoryGB", "CpuArchitectureType"):
             with self.subTest(left_out):
                 capabilities = {key: value for key, value in SIZE_CAPABILITIES.items() if key != left_out}
                 self.assertIsNone(azure_type(REGION, size(capabilities)))
         self.assertIsNone(azure_type(REGION, size({**SIZE_CAPABILITIES, "CpuArchitectureType": "Other"})))
+
+    def test_a_constrained_size_has_the_vcpus_it_runs(self) -> None:
+        """Standard_E16-4as_v5 lists the 16 vCPUs of the size it is made from, and runs 4."""
+        kind = azure_type(REGION, size({**SIZE_CAPABILITIES, "vCPUs": "16"}, name="Standard_E16-4as_v5"))
+        assert kind is not None
+        self.assertEqual(kind.vcpus, 4)
+
+    def test_an_n_series_size_has_gpus_whatever_it_lists(self) -> None:
+        """A GPU size that lists no GPUs, in any letter case, is one; a size of another series isn't."""
+        names = {"Standard_NV4ads_V710_v5": True, "standard_nc6s_v3": True, "Standard_D4s_v5": False}
+        for name, gpu in names.items():
+            with self.subTest(name):
+                kind = azure_type(REGION, size(SIZE_CAPABILITIES, name=name))
+                assert kind is not None
+                self.assertIs(kind.gpu, gpu)
 
     def test_the_catalogue_keeps_the_sizes_that_give_their_figures(self) -> None:
         """The subscription's sizes in the region, by name in lowercase, without one that lacks its vCPUs."""
@@ -127,6 +143,11 @@ class AzureTypeTest(unittest.TestCase):
 
 class AwsTypeTest(unittest.TestCase):
     """An instance type as step 3 compares it, with the VPC CNI's max pods and the EBS CSI driver's slots."""
+
+    def test_a_type_with_gpus_has_them(self) -> None:
+        """An instance type that lists a GPU is a GPU type; one that lists none isn't."""
+        kinds = (aws_type(instance_type(gpus=gpus), "amd64", ("eu-west-1a",)) for gpus in (0, 1))
+        self.assertEqual([kind.gpu for kind in kinds], [False, True])
 
     def test_a_type_keeps_its_zones_and_the_vpc_cnis_max_pods(self) -> None:
         """3 interfaces of 10 addresses give 3 x 9 + 2 = 29 pods, and 3 x 9 x 16 + 2 = 434 with prefix delegation."""

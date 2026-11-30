@@ -60,7 +60,7 @@ def azure_size(name: str, vcpus: int, memory_gib: int, disks: int) -> MachineTyp
         memory_mib=memory_gib * 1024,
         architecture="amd64",
         burstable=False,
-        gpus=0,
+        gpu=False,
         zones=frozenset({"westeurope-1"}),
         regional=False,
         premium_io=True,

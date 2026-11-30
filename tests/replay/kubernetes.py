@@ -197,6 +197,7 @@ def sized(vcpus: int, memory_gb: int, architecture: str = "x64") -> Dict[str, st
     """Give a VM size's capabilities: its vCPUs, memory and architecture, with premium disks and 8 data disks."""
     return {
         "vCPUs": str(vcpus),
+        "vCPUsAvailable": str(vcpus),
         "MemoryGB": str(memory_gb),
         "CpuArchitectureType": architecture,
         "PremiumIO": "True",
@@ -218,7 +219,7 @@ VM_TYPES = (
     vm_type(F4S, "standardFSv2Family", sized(4, 8)),
     vm_type("Standard_B4ms", "standardBSFamily", sized(4, 16)),
     vm_type("Standard_D4ps_v5", "standardDPSv5Family", sized(4, 16, "Arm64")),
-    vm_type("Standard_NC4as_T4_v3", "standardNCASv3_T4Family", {**sized(4, 28), "GPUs": "1"}),
+    vm_type("Standard_NC4as_T4_v3", "standardNCASv3_T4Family", sized(4, 28)),
     vm_type("Standard_A1_v2", "standardAv2Family", {**sized(1, 2), "PremiumIO": "False", "MaxDataDiskCount": "2"}),
     vm_type("Standard_E4s_v5", "standardESv5Family", sized(4, 32), zones=("2", "3")),
     vm_type("Standard_D4as_v5", "standardDASv5Family", sized(4, 16), restrictions=[NOT_FOR_SUBSCRIPTION]),
