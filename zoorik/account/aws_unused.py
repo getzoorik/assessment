@@ -299,6 +299,9 @@ def reservation(account: str, window: Window, row: Record) -> Optional[Candidate
     free = row.integer("AvailableInstanceCount")
     if not active or free <= 0 or not releasable(account, window.end, row):
         return None
+    if row.optional_text("CapacityReservationFleetId"):
+        # AWS lets nobody change it alone. Lowered as a whole, the fleet itself chooses which reservations to lower.
+        raise UnexpectedResponse("a capacity reservation fleet sets its number of machines")
     machine, platform, tenancy = row.text("InstanceType"), row.text("InstancePlatform"), row.text("Tenancy")
     if platform not in PLATFORMS or tenancy not in TENANCIES:
         raise UnexpectedResponse(f"{platform} machines are not priced")

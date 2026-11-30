@@ -424,7 +424,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
   - no group of mounts that can move: each one holds `/`, has a mount with no used space reported, or has a disk with no details, list price or metrics;
 - in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
 - each kind of unused resource that couldn't be listed in a region;
-- how many unused resources of each kind have no list price, or have a record, metrics or something that may use them that can't be read; how many are in a resource group that another Azure service runs or an AKS cluster locks; and how many reservations of machines are in a group that a scale set uses.
+- how many unused resources of each kind have no list price, or have a record, metrics or something that may use them that can't be read; how many are in a resource group that another Azure service runs or an AKS cluster locks; and how many reservations of machines are in a group that a scale set uses, or in a capacity reservation fleet, whose reservations AWS lets nobody change one by one.
 
 ## Where the figures come from
 

@@ -457,6 +457,13 @@ class ReservationTest(AwsUnusedTest):
             with self.subTest(changes):
                 self.assert_used(reservations=[reservation(**changes)])
 
+    def test_one_of_a_fleet_is_named(self) -> None:
+        """AWS lets nobody lower it alone, and makes another in its place; one with nothing free isn't named."""
+        reason = "1 machine reservation not counted: a capacity reservation fleet sets its number of machines"
+        self.assert_not_counted(reason, reservations=[reservation(CapacityReservationFleetId="crf-1")])
+        full = reservation(CapacityReservationFleetId="crf-1", AvailableInstanceCount=0)
+        self.assert_used(reservations=[full])
+
     def test_a_commitment_that_has_ended_keeps_nothing(self) -> None:
         """It ended as the window did: what is unused may be given up."""
         mine = reservation(CommitmentInfo={"CommitmentEndDate": "2026-01-19T09:00:00.000Z"})
