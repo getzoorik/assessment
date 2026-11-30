@@ -52,8 +52,9 @@ class ManagedTest(unittest.TestCase):
                 self.assertTrue(managed(made(ownerReferences=[owner(kind, "web", controller=controller)])))
 
     def test_only_a_persons_commands_and_consoles_write_for_a_person(self) -> None:
-        """Each of kubectl's commands that change an object once, and a browser; by any other name it's unknown."""
-        for name in ("kubectl", "kubectl-autoscale", "kubectl-create", "kubectl-edit", "kubectl-patch", "Mozilla"):
+        """Each of kubectl's commands that change an object once, and a console; by any other name it's unknown."""
+        commands = ["kubectl", "kubectl.exe", "kubectl-autoscale", "kubectl-create", "kubectl-edit", "kubectl-patch"]
+        for name in (*commands, "Mozilla", "dashboard", "Headlamp 0.38.0 (linux"):
             with self.subTest(name=name):
                 self.assertFalse(written(writer(name), CONTROLLER))
         tools = [
@@ -65,6 +66,7 @@ class ManagedTest(unittest.TestCase):
         ]
         files = ["kubectl-client-side-apply", "kubectl-replace", "kubectl-last-applied", "HashiCorp", "Terraform"]
         unknown = ["pulumi-kubernetes", "before-first-apply", "ancient-changes", "OpenAPI-Generator", "Kubectl", ""]
+        unknown += ["dashboard-operator", "Headlamp"]
         for name in (*tools, *files, *unknown):
             with self.subTest(name=name):
                 self.assertTrue(written(writer(name), CONTROLLER))
@@ -87,7 +89,7 @@ class ManagedTest(unittest.TestCase):
 
     def test_an_autoscaler_applied_from_a_file_is_the_files(self) -> None:
         """Server-side, kubectl apply is named kubectl, as its older versions' commands are, but it applies."""
-        for name in ("kubectl", "kubectl-edit", "Mozilla", "terraform", "eks", ""):
+        for name in ("kubectl", "kubectl-edit", "Mozilla", "Headlamp 0.38.0 (linux", "terraform", "eks", ""):
             with self.subTest(name=name):
                 self.assertTrue(written(writer(name, "Apply")))
 

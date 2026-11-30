@@ -14,10 +14,12 @@ from zoorik.kubernetes.model import Workload
 # The label on the autoscalers Zoorik makes, and the start of the names it writes under.
 OURS = "zoorik"
 OUR_WRITERS = "zoorik-"
-# What writes for a person: the commands of kubectl that change an object once, which its versions before 1.19 all
-# name kubectl, and a console in a browser. kubectl apply and kubectl replace write what a file says.
+# What writes for a person: the commands of kubectl that change an object once (its versions before 1.19 write all of
+# them under the program's file name), the Kubernetes Dashboard, and a console that writes under its browser's name.
+# kubectl apply and kubectl replace write what a file says.
 BY_HAND = frozenset(
     {
+        "dashboard",
         "kubectl",
         "kubectl-annotate",
         "kubectl-autoscale",
@@ -25,9 +27,12 @@ BY_HAND = frozenset(
         "kubectl-edit",
         "kubectl-label",
         "kubectl-patch",
+        "kubectl.exe",
         "Mozilla",
     }
 )
+# Headlamp, a console too, writes under its name and its version, such as Headlamp 0.38.0 (linux.
+HEADLAMP = "Headlamp "
 UPDATE = "Update"
 # The control plane writes an autoscaler's status, never its minimum.
 CONTROL_PLANE = "kube-controller-manager"
@@ -61,7 +66,8 @@ def managed(autoscaler: Autoscaler) -> bool:
 
 def by_hand(writer: Writer) -> bool:
     """Tell whether a program wrote an autoscaler for a person, at a command or in a console, or is Zoorik's."""
-    return writer.name.startswith(OUR_WRITERS) or (writer.operation == UPDATE and writer.name in BY_HAND)
+    known = writer.name in BY_HAND or writer.name.startswith(HEADLAMP)
+    return writer.name.startswith(OUR_WRITERS) or (known and writer.operation == UPDATE)
 
 
 def autoscaled(autoscalers: Iterable[Autoscaler]) -> Dict[Workload, Autoscaled]:
