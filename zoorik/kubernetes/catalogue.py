@@ -23,8 +23,7 @@ AWS_ARCHITECTURES = {"x86_64": "amd64", "arm64": "arm64"}
 DATA_DISKS = "data disks"
 SHARED = "shared with network interfaces"
 OWN = "its own"
-# The EBS CSI driver's slots on an older (Xen) type, when the type lists no lower limit; a Nitro type's are its
-# attachments.
+# The EBS CSI driver's slots on an older (Xen) type, whatever limit AWS lists for it.
 XEN_SLOTS = 39
 # EBS volumes are NVMe devices on Nitro types only.
 NVME_REQUIRED = "required"
@@ -177,19 +176,14 @@ def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> Mac
 def ebs_slots(kind: InstanceType) -> Slots:
     """Give the EBS CSI driver's slots on an instance type, before what each node holds back.
 
-    A type with a dedicated limit has that many. Any other type has 28 slots on Nitro and 39 on Xen, or its listed limit
-    when that is lower; on Nitro its NVMe instance-store disks and GPUs take slots, and so do its network interfaces,
-    which a node holds back, all but the first where the type lists a limit.
+    A Xen type has 39 of its own. A Nitro type has the limit AWS lists for it, which already leaves out its first
+    network interface, its NVMe instance-store disks and its GPUs; one that lists none has 28 less that interface and
+    those disks. Unless the limit is dedicated, its other interfaces share it, and a node holds those back.
     """
-    listed = kind.max_attachments
-    if listed is not None and kind.attachment_limit is not None and kind.attachment_limit.lower() == DEDICATED:
-        return Slots(OWN, listed)
-    nitro = kind.ebs_nvme == NVME_REQUIRED
-    slots = NITRO_ATTACHMENTS if nitro else XEN_SLOTS
-    if listed is not None:
-        slots = min(slots, listed)
-    if not nitro:
-        return Slots(OWN, slots)
-    store = 0 if kind.store_nvme in (None, UNSUPPORTED) else kind.store_disks
-    first_interface = 0 if listed is None else 1
-    return Slots(SHARED, slots - store - kind.gpus + first_interface)
+    if kind.ebs_nvme != NVME_REQUIRED:
+        return Slots(OWN, XEN_SLOTS)
+    if kind.max_attachments is None:
+        store = 0 if kind.store_nvme in (None, UNSUPPORTED) else kind.store_disks
+        return Slots(SHARED, NITRO_ATTACHMENTS - 1 - store)
+    dedicated = kind.attachment_limit is not None and kind.attachment_limit.lower() == DEDICATED
+    return Slots(OWN if dedicated else SHARED, kind.max_attachments)

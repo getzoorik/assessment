@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Mapping, Optional, Sequence, Tuple, Union
 
 from tests.unit.fleet import TYPE, api_pod, machine, placed, pool, state
+from tests.unit.test_catalogue import instance_type
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.kubectl.objects import Node, PersistentVolume
 from zoorik.kubernetes.allocatable import (
@@ -22,7 +23,7 @@ from zoorik.kubernetes.allocatable import (
     TypeRoom,
     machine_model,
 )
-from zoorik.kubernetes.catalogue import AZURE_DISK, DATA_DISKS, EBS, SHARED, EniPods, MachineType, Slots
+from zoorik.kubernetes.catalogue import AZURE_DISK, DATA_DISKS, EBS, SHARED, EniPods, MachineType, Slots, ebs_slots
 from zoorik.kubernetes.collect import NODE_GROUP
 from zoorik.kubernetes.model import Pool
 
@@ -72,12 +73,12 @@ def azure_size(name: str, vcpus: int, memory_gib: int, disks: int) -> MachineTyp
 
 
 def ec2_type(name: str, vcpus: int, memory_gib: int, interfaces: int, addresses: int) -> MachineType:
-    """Make a Nitro EC2 type of vcpus and memory_gib, 28 shared EBS slots, and interfaces that each take addresses."""
+    """Make a Nitro EC2 type of vcpus and memory_gib, 27 shared EBS slots, and interfaces that each take addresses."""
     standard = interfaces * (addresses - 1)
     return replace(
         azure_size(name, vcpus, memory_gib, 0),
         zones=frozenset({"eu-west-1a"}),
-        attach={EBS: Slots(SHARED, 28)},
+        attach={EBS: Slots(SHARED, 27)},
         pods=EniPods(standard + 2, standard * 16 + 2),
     )
 
@@ -213,10 +214,21 @@ class AttachLimitTest(unittest.TestCase):
     """A CSI driver's attach limit on a new type: its slots less what the pool's nodes hold back, checked on them."""
 
     def test_a_new_type_gets_its_slots_less_what_the_nodes_hold_back(self) -> None:
-        """D4s v5 nodes attach all 8 of their data-disk slots, so a D8s v5 attaches 16; m6i nodes hold back 3 of 28."""
+        """D4s v5 nodes attach all 8 of their data-disk slots, so a D8s v5 attaches 16; m6i nodes hold back 2 of 27."""
         self.assertEqual(room(aks_cluster(volumes=[PREMIUM_DISK]), AZURE_TYPES, D8S).attach, {AZURE_DISK: 16})
         cluster = eks_cluster([("m6i.large", M6I_LARGE), ("m6i.xlarge", M6I_XLARGE)])
         self.assertEqual(room(cluster, EC2_TYPES, "m6i.2xlarge").attach, {EBS: 25})
+
+    def test_a_pool_of_types_with_and_without_instance_store_follows_one_rule(self) -> None:
+        """m6i.large lists 27 and its nodes show 25; m6id.large lists 26 and shows 24: both hold back 2, so 27 - 2."""
+        kind = instance_type(max_attachments=26, attachment_limit="shared", store_disks=1, store_nvme="required")
+        with_store = replace(EC2_TYPES["m6i.large"], name="m6id.large", attach={EBS: ebs_slots(kind)})
+        types = {**EC2_TYPES, "m6id.large": with_store}
+        cluster = eks_cluster([("m6i.large", M6I_LARGE), ("m6id.large", M6I_LARGE)])
+        first, second = cluster.state.machines
+        machines = (first, replace(second, attach={EBS: 24}))
+        changed = replace(cluster, state=replace(cluster.state, machines=machines))
+        self.assertEqual(room(changed, types, "m6i.2xlarge").attach, {EBS: 25})
 
     def test_a_node_whose_csinode_count_misses_is_named(self) -> None:
         """Two D4s v5 nodes that attach 8 and 6 disks follow no one rule; nor does one whose CSINode gives no count."""

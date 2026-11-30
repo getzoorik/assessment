@@ -154,26 +154,33 @@ class AwsTypeTest(unittest.TestCase):
         kind = aws_type(instance_type(), "amd64", ("eu-west-1a", "eu-west-1b"))
         self.assertEqual(kind.pods, EniPods(29, 434))
         self.assertEqual((kind.zones, kind.regional), (frozenset({"eu-west-1a", "eu-west-1b"}), False))
-        self.assertEqual(kind.attach, {EBS: Slots(SHARED, 28)})
+        self.assertEqual(kind.attach, {EBS: Slots(SHARED, 27)})
 
     def test_ebs_slots_follow_the_drivers_rule(self) -> None:
-        """A dedicated limit is the type's own; Nitro shares 28 slots, Xen has 39, and a listed lower limit wins.
+        """A Nitro type has its listed limit, shared or its own, and a Xen type 39 whatever it lists.
 
-        On Nitro, NVMe instance-store disks and GPUs take slots, and a listed limit leaves out the first interface.
+        A Nitro type that lists none has 28 less one interface, 27, and with two NVMe instance-store disks 25. A listed
+        limit already leaves those disks out: m6id.large has one and lists 26, m6idn.32xlarge has four and lists 23.
         """
         cases = {
             "dedicated": (instance_type(max_attachments=128, attachment_limit="dedicated"), Slots(OWN, 128)),
-            "Nitro": (instance_type(), Slots(SHARED, 28)),
-            "Nitro with a listed limit": (
-                instance_type(max_attachments=27, attachment_limit="shared"),
-                Slots(SHARED, 28),
+            "m6i.large": (instance_type(max_attachments=27, attachment_limit="shared"), Slots(SHARED, 27)),
+            "m6id.large": (
+                instance_type(max_attachments=26, attachment_limit="shared", store_disks=1, store_nvme="required"),
+                Slots(SHARED, 26),
             ),
-            "Nitro with instance store and a GPU": (
-                instance_type(store_disks=2, store_nvme="required", gpus=1),
-                Slots(SHARED, 25),
+            "m6idn.32xlarge": (
+                instance_type(max_attachments=23, attachment_limit="shared", store_disks=4, store_nvme="required"),
+                Slots(SHARED, 23),
+            ),
+            "Nitro": (instance_type(), Slots(SHARED, 27)),
+            "Nitro with instance store": (instance_type(store_disks=2, store_nvme="required"), Slots(SHARED, 25)),
+            "Nitro whose instance store isn't NVMe": (
+                instance_type(store_disks=2, store_nvme="unsupported"),
+                Slots(SHARED, 27),
             ),
             "Xen": (instance_type(ebs_nvme="unsupported"), Slots(OWN, 39)),
-            "Xen with a listed limit": (instance_type(ebs_nvme="unsupported", max_attachments=20), Slots(OWN, 20)),
+            "Xen with a listed limit": (instance_type(ebs_nvme="unsupported", max_attachments=20), Slots(OWN, 39)),
         }
         for name, (kind, slots) in cases.items():
             with self.subTest(name):
