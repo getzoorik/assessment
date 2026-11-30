@@ -111,6 +111,8 @@ class Vm:
     region: str
     # Its availability zone on Azure; None for a VM in none, and on AWS.
     zone: Optional[str]
+    # In an availability set, on Azure.
+    in_set: bool
     size: str
     os_type: str
     # Such as Running or Stopped; empty or Unknown where Azure doesn't report it.

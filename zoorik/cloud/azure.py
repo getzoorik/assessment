@@ -94,6 +94,7 @@ VM_QUERY = """resources
     size = tostring(properties.hardwareProfile.vmSize),
     osType = tostring(properties.storageProfile.osDisk.osType),
     power = tostring(properties.extended.instanceView.powerState.code),
+    availabilitySet = tostring(properties.availabilitySet.id),
     dataDisks = properties.storageProfile.dataDisks
 | order by id asc"""
 DISK_QUERY = """resources
@@ -192,6 +193,8 @@ class VmRecord:
     location: str
     # None for a VM in no availability zone.
     zones: Optional[Tuple[str, ...]]
+    # In an availability set.
+    in_set: bool
     size: str
     os_type: str
     # Such as PowerState/running; empty when Azure doesn't report it.
@@ -597,6 +600,7 @@ def _vm(row: Record) -> VmRecord:
         subscription=row.text("subscriptionId"),
         location=region_of(row.text("location")),
         zones=_optional_tuple(row.optional_texts("zones")),
+        in_set=row.text("availabilitySet") != "",
         size=row.text("size"),
         os_type=row.text("osType"),
         power=row.text("power"),

@@ -173,6 +173,7 @@ def make_vm(reads: RegionReads, instance: Ec2Instance, channel: Optional[str]) -
         account=reads.account,
         region=reads.region,
         zone=None,
+        in_set=False,
         size=instance.instance_type,
         os_type="Linux" if linux(instance) else "Windows",
         power=instance.state.capitalize(),

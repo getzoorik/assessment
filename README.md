@@ -323,7 +323,7 @@ The run estimates a saving for each Linux VM whose disk usage was read: the data
    - **Azure:** used + 20% of used (at least 50 GB), rounded up. Each mount is first rounded up to a whole GB.
    - **AWS:** used × 1.03 (btrfs's own space), held at most 90% full and with at least 10 GB free, rounded up to whole GB. One reading has no growth or burst to add.
 3. **Disk type:**
-   - **Azure:** the pool goes on Premium SSD v2 where the VM's region and zone offer it, as Azure lists it for your subscription. A VM without a zone also needs a region where Microsoft supports nonzonal Premium SSD v2. Otherwise the pool goes on Premium SSD. Pool disks are locally redundant (LRS).
+   - **Azure:** the pool goes on Premium SSD v2 where the VM's region and zone offer it, as Azure lists it for your subscription. A VM without a zone also needs a region where Microsoft supports nonzonal Premium SSD v2, and can't be in an availability set. Otherwise the pool goes on Premium SSD. Pool disks are locally redundant (LRS).
    - **AWS:** the pool goes on gp3.
 4. **Layout:**
    - **Azure:**

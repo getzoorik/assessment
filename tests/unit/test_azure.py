@@ -35,6 +35,7 @@ from zoorik.errors import AccessDenied, AssessmentError, CommandFailed, CommandT
 
 SIGNED_OUT = "ERROR: Please run 'az login' to setup account."
 VM_ID = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-one"
+SET_ID = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/availabilitySets/set-one"
 DISK_ID = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/disks/disk-one"
 
 
@@ -60,6 +61,7 @@ def vm_row(name: str, **changes: object) -> Dict[str, object]:
         "size": "Standard_D4s_v5",
         "osType": "Linux",
         "power": "PowerState/running",
+        "availabilitySet": "",
         "dataDisks": [],
     }
     row.update(changes)
@@ -471,7 +473,7 @@ class ResourceGraphTest(CloudTestCase):
         return AzureCli(host, StartedCommands()).virtual_machines(["sub-one"])
 
     def test_vms_are_read_with_their_data_disks(self) -> None:
-        """A VM in no zone has zones None, and one with no list of data disks has none.
+        """A VM in no zone has zones None, one in an availability set says so, and no list of data disks is none.
 
         An unmanaged data disk has no managed disk; a managed disk whose id the record leaves out has an empty one. A
         location is read as the prices write it.
@@ -481,11 +483,19 @@ class ResourceGraphTest(CloudTestCase):
             {"lun": 1, "vhd": {"uri": "https://example.test/disk.vhd"}, "diskSizeGB": 64},
             {"lun": 2, "managedDisk": {"storageAccountType": "Premium_LRS"}, "diskSizeGB": 32},
         ]
-        other = vm_row("vm-two", zones=None, size="Standard_B2s", osType="Windows", power="", dataDisks=None)
+        other = vm_row(
+            "vm-two",
+            zones=None,
+            size="Standard_B2s",
+            osType="Windows",
+            power="",
+            availabilitySet=SET_ID,
+            dataDisks=None,
+        )
         found = self.vms(vm_row("vm-one", location="West Europe", dataDisks=data_disks), other)
         self.assertEqual(found.unreadable, ())
         first, second = found.read
-        self.assertEqual((first.zones, first.location), (("2",), "westeurope"))
+        self.assertEqual((first.zones, first.location, first.in_set), (("2",), "westeurope", False))
         self.assertEqual(
             first.data_disks, (DataDiskRef(0, DISK_ID, 128), DataDiskRef(1, None, 64), DataDiskRef(2, "", 32))
         )
@@ -498,6 +508,7 @@ class ResourceGraphTest(CloudTestCase):
                 subscription="sub-one",
                 location="westeurope",
                 zones=None,
+                in_set=True,
                 size="Standard_B2s",
                 os_type="Windows",
                 power="",

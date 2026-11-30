@@ -54,7 +54,7 @@ def vm(name: str, account: str, cloud: str = AZURE, data: Tuple[DataDisk, ...] =
     """Make a running Linux VM in an account, with data disks."""
     region = "westeurope" if cloud == AZURE else "eu-west-1"
     ident = vm_id(name) if cloud == AZURE else name
-    return Vm(ident, name, cloud, account, region, None, "size", "Linux", "Running", data, None, None, None, "")
+    return Vm(ident, name, cloud, account, region, None, False, "size", "Linux", "Running", data, None, None, None, "")
 
 
 def volume(lun: int, volume_id: str) -> DataDisk:

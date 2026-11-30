@@ -83,6 +83,7 @@
      ],
      "facts_note": "",
      "id": "i-01",
+     "in_set": false,
      "limits": {
       "free_slots": 20,
       "nitro": true,
@@ -123,6 +124,7 @@
      ],
      "facts_note": "",
      "id": "i-04",
+     "in_set": false,
      "limits": {
       "free_slots": 20,
       "nitro": true,

@@ -68,6 +68,7 @@
      ],
      "facts_note": "",
      "id": "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-one",
+     "in_set": false,
      "limits": {
       "premium": true,
       "slots": 16,
@@ -119,6 +120,7 @@
      ],
      "facts_note": "",
      "id": "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-two",
+     "in_set": false,
      "limits": {
       "premium": true,
       "slots": 16,

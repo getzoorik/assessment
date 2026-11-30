@@ -145,6 +145,7 @@ def make_vm(record: VmRecord, managed_by: Optional[str], disks: Mapping[str, Dis
         account=record.subscription,
         region=record.location,
         zone=",".join(record.zones) if record.zones else None,
+        in_set=record.in_set,
         size=record.size,
         os_type=record.os_type,
         power=record.power.split("/")[-1].capitalize(),

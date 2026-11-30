@@ -134,7 +134,7 @@ class DisksFiguresTest(unittest.TestCase):
         self.assertEqual(vm_named(result, "vm-one").left, (left,))
         self.assertEqual((result.today, result.saving, result.after), (130, 115, 15))
 
-    def test_a_vm_in_no_zone_saves_on_premium_ssd(self) -> None:
+    def test_a_vm_in_an_availability_set_saves_on_premium_ssd(self) -> None:
         """Three P10s at 20 against a P30 at 130: 70, beside the shared disk, which stays."""
         saving = saving_of(result_of("shared-disk"), "vm-one")
         self.assertEqual((saving.pool_gb, saving.pool_cost, saving.today, saving.monthly), (384, 60.0, 130.0, 70.0))
@@ -157,9 +157,9 @@ class DisksFiguresTest(unittest.TestCase):
         self.assertEqual(vm_named(result, "vm-three").price_note, "disk details not readable")
 
     def test_an_hour_with_no_maximum_is_left_out(self) -> None:
-        """The pool is sized on the other hour alone: three P10s at 60 against the P30's 130."""
+        """The pool is sized on the other hour alone, on Premium SSD v2: 200 GB at 14.59 against the P30's 130."""
         saving = saving_of(result_of("hour-without-maximum"), "vm-one")
-        self.assertEqual((saving.pool_gb, saving.pool_cost, saving.monthly), (384, 60.0, 70.0))
+        self.assertEqual((saving.pool_gb, saving.pool_cost, saving.monthly), (200, 14.59, 115.41))
 
     def test_an_instance_saves_on_gp3(self) -> None:
         """Two 58 GiB gp3 volumes at 9.28 against a 500 GiB gp2 at 50: 40.72."""

@@ -32,9 +32,11 @@ def region(*sizes: ComputeSku, v2: Optional[ComputeSku] = None) -> RegionSkus:
     return RegionSkus({listed.name.lower(): listed for listed in sizes}, {} if v2 is None else {v2.name: v2})
 
 
-def vm(kind: str = "Standard_D8s_v5", zone: Optional[str] = "1", where: str = "westeurope") -> Vm:
-    """Make an Azure VM of a size, in a zone of a region."""
-    return Vm("vm", "vm-one", AZURE, "sub-one", where, zone, kind, "Linux", "Running", (), None, None, None, "")
+def vm(
+    kind: str = "Standard_D8s_v5", zone: Optional[str] = "1", where: str = "westeurope", *, in_set: bool = False
+) -> Vm:
+    """Make an Azure VM of a size, in a zone of a region, or in an availability set."""
+    return Vm("vm", "vm-one", AZURE, "sub-one", where, zone, in_set, kind, "Linux", "Running", (), None, None, None, "")
 
 
 class AzureLimitsTest(unittest.TestCase):
@@ -67,10 +69,16 @@ class AzureLimitsTest(unittest.TestCase):
         """In the VM's zone; without a zone, only in the regions that take nonzonal disks, where it is offered."""
         self.assertTrue(v2_offered(vm(zone="1"), region(v2=premium_v2(("1", "2")))))
         self.assertFalse(v2_offered(vm(zone="3"), region(v2=premium_v2(("1", "2")))))
-        self.assertTrue(v2_offered(vm(zone=None, where="westus"), region(v2=premium_v2(()))))
-        self.assertFalse(v2_offered(vm(zone=None, where="westeurope"), region(v2=premium_v2(()))))
+        for where in ("westus", "westeurope", "centralindia"):
+            self.assertTrue(v2_offered(vm(zone=None, where=where), region(v2=premium_v2(()))), where)
+        self.assertFalse(v2_offered(vm(zone=None, where="westmoon"), region(v2=premium_v2(()))))
         self.assertFalse(v2_offered(vm(zone=None, where="westus"), region(v2=premium_v2((), offered=False))))
         self.assertFalse(v2_offered(vm(), region()))
+
+    def test_a_vm_in_an_availability_set_takes_no_premium_ssd_v2(self) -> None:
+        """In no zone of a region that takes nonzonal disks, with and without zones of its own."""
+        for where in ("westus", "westeurope"):
+            self.assertFalse(v2_offered(vm(zone=None, where=where, in_set=True), region(v2=premium_v2(()))), where)
 
 
 def instance(devices: Tuple[str, ...], interfaces: int = 1) -> Tuple[Ec2Instance, Tuple[DataDisk, ...]]:

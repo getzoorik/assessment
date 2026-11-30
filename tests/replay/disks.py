@@ -72,6 +72,8 @@ class DiskScenario:
 
 # ---------------------------------------------------------------- Azure answers
 
+SET_ID = f"/subscriptions/{SUB}/resourceGroups/{GROUP}/providers/Microsoft.Compute/availabilitySets/set-one"
+
 
 def graph_args(query: str) -> List[str]:
     """Give the az rest arguments of one Resource Graph query over the subscription."""
@@ -111,6 +113,7 @@ def vm_row(name: str, data: Sequence[Json], **changes: object) -> Json:
         "size": "Standard_D8s_v5",
         "osType": "Linux",
         "power": "PowerState/running",
+        "availabilitySet": "",
         "dataDisks": list(data),
     }
     row.update(changes)
@@ -502,17 +505,17 @@ def linux_vm() -> DiskScenario:
 
 
 def shared_disk() -> DiskScenario:
-    """Assess a P20 shared by two VMs in no zone, one of which also has a P30 of its own.
+    """Assess a P20 shared by two VMs of one availability set, one of which also has a P30 of its own.
 
     The shared disk stays as it is: the VM with only it has no pool, and the other VM's pool takes only its own disk.
-    That pool goes on Premium SSD (Premium SSD v2 is not offered to a VM in no zone here): 100 GiB used needs 150, so
+    That pool goes on Premium SSD (a VM in an availability set takes no Premium SSD v2): 100 GiB used needs 150, so
     three 128 GiB members at P10's 20, 60 in all, against the P30's 130, a saving of 70. The disks cost 70 + 130 =
     200 today: the shared disk counts once.
     """
     shared = attached(0, "shared-one", 512)
     vms = [
-        vm_row("vm-one", [shared, attached(1, "data-one", 1024)], zones=None),
-        vm_row("vm-two", [shared], zones=None),
+        vm_row("vm-one", [shared, attached(1, "data-one", 1024)], zones=None, availabilitySet=SET_ID),
+        vm_row("vm-two", [shared], zones=None, availabilitySet=SET_ID),
     ]
     disks = [disk_row("data-one", 1024, "P30"), disk_row("shared-one", 512, "P20", shares=2)]
     one = guest_output("L", [("0", ["/shared"]), ("1", ["/data"])], {"/shared": 300, "/data": 100}, AZURE_KERNEL)
@@ -622,8 +625,9 @@ def declined() -> DiskScenario:
 def hour_without_maximum() -> DiskScenario:
     """Assess a disk with an hour that has no Maximum, only an Average far above the other hour: that hour is left out.
 
-    The pool is sized on the other hour: the VM is in no zone, so on Premium SSD, three 128 GiB members at P10's 20,
-    60 in all, against the P30's 130: a saving of 70.
+    The pool is sized on the other hour. The VM is in no zone, of a region that takes Premium SSD v2 there: 100 GiB used
+    needs 150, so three 64 GiB disks and one of 8, 200 GB. The peak (500 IOPS, 30 MB/s) is below each disk's free 3,000
+    IOPS and 125 MB/s, so they cost 3 x 4.67 + 0.58 = 14.59, against the P30's 130: a saving of 115.41.
     """
     vm = vm_row("vm-one", [attached(0, "data-one", 1024)], zones=None)
     printed = guest_output("L", [("0", ["/data"])], {"/data": 100}, AZURE_KERNEL)

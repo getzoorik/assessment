@@ -66,6 +66,7 @@
      ],
      "facts_note": "",
      "id": "i-01",
+     "in_set": false,
      "limits": {
       "free_slots": 20,
       "nitro": true,

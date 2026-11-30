@@ -53,7 +53,7 @@ from zoorik.pricing.disks import DiskSpec
 GIB = 2**30
 REGION = "westeurope"
 KERNEL = "5.15.0-1057-azure"
-# A VM size of 16 data-disk slots in no zone, so its pool goes on Premium SSD.
+# A VM size of 16 data-disk slots where Premium SSD v2 isn't offered, so its pool goes on Premium SSD.
 PREMIUM_SSD = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, premium=True, v2=False)
 CLUSTER_NODES = "could not tell which VMs are cluster nodes: access denied"
 NO_LIMITS = "VM size limits not readable: access denied"
@@ -80,6 +80,7 @@ def vm(name: str, *data: DataDisk) -> Vm:
         "sub-one",
         REGION,
         None,
+        False,
         "Standard_D8s_v5",
         "Linux",
         "Running",
