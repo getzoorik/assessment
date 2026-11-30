@@ -7,7 +7,20 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from functools import partial
-from typing import Callable, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
 from zoorik.account.unused import Found, Reasons, Unused, not_counted, part_unused, priced
 from zoorik.cloud.azure import AzureCli, ManagedGroup, region_of
@@ -100,6 +113,8 @@ DEV_TEST_OFFER = re.compile(r"devtest|msdn", re.IGNORECASE)
 # The reservations that only VMs naming their group use; a group from before there were others names no kind.
 TARGETED = (None, "Targeted")
 
+Value = TypeVar("Value")
+
 # How many VMs are in each reservation of machines, or why that can't be read, by the reservation's id.
 Vms = Mapping[str, Union[int, AssessmentError]]
 
@@ -113,24 +128,49 @@ class Spare:
 
 
 @dataclass(frozen=True)
+class Uses:
+    """The ids, in lowercase, of the resources that some kind of resource is known to use."""
+
+    known: FrozenSet[str]
+    # Why the use of any other isn't known, where one of the kind can't be read; "" where each one can.
+    doubt: str
+
+    def use(self, resource: str) -> bool:
+        """Tell whether a resource is used, unless that can't be known."""
+        if self.doubt and resource not in self.known:
+            raise UnexpectedResponse(self.doubt)
+        return resource in self.known
+
+
+@dataclass(frozen=True)
+class Policy:
+    """A firewall policy: whether it has rules or answers DNS, and the id of the one it inherits from, or ""."""
+
+    used: bool
+    base: str
+
+
+@dataclass(frozen=True)
 class Others:
-    """What other resources say of one, by its id in lowercase."""
+    """What other resources say of one, by its id in lowercase. One that can't be read isn't in its map."""
 
     # The virtual network gateways with a connection.
-    connected: FrozenSet[str]
+    connected: Uses
     # The virtual networks known to have no DDoS protection.
     unprotected: FrozenSet[str]
-    policies: Mapping[str, Record]
-    environments: Mapping[str, Record]
+    policies: Mapping[str, Policy]
+    # How many hosts of its own each App Service Environment has.
+    environments: Mapping[str, int]
     # The App Service Environments a plan of which runs apps.
-    busy: FrozenSet[str]
+    busy: Uses
     # The App Service plans that run a deployment slot.
-    slotted: FrozenSet[str]
-    groups: Mapping[str, Record]
+    slotted: Uses
+    # Whether only VMs that name each reservation group, and are in its subscription, use it.
+    groups: Mapping[str, bool]
     vms: Vms
     # The load balancers and application gateways a scale set is behind, and the reservation groups one uses: scaled to
     # no machines, it keeps them.
-    scaled: FrozenSet[str]
+    scaled: Uses
     # The AKS cluster of a resource group, by the group's subscription and lowercase name.
     clusters: Mapping[Tuple[str, str], str]
 
@@ -148,7 +188,7 @@ class AzureUnused:
         """Find the resources that nothing uses, and price them."""
         try:
             rows = self._cli.resources(self._subscriptions)
-            reservations = [row.text("id") for row in of_type(rows, RESERVATION)]
+            reservations = listed(of_type(rows, RESERVATION), lambda row: row.text("id")).read
             vms = dict(zip(reservations, parallel(self._cli.reserved_vms, reservations, progress)))
             others = others_of(rows, self._cli.managed_groups(self._subscriptions), vms)
         except AssessmentError as error:
@@ -168,9 +208,9 @@ def of_type(rows: Iterable[Record], kind: str) -> List[Record]:
     return [row for row in rows if row.known_text("type") == kind]
 
 
-def by_id(rows: Iterable[Record], kind: str) -> Dict[str, Record]:
-    """Give the rows of one resource type by their id in lowercase."""
-    return {row.text("id").lower(): row for row in of_type(rows, kind)}
+def me(row: Record) -> str:
+    """Give a resource's id in lowercase, by which others name it."""
+    return row.text("id").lower()
 
 
 def id_of(record: Optional[Record]) -> str:
@@ -185,25 +225,63 @@ def records(record: Record, key: str) -> List[Record]:
 
 def others_of(rows: Sequence[Record], groups: Sequence[ManagedGroup], vms: Vms) -> Others:
     """Give what the resources that aren't priced say of those that are."""
-    slotted = frozenset((row.optional_text("plan") or "").lower() for row in of_type(rows, SLOT))
-    running = [row for key, row in by_id(rows, PLAN).items() if row.optional_integer("sites") != 0 or key in slotted]
+    slotted = uses(rows, SLOT, slot_plan, "a deployment slot that may run in it can't be read")
+    networks = facts(rows, NETWORK, lambda row: row.optional_flag("ddosProtection"))
     clusters = {(group.subscription, group.name.lower()): CLUSTER.search(group.managed_by) for group in groups}
     return Others(
-        connected=frozenset(
-            id_of(row.optional_record(end)) for row in of_type(rows, CONNECTION) for end in ("gateway1", "gateway2")
-        ),
-        unprotected=frozenset(
-            key for key, row in by_id(rows, NETWORK).items() if row.optional_flag("ddosProtection") is False
-        ),
-        policies=by_id(rows, POLICY),
-        environments=by_id(rows, ENVIRONMENT),
-        busy=frozenset(id_of(row.optional_record("environment")) for row in running),
+        connected=uses(rows, CONNECTION, ends, "a connection that may be its own can't be read"),
+        unprotected=frozenset(network for network, protected in networks.items() if protected is False),
+        policies=facts(rows, POLICY, policy),
+        environments=facts(rows, ENVIRONMENT, lambda row: row.optional_integer("hosts") or 0),
+        busy=uses(rows, PLAN, partial(busy, slotted), "a plan that may run apps in its environment can't be read"),
         slotted=slotted,
-        groups=by_id(rows, RESERVATION_GROUP),
+        groups=facts(rows, RESERVATION_GROUP, named_only),
         vms=vms,
-        scaled=frozenset(key for row in of_type(rows, SCALE_SET) for key in kept(row)),
+        scaled=uses(rows, SCALE_SET, kept, "a scale set that may use it can't be read"),
         clusters={key: match.group(1) for key, match in clusters.items() if match is not None},
     )
+
+
+def uses(rows: Iterable[Record], kind: str, read: Callable[[Record], Iterable[str]], doubt: str) -> Uses:
+    """Give the ids that the rows of one resource type use; doubt is why one that isn't among them may be used too."""
+    found = listed(of_type(rows, kind), lambda row: frozenset(read(row)))
+    return Uses(frozenset(used for row in found.read for used in row), doubt if found.unreadable else "")
+
+
+def facts(rows: Iterable[Record], kind: str, read: Callable[[Record], Value]) -> Dict[str, Value]:
+    """Give what read makes of each row of one resource type, by its id in lowercase."""
+    return dict(listed(of_type(rows, kind), lambda row: (me(row), read(row))).read)
+
+
+def ends(row: Record) -> Iterator[str]:
+    """Give the ids, in lowercase, of the gateways at the ends of a connection."""
+    for end in ("gateway1", "gateway2"):
+        yield id_of(row.optional_record(end))
+
+
+def slot_plan(row: Record) -> Iterator[str]:
+    """Give the id, in lowercase, of the plan a deployment slot runs in."""
+    yield (row.optional_text("plan") or "").lower()
+
+
+def busy(slotted: Uses, row: Record) -> Iterator[str]:
+    """Give the id, in lowercase, of the environment in which a plan runs apps or deployment slots."""
+    if row.optional_integer("sites") != 0 or me(row) in slotted.known:
+        yield id_of(row.optional_record("environment"))
+
+
+def policy(row: Record) -> Policy:
+    """Read a firewall policy."""
+    dns = row.optional_record("dns")
+    used = row.integer("groups") > 0 or (dns is not None and dns.optional_flag("enableProxy") is True)
+    return Policy(used, id_of(row.optional_record("basePolicy")))
+
+
+def named_only(row: Record) -> bool:
+    """Tell whether only VMs that name a reservation group, and are in its subscription, use it."""
+    sharing = row.optional_record("sharing")
+    shared = sharing is not None and bool(sharing.optional_records("subscriptionIds"))
+    return not shared and row.optional_text("reservation") in TARGETED
 
 
 def kept(row: Record) -> Iterator[str]:
@@ -236,13 +314,13 @@ def has_members(row: Record, *lists: str) -> bool:
 def balancer(others: Others, row: Record) -> Optional[Spare]:
     """Find a load balancer charged for its rules, with no member, no scale set and no NAT rule to a machine."""
     sku, rules = row.record("sku"), row.integer("rules")
-    if sku.text("name") not in ("Standard", "Gateway") or rules == 0 or row.text("id").lower() in others.scaled:
+    if sku.text("name") not in ("Standard", "Gateway") or rules == 0:
         return None
     nat = any(
         rule.record("properties").optional_record("backendIPConfiguration") is not None
         for rule in records(row, "natRules")
     )
-    if nat or has_members(row, "backendIPConfigurations", "loadBalancerBackendAddresses"):
+    if nat or has_members(row, "backendIPConfigurations", "loadBalancerBackendAddresses") or others.scaled.use(me(row)):
         return None
     why = "load balancer with nothing behind it"
     if sku.text("name") == "Gateway":
@@ -263,13 +341,15 @@ def nat_gateway(row: Record) -> Optional[Spare]:
 
 def vpn_gateway(others: Others, row: Record) -> Optional[Spare]:
     """Find a VPN gateway with no connection, and no addresses for point-to-site clients."""
-    if row.text("gatewayType") != "Vpn" or row.text("id").lower() in others.connected:
+    if row.text("gatewayType") != "Vpn":
         return None
     clients = row.optional_record("clients")
     if clients is not None:
         pool = clients.optional_record("vpnClientAddressPool")
         if (pool and pool.optional_texts("addressPrefixes")) or records(clients, "vngClientConnectionConfigurations"):
             return None
+    if others.connected.use(me(row)):
+        return None
     name = row.record("sku").text("name")
     meter = AzureMeter(VPN_GATEWAYS, "VPN Gateway", "Basic Gateway" if name == "Basic" else name)
     return Spare("VPN gateway with no connection", ((meter, 1),))
@@ -277,9 +357,9 @@ def vpn_gateway(others: Others, row: Record) -> Optional[Spare]:
 
 def app_gateway(others: Others, row: Record) -> Optional[Spare]:
     """Find a running application gateway with no member, no scale set and no redirect."""
-    if row.text("state") != "Running" or row.integer("redirects") or row.text("id").lower() in others.scaled:
+    if row.text("state") != "Running" or row.integer("redirects"):
         return None
-    if has_members(row, "backendAddresses", "backendIPConfigurations"):
+    if has_members(row, "backendAddresses", "backendIPConfigurations") or others.scaled.use(me(row)):
         return None
     sku, scaling = row.record("sku"), row.optional_record("scaling")
     name = sku.text("name")
@@ -320,15 +400,14 @@ def firewall(others: Others, row: Record) -> Optional[Spare]:
 
 def policy_used(others: Others, row: Record) -> bool:
     """Tell whether a firewall's policy, or one it inherits from, has rules or answers DNS."""
-    policy = id_of(row.optional_record("firewallPolicy"))
-    while policy:
-        found = others.policies.get(policy)
+    name = id_of(row.optional_record("firewallPolicy"))
+    while name:
+        found = others.policies.get(name)
         if found is None:
             raise UnexpectedResponse("its policy is not readable")
-        dns = found.optional_record("dns")
-        if found.integer("groups") or (dns is not None and dns.optional_flag("enableProxy")):
+        if found.used:
             return True
-        policy = id_of(found.optional_record("basePolicy"))
+        name = found.base
     return False
 
 
@@ -338,18 +417,18 @@ def plan(others: Others, row: Record) -> Optional[Spare]:
     tier = sku.text("tier").lower()
     if not (INSTANCE_TIERS.match(tier) or tier in SIZED_TIERS) or row.optional_flag("spot"):
         return None
-    if row.integer("sites") or row.text("id").lower() in others.slotted:
+    if row.integer("sites") or others.slotted.use(me(row)):
         return None
     why = "App Service plan with no apps"
     environment = id_of(row.optional_record("environment"))
     if environment:
-        found = others.environments.get(environment)
-        if found is None:
+        hosts = others.environments.get(environment)
+        if hosts is None:
             raise UnexpectedResponse("its App Service Environment is not readable")
-        if found.optional_integer("hosts"):
+        if hosts:
             # On hosts of its own, the hosts are charged instead of the plans.
             return None
-        if environment not in others.busy:
+        if not others.busy.use(environment):
             # An environment with no plan is charged too.
             why += "; delete its App Service Environment with it"
     return Spare(why, plan_charges(sku, tier, row))
@@ -374,16 +453,11 @@ def plan_charges(sku: Record, tier: str, row: Record) -> Tuple[Tuple[AzureMeter,
 
 def reservation(others: Others, row: Record) -> Optional[Spare]:
     """Find a reservation of machines with more than its VMs; a VM that is deallocated keeps its own."""
-    group_id = row.text("id").lower().split("/capacityreservations/")[0]
-    group = others.groups.get(group_id)
-    if group is None:
+    group = me(row).split("/capacityreservations/")[0]
+    if group not in others.groups:
         raise UnexpectedResponse("its group is not readable")
-    sharing = group.optional_record("sharing")
-    if sharing is not None and sharing.optional_records("subscriptionIds"):
-        # Another subscription's VMs use it too.
-        return None
-    if group.optional_text("reservation") not in TARGETED or row.optional_record("schedule") is not None:
-        # Paid ahead, promised for a time, or used by VMs that don't name it.
+    if not others.groups[group] or row.optional_record("schedule") is not None:
+        # Paid ahead, promised for a time, or used by VMs of another subscription or that don't name it.
         return None
     vms = others.vms[row.text("id")]
     if isinstance(vms, AssessmentError):
@@ -393,7 +467,7 @@ def reservation(others: Others, row: Record) -> Optional[Spare]:
     free = machines - vms
     if free <= 0:
         return None
-    if group_id in others.scaled:
+    if others.scaled.use(group):
         # It may use them at other hours.
         raise UnexpectedResponse("a scale set uses its group")
     return Spare(part_unused(free, machines, size), ((AzureMeter(MACHINES, "", size), free),))

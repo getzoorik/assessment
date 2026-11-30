@@ -126,6 +126,10 @@ def connection(**ends: object) -> Row:
     return row("Microsoft.Network/connections", **ends)
 
 
+# A connection that doesn't say what one of its ends is.
+ODD_END = connection(gateway1={})
+
+
 def app_gateway(sku: str, capacity: Optional[int], **changes: object) -> Row:
     """Make a running application gateway in net-1 with a pool without members, with changes."""
     fields: Row = {
@@ -163,7 +167,7 @@ def plan(name: str, tier: str, *, instances: int = 1, **changes: object) -> Row:
     return row("Microsoft.Web/serverFarms", **{**fields, **changes})
 
 
-def slot(of: str) -> Row:
+def slot(of: object) -> Row:
     """Make a deployment slot that runs in the plan of id of."""
     return row("Microsoft.Web/sites/slots", plan=of)
 
@@ -630,11 +634,61 @@ class ReadTest(AzureUnusedTest):
         self.assertEqual(len(found.unread), 1)
         self.assertTrue(found.unread[0].startswith("Azure's unused resources not read: Resource Graph: "))
 
-    def test_no_resource_is_read_where_what_the_others_say_is_unknown(self) -> None:
-        """A connection that doesn't say what it connects could be any VPN gateway's."""
-        error = "unexpected answer: Resource Graph.data[1].gateway1.id is missing"
-        reason = f"Azure's unused resources not read: Resource Graph: {error}"
-        self.assert_not_counted(reason, address(), connection(gateway1={}))
+    def test_one_that_cannot_be_read_leaves_out_only_what_it_may_use(self) -> None:
+        """What another of its kind uses stays and isn't named, and the address, 0.005 x 730 = $3.65, counts."""
+        odd_cards = scale_set(cards=[{"properties": {"ipConfigurations": [{}]}}])
+        mine = plan("I1v2", "IsolatedV2", environment={"id": ENVIRONMENT})
+        other = HOME + "Microsoft.Web/serverFarms/other"
+        balancer_doubt = "1 load balancer not counted: a scale set that may use it can't be read"
+        gateway_doubt = "1 application gateway not counted: a scale set that may use it can't be read"
+        reserved_doubt = "1 machine reservation not counted: a scale set that may use it can't be read"
+        plan_doubt = "1 App Service plan not counted: "
+        for reason, rows in (
+            ("1 VPN gateway not counted: a connection that may be its own can't be read", [vpn_gateway(), ODD_END]),
+            (balancer_doubt, [balancer(), odd_cards]),
+            (gateway_doubt, [app_gateway("Standard_v2", 1), odd_cards]),
+            (reserved_doubt, [reservation(), group(), scale_set(reservationGroup={})]),
+            (plan_doubt + "a deployment slot that may run in it can't be read", [plan("B1", "Basic"), slot(7)]),
+            (
+                plan_doubt + "a plan that may run apps in its environment can't be read",
+                [mine, environment(), plan("F1", "Free", id=other, sites=1, environment={})],
+            ),
+        ):
+            with self.subTest(reason):
+                found = self.found(address(), *rows)
+                self.assertEqual(([item.dollars for item in found.items], found.unread), ([3.65], (reason,)))
+
+    def test_one_that_cannot_be_read_says_nothing_of_what_is_in_use(self) -> None:
+        """A resource with a use of its own, or another's, is neither counted nor named."""
+        member = [{"properties": {"backendIPConfigurations": [OTHER]}}]
+        odd = scale_set(cards="none")
+        self.assert_used(vpn_gateway(), connection(gateway1={"id": CONNECTED}), ODD_END)
+        self.assert_used(balancer(pools=member), app_gateway("Standard_v2", 1, pools=member), odd)
+        self.assert_used(plan("B1", "Basic", sites=1), slot(7))
+
+    def test_a_network_that_cannot_be_read_gives_the_lower_price(self) -> None:
+        """WAF v2 at the price in a protected network: (0.26 + 10 x 0.008) x 730 = $248.20."""
+        odd = row("Microsoft.Network/virtualNetworks", id=NETWORK, ddosProtection="no")
+        self.assert_unused(248.2, AppGatewayTest.WHY, app_gateway("WAF_v2", 1), odd)
+
+    def test_what_a_resource_is_in_that_cannot_be_read_leaves_it_out(self) -> None:
+        """A policy with no number of rules, an environment whose hosts are no number, and a group of no known kind."""
+        mine = firewall(firewallPolicy={"id": POLICY + "child"})
+        odd = row("Microsoft.Network/firewallPolicies", id=POLICY + "child", groups=None)
+        self.assert_not_counted("1 firewall not counted: its policy is not readable", mine, odd)
+        inside = plan("I1v2", "IsolatedV2", environment={"id": ENVIRONMENT})
+        odd = row("Microsoft.Web/hostingEnvironments", id=ENVIRONMENT, hosts="two")
+        reason = "1 App Service plan not counted: its App Service Environment is not readable"
+        self.assert_not_counted(reason, inside, odd)
+        reason = "1 machine reservation not counted: its group is not readable"
+        self.assert_not_counted(reason, reservation(), group(reservation=1))
+
+    def test_a_reservation_with_no_id_leaves_out_only_itself(self) -> None:
+        """The address, 0.005 x 730 = $3.65, counts."""
+        found = self.found(address(), reservation(id=None), group())
+        self.assertEqual([item.dollars for item in found.items], [3.65])
+        reason = "1 machine reservation not counted: its record can't be read: id is missing"
+        self.assertEqual(found.unread, (reason,))
 
 
 if __name__ == "__main__":
