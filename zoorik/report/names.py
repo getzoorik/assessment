@@ -38,9 +38,9 @@ class Names:
         return f"{kind.value}{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:DIGITS]}"
 
     def account(self, cloud: str, account: str, subscriptions: Mapping[str, str]) -> str:
-        """Give a subscription by its name, from subscriptions, or an AWS account by its id, as the report shows it."""
+        """Give a subscription by its name, or by its id where subscriptions has none, or an AWS account by its id."""
         if cloud == AZURE:
-            return self.name(Kind.SUBSCRIPTION, subscriptions[account])
+            return self.name(Kind.SUBSCRIPTION, subscriptions.get(account, account))
         return self.name(Kind.ACCOUNT, account)
 
     def item(self, item: Item) -> str:

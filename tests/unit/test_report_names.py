@@ -42,6 +42,15 @@ class NamesTest(unittest.TestCase):
         )
         self.assertRegex(names.account(AWS, "123456789012", SUBSCRIPTIONS), r"^acct-[0-9a-f]{8}$")
 
+    def test_a_subscription_with_no_name_is_given_by_its_id(self) -> None:
+        """A resource's id can name a subscription in capitals, or one the run didn't list: its id is shown, or hashed.
+
+        A name that isn't there must not stop the report.
+        """
+        shown, hidden = (Names("0123456789abcdef", anonymize=anonymize) for anonymize in (False, True))
+        self.assertEqual(shown.account(AZURE, "SUB-ID", SUBSCRIPTIONS), "SUB-ID")
+        self.assertEqual(hidden.account(AZURE, "SUB-ID", SUBSCRIPTIONS), hidden.name(Kind.SUBSCRIPTION, "SUB-ID"))
+
     def test_only_the_mount_points_of_a_reason_are_hashed(self) -> None:
         """Mount points become hashes; a machine type and a fraction stay as they are."""
         names = Names("0123456789abcdef", anonymize=True)
