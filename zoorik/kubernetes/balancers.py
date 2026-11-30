@@ -111,16 +111,20 @@ class Shared:
     taken: FrozenSet[str]
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=1 << 16)
 def overlap(one: str, other: str) -> bool:
     """Tell whether a host may fit both, each with * for any characters and ? for one."""
-    if not one or not other:
-        return not (one + other).strip("*")
-    if one[0] == "*":
-        return overlap(one[1:], other) or overlap(one, other[1:])
-    if other[0] == "*":
-        return overlap(one, other[1:]) or overlap(one[1:], other)
-    return (one[0] == other[0] or "?" in (one[0], other[0])) and overlap(one[1:], other[1:])
+    # At each place of other: whether a host may fit both what is left of other there and what is left of one.
+    fit = [not other[place:].strip("*") for place in range(len(other) + 1)]
+    for char in reversed(one):
+        after, fit = fit, [*fit[:-1], char == "*" and fit[-1]]
+        for place in reversed(range(len(other))):
+            pair = (char, other[place])
+            if "*" in pair:
+                fit[place] = after[place] or fit[place + 1]
+            else:
+                fit[place] = after[place + 1] and (char == other[place] or "?" in pair)
+    return fit[0]
 
 
 def precedes(first: Listener, second: Listener) -> bool:
@@ -131,10 +135,11 @@ def precedes(first: Listener, second: Listener) -> bool:
     """
     if first.redirect and first.redirect == second.redirect:
         return True
-    return all(
-        host in first.whole and host not in second.hosts
-        for host in first.hosts
-        if any(overlap(host, other) for other in second.hosts)
+    wild = [host for host in second.hosts if WILD.intersection(host)]
+    return first.hosts.isdisjoint(second.hosts) and not any(
+        overlap(host, other)
+        for host in first.hosts - first.whole
+        for other in (second.hosts if WILD.intersection(host) else wild)
     )
 
 

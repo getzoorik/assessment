@@ -325,6 +325,12 @@ class OverlapTest(unittest.TestCase):
         self.assertTrue(overlap("a" * 122 + "*" * 6, "*a" * 6 + "a" * 116))
         self.assertFalse(overlap("*a" * 6 + "a" * 115 + "b", "*a" * 6 + "a" * 116))
 
+    def test_a_host_of_any_length(self) -> None:
+        """One longer than AWS takes is compared as any other."""
+        self.assertTrue(overlap("a" * 5000, "a*"))
+        self.assertTrue(overlap("*" * 5000, "a"))
+        self.assertFalse(overlap("b", "*" * 5000 + "a"))
+
 
 class UnitsTest(unittest.TestCase):
     """What the longer list of rules may add to the capacity units is taken off."""
