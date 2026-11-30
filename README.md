@@ -67,14 +67,14 @@ In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, Persist
 - **volume claims and volumes:** names, the claim's namespace and volume, the volume's id, zone and region labels, node affinity, CSI driver and disk type;
 - **CSINodes:** each node's CSI drivers and their attach limits;
 - **LimitRanges:** namespace, type, min, max and maxLimitRequestRatio;
-- **HorizontalPodAutoscalers:** namespace, and the kind and name of the object each one scales.
+- **HorizontalPodAutoscalers:** namespace, the kind and name of the object each one scales, its minimum, its metrics' types, the label `app.kubernetes.io/managed-by`, and whether it has an owner, or a label or annotation of Argo CD, Flux, Helm or `kubectl apply`. Of each program that wrote it, the name, whether it updated or applied it, and whether the minimum is as it wrote it.
 
 A cluster whose nodes, pods, ReplicaSets or Jobs can't be read is named as not assessed. It is assessed without the other kinds, and the report gives the reason:
 - without its volume claims, its volumes or its CSINodes, every pod with a volume claim stays on its machine;
 - without its LimitRanges, its pods keep today's requests (no steps 1 and 5);
 - without its HorizontalPodAutoscalers, no app runs fewer copies at quiet times (no step 7).
 
-It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, annotations or pod IPs.
+It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, pod IPs or what an annotation says.
 
 **Usage,** with `kubectl top pods -A --containers`: one sample at the start, then one every 30 seconds for the sample window (5 minutes, or `--sample-minutes`). It keeps each container's peak. A sample that fails or gives no answer in time is skipped, and so is a line that isn't a container's CPU and memory.
 

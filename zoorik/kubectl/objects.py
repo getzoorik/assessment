@@ -2,7 +2,8 @@
 
 One allowlist serves both read methods. The direct read keeps each page's allowed fields with slim_page; the
 command-invoke read runs jq_filter, which is generated from the same rules, inside the cluster. Both then read what was
-kept into the typed objects below. Env values, images, commands, annotations and every other field are never read.
+kept into the typed objects below. Env values, images, commands, what an annotation says and every other field are
+never read.
 """
 
 import string
@@ -40,11 +41,30 @@ TOPOLOGY_LABELS = {
 }
 # Between the zones of a volume label that names several.
 ZONES_SEPARATOR = "__"
+# The label that names the tool that manages an object.
+MANAGED_BY = "app.kubernetes.io/managed-by"
+# Argo CD, Flux, Helm and kubectl apply each leave one of these on what they write from a file.
+TOOL_LABELS = ("argocd.argoproj.io/instance", "kustomize.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/name")
+TOOL_ANNOTATIONS = (
+    "argocd.argoproj.io/tracking-id",
+    "meta.helm.sh/release-name",
+    "kubectl.kubernetes.io/last-applied-configuration",
+)
+# The fields a writer set last are named with f: before each key.
+WRITTEN_SPEC = "f:spec"
+WRITTEN_MINIMUM = "f:minReplicas"
+# An autoscaler that gives no minimum keeps at least one copy.
+DEFAULT_MINIMUM = 1
 
 
 @dataclass(frozen=True)
 class Whole:
     """Keep the value as it is."""
+
+
+@dataclass(frozen=True)
+class Present:
+    """Keep only that the value is there, as true."""
 
 
 @dataclass(frozen=True)
@@ -74,8 +94,9 @@ class PodLabels:
     """A pod's labels: kept whole in a page, then narrowed to the keys a placement term uses."""
 
 
-Rule = Union[Whole, Fields, Each, FoldedKeys, PodLabels]
+Rule = Union[Whole, Present, Fields, Each, FoldedKeys, PodLabels]
 WHOLE = Whole()
+PRESENT = Present()
 
 
 def dig(value: Json, path: Sequence[str]) -> Json:
@@ -126,7 +147,7 @@ ItemTest = Union[Without, NonEmpty]
 
 @dataclass(frozen=True)
 class Kind:
-    """One kind the run lists: its name, kubectl resource and API path, its items' kind, rule and test."""
+    """One kind the run lists: its name, kubectl resource and API path, its items' kind, rule, test and option."""
 
     name: str
     resource: str
@@ -135,6 +156,8 @@ class Kind:
     item: Rule
     # The test an item must pass, after its rule, to be kept; None keeps every item.
     test: Optional[ItemTest] = None
+    # What kubectl get needs to give every field the rule keeps: on its own it leaves the managed fields out.
+    option: str = ""
 
     @property
     def list_kind(self) -> str:
@@ -234,8 +257,31 @@ LIMIT_RANGE = Fields(
 )
 AUTOSCALER = Fields(
     {
-        "metadata": Fields({"namespace": WHOLE}),
-        "spec": Fields({"scaleTargetRef": Fields({"kind": WHOLE, "name": WHOLE})}),
+        "metadata": Fields(
+            {
+                "namespace": WHOLE,
+                "labels": Fields({MANAGED_BY: WHOLE, **{key: PRESENT for key in TOOL_LABELS}}),
+                "annotations": Fields({key: PRESENT for key in TOOL_ANNOTATIONS}),
+                # Only how many it has.
+                "ownerReferences": Each(Fields({})),
+                "managedFields": Each(
+                    Fields(
+                        {
+                            "manager": WHOLE,
+                            "operation": WHOLE,
+                            "fieldsV1": Fields({WRITTEN_SPEC: Fields({WRITTEN_MINIMUM: PRESENT})}),
+                        }
+                    )
+                ),
+            }
+        ),
+        "spec": Fields(
+            {
+                "scaleTargetRef": Fields({"kind": WHOLE, "name": WHOLE}),
+                "minReplicas": WHOLE,
+                "metrics": Each(Fields({"type": WHOLE})),
+            }
+        ),
     }
 )
 
@@ -270,6 +316,7 @@ AUTOSCALERS = Kind(
     "/apis/autoscaling/v2/horizontalpodautoscalers",
     "HorizontalPodAutoscaler",
     AUTOSCALER,
+    option="--show-managed-fields",
 )
 # A cluster where one of these can't be read is read without it, and only what needs it is left out of the saving.
 OPTIONAL_KINDS = (CLAIMS, VOLUMES, CSI_NODES, LIMIT_RANGES, AUTOSCALERS)
@@ -282,6 +329,8 @@ def slim(value: Json, rule: Rule, path: str) -> Json:
     """Keep only the parts of value that rule allows; a value of another shape than rule expects is unexpected."""
     if isinstance(rule, (Whole, PodLabels)):
         return value
+    if isinstance(rule, Present):
+        return True
     if isinstance(rule, Each):
         items = enumerate(_items(value, path))
         return [slim(item, rule.item, f"{path}[{n}]") for n, item in items if _kept(item, rule.where, f"{path}[{n}]")]
@@ -364,6 +413,8 @@ def jq(rule: Rule) -> str:
     """Write rule as a jq filter that keeps what slim keeps."""
     if isinstance(rule, (Whole, PodLabels)):
         return "."
+    if isinstance(rule, Present):
+        return "true"
     if isinstance(rule, Each):
         where = ", ".join(f'"{key}"' for key in rule.where)
         return f"e({where}; {jq(rule.item)})" if where else f"map({jq(rule.item)})"
@@ -614,12 +665,35 @@ class LimitRange:
 
 
 @dataclass(frozen=True)
+class Writer:
+    """A program that wrote an autoscaler, as the API server's managed fields record it."""
+
+    # "" for a program that gave no name.
+    name: str
+    # Apply for a whole object from a file, else Update.
+    operation: str
+    # The minimum is as this program wrote it.
+    minimum: bool
+
+
+@dataclass(frozen=True)
 class Autoscaler:
-    """A HorizontalPodAutoscaler: its namespace, and the kind and name of the object it scales."""
+    """A HorizontalPodAutoscaler: the object it scales, its minimum, and what shows who sets that."""
 
     namespace: str
     kind: str
     name: str
+    # The fewest copies it keeps.
+    minimum: int
+    # The tool its label says manages it; "" without one.
+    managed_by: str
+    # A label or an annotation of Argo CD, Flux, Helm or kubectl apply is there.
+    marked: bool
+    owned: bool
+    # Empty when the API server's record of its writers was cleared.
+    writers: Tuple[Writer, ...]
+    # The types of its metrics, such as Resource.
+    metrics: Tuple[str, ...]
 
 
 # The API leaves an empty map or list out of an object, so one that is missing is empty.
@@ -629,6 +703,17 @@ def _texts(record: Optional[Record], key: str) -> Dict[str, str]:
     """Read an object of texts, such as labels."""
     found = None if record is None else record.optional_text_map(key)
     return {} if found is None else found
+
+
+def _text(record: Optional[Record], key: str) -> str:
+    """Read a text; "" when there is none."""
+    found = None if record is None else record.optional_text(key)
+    return "" if found is None else found
+
+
+def _present(record: Optional[Record], *keys: str) -> bool:
+    """Tell whether an object has one of keys, of those Present kept."""
+    return record is not None and any(record.optional_flag(key) for key in keys)
 
 
 def _records(record: Optional[Record], key: str) -> List[Record]:
@@ -896,10 +981,29 @@ def read_limit_range(record: Record) -> LimitRange:
     )
 
 
+def _writer(record: Record) -> Writer:
+    """Read one entry of an object's managed fields."""
+    fields = record.optional_record("fieldsV1")
+    spec = None if fields is None else fields.optional_record(WRITTEN_SPEC)
+    return Writer(_text(record, "manager"), _text(record, "operation"), _present(spec, WRITTEN_MINIMUM))
+
+
 def read_autoscaler(record: Record) -> Autoscaler:
-    """Read one HorizontalPodAutoscaler."""
-    target = record.record("spec").record("scaleTargetRef")
-    return Autoscaler(record.record("metadata").text("namespace"), target.text("kind"), target.text("name"))
+    """Read one HorizontalPodAutoscaler, as slim kept it."""
+    metadata, spec = record.record("metadata"), record.record("spec")
+    target, minimum = spec.record("scaleTargetRef"), spec.optional_integer("minReplicas")
+    labels, annotations = metadata.optional_record("labels"), metadata.optional_record("annotations")
+    return Autoscaler(
+        namespace=metadata.text("namespace"),
+        kind=target.text("kind"),
+        name=target.text("name"),
+        minimum=DEFAULT_MINIMUM if minimum is None else minimum,
+        managed_by=_text(labels, MANAGED_BY),
+        marked=_present(labels, *TOOL_LABELS) or _present(annotations, *TOOL_ANNOTATIONS),
+        owned=bool(_records(metadata, "ownerReferences")),
+        writers=tuple(_writer(item) for item in _records(metadata, "managedFields")),
+        metrics=tuple(_text(item, "type") for item in _records(spec, "metrics")),
+    )
 
 
 # ---------------------------------------------------------------- the pod labels the run reads

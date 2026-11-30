@@ -21,14 +21,18 @@ SHELL = "/bin/sh"
 SYSTEM_PATH = "/usr/bin:/bin"
 TOOLS = ("jq", "awk", "sort", "gzip", "base64", "mktemp", "head", "tr", "cat", "rm")
 SCRIPT_TIMEOUT = 300
-# Answers kubectl get from <resource>.json, or fails with <resource>.err; answers the n-th top from top-<n>.txt, or
-# fails with top-<n>.err. Every command it gets is written to calls.
+# Answers kubectl get from <resource>.json, without the managed fields unless it is asked for them, or fails with
+# <resource>.err; answers the n-th top from top-<n>.txt, or fails with top-<n>.err. Every command it gets is written to
+# calls.
 STUB_KUBECTL = """#!/bin/sh
 echo "kubectl $*" >>"$STUB_DIR/calls"
 case "$1" in
 get)
   if [ -f "$STUB_DIR/$2.err" ]; then cat "$STUB_DIR/$2.err" >&2; exit 1; fi
-  cat "$STUB_DIR/$2.json" ;;
+  case "$*" in
+  *" --show-managed-fields") cat "$STUB_DIR/$2.json" ;;
+  *) jq 'del(.items[].metadata.managedFields)' "$STUB_DIR/$2.json" ;;
+  esac ;;
 top)
   n=$(cat "$STUB_DIR/count"); n=$((n + 1)); echo "$n" >"$STUB_DIR/count"
   if [ -f "$STUB_DIR/top-$n.err" ]; then cat "$STUB_DIR/top-$n.err" >&2; exit 1; fi

@@ -4,7 +4,7 @@ import json
 import unittest
 from typing import List
 
-from tests.replay.clusters import SMALL, SPREAD, autoscaler, container, node, pod
+from tests.replay.clusters import SMALL, SPREAD, autoscaler, container, kept_autoscaler, node, pod
 from tests.replay.redact import Redactor, UnredactedOutput, kubeconfig, pod_page
 from zoorik.kubectl.objects import Json
 
@@ -22,6 +22,7 @@ users:
       args: [get-token, --login, azurecli]
 """
 PODS_PATH = "/api/v1/pods?limit=500"
+LAST_APPLIED = "kubectl.kubernetes.io/last-applied-configuration"
 
 
 def raw_page(kind: str, items: List[Json], token: str = "") -> str:
@@ -60,14 +61,14 @@ class RedactorTest(unittest.TestCase):
         self.assertNotIn("report-28099000-q9w8e", names)
 
     def test_an_autoscaler_keeps_only_its_allowlist(self) -> None:
-        """An autoscaler keeps its namespace and the kind and name of its target."""
+        """An autoscaler keeps no annotation's text, only that a tool's is there, and reads the same once recorded."""
         path = "/apis/autoscaling/v2/horizontalpodautoscalers?limit=500"
-        page = raw_page("HorizontalPodAutoscalerList", [autoscaler("shop", "web")])
-        output = json.loads(Redactor().output(["kubectl", "get", "--raw", path], page))
-        self.assertEqual(
-            output["items"],
-            [{"metadata": {"namespace": "shop"}, "spec": {"scaleTargetRef": {"kind": "Deployment", "name": "web"}}}],
-        )
+        raw = autoscaler("shop", "web", annotations={LAST_APPLIED: '{"note": "private-file"}', "note": "private-note"})
+        output = Redactor().output(["kubectl", "get", "--raw", path], raw_page("HorizontalPodAutoscalerList", [raw]))
+        self.assertNotIn("private", output)
+        recorded = json.loads(output)["items"][0]
+        self.assertEqual(recorded["metadata"]["annotations"], {LAST_APPLIED: True})
+        self.assertEqual(kept_autoscaler(recorded), kept_autoscaler(raw))
 
     def test_the_version_check_keeps_only_the_version(self) -> None:
         """Of the /version answer, only gitVersion is kept."""

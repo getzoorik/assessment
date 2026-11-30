@@ -1,11 +1,13 @@
 """The allowlist: what is kept of each kind, the jq filter generated from it, and the typed objects read from it."""
 
 import unittest
+from dataclasses import replace
 from fractions import Fraction
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from tests.replay.clusters import (
     ANTI_AFFINITY,
+    CONTROLLER,
     DEFAULT_TOLERATIONS,
     LINUX_ONLY,
     SMALL,
@@ -14,10 +16,12 @@ from tests.replay.clusters import (
     WEB_LABELS,
     autoscaler,
     container,
+    kept_autoscaler,
     node,
     owner,
     pod,
     volume,
+    writer,
 )
 from zoorik.cloud.fields import Record
 from zoorik.errors import UnexpectedResponse
@@ -32,6 +36,7 @@ from zoorik.kubectl.objects import (
     OPTIONAL_KINDS,
     POD,
     PODS,
+    PRESENT,
     REQUIRED,
     VOLUME,
     WHOLE,
@@ -60,6 +65,7 @@ from zoorik.kubectl.objects import (
     SpreadConstraint,
     Taint,
     Toleration,
+    Writer,
     jq,
     jq_filter,
     label_keys,
@@ -160,10 +166,40 @@ class SlimTest(unittest.TestCase):
         )
 
     def test_an_autoscaler_keeps_only_its_allowed_fields(self) -> None:
-        """An autoscaler keeps its namespace and its target's kind and name."""
+        """An autoscaler keeps its target, its minimum and its metrics' types, and who wrote it.
+
+        Of a tool's label or annotation only that it is there, of an owner nothing, and of a program's fields only
+        whether the minimum is one.
+        """
+        raw = autoscaler(
+            "shop",
+            "web",
+            "Rollout",
+            labels={"app.kubernetes.io/managed-by": "Helm", "app": "web", "helm.toolkit.fluxcd.io/name": "web"},
+            annotations={"note": "private-note", "meta.helm.sh/release-name": "web"},
+            ownerReferences=[owner("ScaledObject", "web")],
+            managedFields=[writer("helm"), writer("kubectl", "Apply", {"f:metadata": {"f:labels": {}}}), CONTROLLER],
+        )
         self.assertEqual(
-            slim(autoscaler("shop", "web", "Rollout"), AUTOSCALER, "horizontalpodautoscalers[0]"),
-            {"metadata": {"namespace": "shop"}, "spec": {"scaleTargetRef": {"kind": "Rollout", "name": "web"}}},
+            slim(raw, AUTOSCALER, "horizontalpodautoscalers[0]"),
+            {
+                "metadata": {
+                    "namespace": "shop",
+                    "labels": {"app.kubernetes.io/managed-by": "Helm", "helm.toolkit.fluxcd.io/name": True},
+                    "annotations": {"meta.helm.sh/release-name": True},
+                    "ownerReferences": [{}],
+                    "managedFields": [
+                        {"manager": "helm", "operation": "Update", "fieldsV1": {"f:spec": {"f:minReplicas": True}}},
+                        {"manager": "kubectl", "operation": "Apply", "fieldsV1": {}},
+                        {"manager": "kube-controller-manager", "operation": "Update", "fieldsV1": {}},
+                    ],
+                },
+                "spec": {
+                    "scaleTargetRef": {"kind": "Rollout", "name": "web"},
+                    "minReplicas": 2,
+                    "metrics": [{"type": "Resource"}],
+                },
+            },
         )
 
     def test_a_list_keeps_only_the_items_with_a_where_field_set(self) -> None:
@@ -233,19 +269,20 @@ class JqTest(unittest.TestCase):
     """jq and jq_filter: the same rules, written for jq."""
 
     def test_each_rule_is_written_as_jq(self) -> None:
-        """Fields, Each with and without where, FoldedKeys and Whole each have their jq form."""
+        """Fields, Each with and without where, FoldedKeys, Present and Whole each have their jq form."""
         rule = Fields(
             {
                 "a": WHOLE,
                 "b": Each(Fields({"c": WHOLE}), where=("c", "f")),
                 "d": Each(Fields({})),
                 "e": FoldedKeys(("x",)),
+                "f": PRESENT,
             }
         )
         self.assertEqual(
             jq(rule),
             '(k("a"; .) + k("b"; e("c", "f"; (k("c"; .)))) + k("d"; map({})) '
-            '+ k("e"; with_entries(select(.key | ascii_downcase | . == "x"))))',
+            '+ k("e"; with_entries(select(.key | ascii_downcase | . == "x"))) + k("f"; true))',
         )
 
     def test_each_kinds_filter_keeps_its_items_and_applies_its_test(self) -> None:
@@ -521,8 +558,47 @@ class ReadTest(unittest.TestCase):
         )
 
     def test_an_autoscaler_is_read(self) -> None:
-        """An autoscaler names its target."""
-        self.assertEqual(self.read.scaling, Scaling((Autoscaler("shop", "Deployment", "web"),), None))
+        """An autoscaler names its target, its minimum, who wrote it and its metrics' types."""
+        writers = (Writer("kubectl-autoscale", "Update", True), Writer("kube-controller-manager", "Update", False))
+        read = Autoscaler(
+            "shop",
+            "Deployment",
+            "web",
+            2,
+            managed_by="",
+            marked=False,
+            owned=False,
+            writers=writers,
+            metrics=("Resource",),
+        )
+        self.assertEqual(self.read.scaling, Scaling((read,), None))
+
+    def test_an_autoscaler_that_gives_less_is_read_with_none(self) -> None:
+        """With no minReplicas it keeps 1 copy, as the API has it; a writer or a metric may leave its name out."""
+        target = {"kind": "Deployment", "name": "web"}
+        raw: Json = {"metadata": {"namespace": "shop", "managedFields": [{}]}, "spec": {"scaleTargetRef": target}}
+        bare = Autoscaler("shop", "Deployment", "web", 1, "", False, False, (Writer("", "", False),), ())
+        self.assertEqual(kept_autoscaler(raw), bare)
+        raw["spec"]["metrics"] = [{}]
+        self.assertEqual(kept_autoscaler(raw), replace(bare, metrics=("",)))
+
+    def test_one_label_or_annotation_of_a_tool_marks_an_autoscaler(self) -> None:
+        """Each mark counts alone, whatever its value, an empty one too; another label or annotation doesn't."""
+        for key in ("argocd.argoproj.io/instance", "kustomize.toolkit.fluxcd.io/name", "helm.toolkit.fluxcd.io/name"):
+            for value in ("shop", ""):
+                with self.subTest(key=key, value=value):
+                    self.assertTrue(kept_autoscaler(autoscaler("shop", "web", labels={key: value})).marked)
+        for key in (
+            "argocd.argoproj.io/tracking-id",
+            "meta.helm.sh/release-name",
+            "kubectl.kubernetes.io/last-applied-configuration",
+        ):
+            for value in ("shop", ""):
+                with self.subTest(key=key, value=value):
+                    self.assertTrue(kept_autoscaler(autoscaler("shop", "web", annotations={key: value})).marked)
+        for changes in ({"labels": {"app": "web"}}, {"annotations": {"note": "web"}}, {"labels": None}):
+            with self.subTest(changes=changes):
+                self.assertFalse(kept_autoscaler(autoscaler("shop", "web", **changes)).marked)
 
     def test_a_volumes_zone_and_region_labels_are_kept_alone(self) -> None:
         """Of a volume's labels, the run keeps those the scheduler matches with a node's."""

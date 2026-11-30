@@ -3,10 +3,11 @@
 import os
 import tempfile
 import unittest
-from typing import List, Mapping, Optional, Sequence
+from typing import Dict, List, Mapping, Optional, Sequence
 
 from tests.replay.clusters import (
     AKS,
+    CONTROLLER,
     FORBIDDEN,
     METRICS_MISSING,
     METRICS_NOT_YET,
@@ -16,16 +17,20 @@ from tests.replay.clusters import (
     Cluster,
     Sample,
     TopFailure,
+    autoscaler,
     container,
     direct_calls,
     invoke_call,
     invoke_logs,
     invoke_text,
+    kept_autoscaler,
     kept_snapshot,
     large_cluster,
+    owner,
     pod,
     top,
     without,
+    writer,
 )
 from tests.replay.invoke_script import missing_tools, run_script
 from tests.unit.clis import CloudTestCase, WatchingRunner
@@ -43,7 +48,17 @@ from zoorik.kubectl.invoke import (
     script,
     sections_of,
 )
-from zoorik.kubectl.objects import AUTOSCALERS, KINDS, OPTIONAL_KINDS, HostPort
+from zoorik.kubectl.objects import (
+    AUTOSCALERS,
+    KINDS,
+    MANAGED_BY,
+    OPTIONAL_KINDS,
+    TOOL_ANNOTATIONS,
+    TOOL_LABELS,
+    HostPort,
+    Json,
+    Writer,
+)
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, NO_DATA, SampleWindow, Usage, peaks, top_table, usage_of
 
 # Azure gives back at most 512 KB of a command invoke's logs.
@@ -248,11 +263,13 @@ class ScriptTest(InvokeTestCase):
         self.assertEqual(read, self.direct(SMALL, SHORT_WINDOW))
         self.assertEqual(read, expected(SMALL))
         sample = "kubectl top pods -A --containers --no-headers --request-timeout=60s"
+        lists = [(kind, "") for kind in (*KINDS, *OPTIONAL_KINDS) if kind is not AUTOSCALERS]
+        lists.append((AUTOSCALERS, " --show-managed-fields"))
         self.assertEqual(
             calls,
             [
-                f"kubectl get {kind.resource} -A -o json --chunk-size=500 --request-timeout=60s"
-                for kind in (*KINDS, *OPTIONAL_KINDS)
+                f"kubectl get {kind.resource} -A -o json --chunk-size=500 --request-timeout=60s{option}"
+                for kind, option in lists
             ]
             + [sample, "sleep 30", sample, "sleep 30", sample],
         )
@@ -281,6 +298,40 @@ class ScriptTest(InvokeTestCase):
         self.assertEqual(read.pods[0].claims, ("data-db-0", "db-0-scratch", "both-db-0"))
         self.assertEqual(read.pods[0].init_containers[0].host_ports, (HostPort(8080, "TCP"),))
         self.assertEqual(read, self.direct(cluster, SHORT_WINDOW))
+
+    def test_the_script_keeps_what_shows_who_sets_an_autoscalers_minimum(self) -> None:
+        """The script keeps each mark, its values left out, and who wrote the autoscaler, as the direct read does.
+
+        kubectl get leaves the managed fields out of JSON unless it is asked for them, and so does the stub.
+        """
+        marks: Dict[str, Json] = {
+            "labels": {MANAGED_BY: "Helm", "app": "web", **{key: "shop" for key in TOOL_LABELS}},
+            "annotations": {"note": "private-note", **{key: "private-file" for key in TOOL_ANNOTATIONS}},
+            "ownerReferences": [owner("ScaledObject", "web")],
+            "managedFields": [writer("helm"), writer("argocd-controller", "Apply", {}), CONTROLLER, {}],
+        }
+        autoscalers = [
+            autoscaler("shop", "web", **marks),
+            autoscaler("shop", "api"),
+            autoscaler("shop", "cart", labels={"app": "cart"}, annotations=None, managedFields=None),
+        ]
+        cluster = Cluster({**SMALL.objects, AUTOSCALERS.name: autoscalers}, SAMPLES)
+        self.run_in_folder(cluster, SHORT_WINDOW)
+        read = self.invoke(self.logs, SHORT_WINDOW)
+        self.assertEqual(read.scaling, self.direct(cluster, SHORT_WINDOW).scaling)
+        self.assertEqual(read.scaling, Scaling(tuple(kept_autoscaler(each) for each in autoscalers), None))
+        self.assertEqual(
+            read.scaling.autoscalers[0].writers,
+            (
+                Writer("helm", "Update", True),
+                Writer("argocd-controller", "Apply", False),
+                Writer("kube-controller-manager", "Update", False),
+                Writer("", "", False),
+            ),
+        )
+        kept = sections_of(self.logs)[AUTOSCALERS.name]
+        self.assertNotIn("private", kept)
+        self.assertNotIn("ScaledObject", kept)
 
     def test_a_label_no_placement_term_uses_is_dropped_the_same_way(self) -> None:
         """The script's jq drops the labels the direct read drops, and keeps the same ones."""

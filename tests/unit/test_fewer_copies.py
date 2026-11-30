@@ -4,9 +4,10 @@ import unittest
 from dataclasses import replace
 from typing import Dict, Optional, Tuple
 
+from tests.replay.clusters import autoscaler, kept_autoscaler
 from tests.unit.fleet import GIB, NAMESPACE, TYPE, api_pod, machine, placed, pool, state
 from zoorik.kubectl.api import Scaling
-from zoorik.kubectl.objects import ADDON_MODE, Autoscaler
+from zoorik.kubectl.objects import ADDON_MODE
 from zoorik.kubernetes.assessment import app_results, line_results
 from zoorik.kubernetes.model import AppResult, ClusterState, Workload
 from zoorik.kubernetes.steps import Pipeline, month
@@ -86,12 +87,12 @@ class StaysTest(unittest.TestCase):
     def test_an_app_with_its_own_autoscaler_stays(self) -> None:
         """An HPA whose scale target is the app, KEDA's included, keeps all its copies; one of another app doesn't."""
         today = app(4)
-        own = Scaling((Autoscaler(NAMESPACE, "Deployment", "web"),), None)
+        own = Scaling((kept_autoscaler(autoscaler(NAMESPACE, "web")),), None)
         self.assertEqual(FewerCopies(own).apply(today), today)
         others = [
-            Autoscaler(NAMESPACE, "Deployment", "api"),
-            Autoscaler(NAMESPACE, "StatefulSet", "web"),
-            Autoscaler("other", "Deployment", "web"),
+            kept_autoscaler(autoscaler(NAMESPACE, "api")),
+            kept_autoscaler(autoscaler(NAMESPACE, "web", "StatefulSet")),
+            kept_autoscaler(autoscaler("other", "web")),
         ]
         self.assertEqual(quiet_copies(FewerCopies(Scaling(tuple(others), None)).apply(today)), (1, 2))
 

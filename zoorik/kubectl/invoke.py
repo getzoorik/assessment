@@ -33,9 +33,9 @@ SECTION = (
     r's(){ echo "@@$1"; shift; if "$@" >"$d/o" 2>"$d/e"; then cat "$d/o"; '
     r"""else printf '!%s\n' "$(head -c 300 "$d/e" | tr '\n' ' ')"; fi; }"""
 )
-# Lists one kind and keeps of it what its jq filter keeps.
+# Lists one kind, with the option it needs, if any, and keeps of it what its jq filter keeps.
 LIST = (
-    f'g(){{ kubectl get "$1" -A -o json --chunk-size={PAGE_SIZE} --request-timeout={REQUEST_TIMEOUT} >"$d/j" '
+    f'g(){{ kubectl get "$1" -A -o json --chunk-size={PAGE_SIZE} --request-timeout={REQUEST_TIMEOUT} $3 >"$d/j" '
     f'&& jq -c "$2" "$d/j"; }}'
 )
 # Keeps each container's highest CPU and memory over the samples. kubectl top always writes CPU in m and memory in Mi,
@@ -63,7 +63,9 @@ def sampler(window: SampleWindow) -> str:
 
 def script(window: SampleWindow) -> str:
     """Write the one shell line that reads every kind and the window's peaks and prints them in gzip and base64."""
-    sections = [f"s {kind.name} g {kind.resource} '{jq_filter(kind)}'" for kind in (*KINDS, *OPTIONAL_KINDS)]
+    sections = [
+        f"s {kind.name} g {kind.resource} '{jq_filter(kind)}' {kind.option}" for kind in (*KINDS, *OPTIONAL_KINDS)
+    ]
     body = "; ".join([*sections, f"s {USAGE} t"])
     return "; ".join(
         [

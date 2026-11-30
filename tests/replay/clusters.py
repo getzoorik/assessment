@@ -16,9 +16,22 @@ from tests.replay.recording import Call
 from tests.replay.redact import narrow_pod_items
 from tests.replay.scenarios import az_call, call
 from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster
+from zoorik.cloud.fields import Record
 from zoorik.kubectl.api import PAGE_SIZE, Scaling, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
-from zoorik.kubectl.objects import AUTOSCALERS, KINDS, LIMIT_RANGES, OPTIONAL_KINDS, PODS, Json, Kind, slim
+from zoorik.kubectl.objects import (
+    AUTOSCALER,
+    AUTOSCALERS,
+    KINDS,
+    LIMIT_RANGES,
+    OPTIONAL_KINDS,
+    PODS,
+    Autoscaler,
+    Json,
+    Kind,
+    read_autoscaler,
+    slim,
+)
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, MEBIBYTE, SampleWindow, Usage, peaks, top_table
 
 KUBECONFIG = "<temp>/kube/one.yaml"
@@ -179,8 +192,27 @@ def limit_range(namespace: str, limits: List[Json]) -> Json:
     return {"metadata": {"name": "limits", "namespace": namespace}, "spec": {"limits": limits}}
 
 
-def autoscaler(namespace: str, name: str, kind: str = "Deployment") -> Json:
-    """Make a HorizontalPodAutoscaler of the object of kind and name, with the fields the run never reads."""
+def writer(name: str, operation: str = "Update", fields: Optional[Json] = None) -> Json:
+    """Make an entry of an object's managed fields; with no fields given, its program set the minimum of copies."""
+    return {
+        "manager": name,
+        "operation": operation,
+        "apiVersion": "autoscaling/v2",
+        "time": "2026-11-30T08:00:00Z",
+        "fieldsType": "FieldsV1",
+        "fieldsV1": {"f:spec": {"f:maxReplicas": {}, "f:minReplicas": {}}} if fields is None else fields,
+    }
+
+
+# The autoscaler's controller writes only its status.
+CONTROLLER = writer("kube-controller-manager", fields={"f:status": {"f:currentReplicas": {}, "f:desiredReplicas": {}}})
+
+
+def autoscaler(namespace: str, name: str, kind: str = "Deployment", **changes: Json) -> Json:
+    """Make a HorizontalPodAutoscaler as kubectl autoscale does, of the object of kind and name.
+
+    Changes are to its metadata. It has the fields the run never reads too.
+    """
     target = {"apiVersion": "argoproj.io/v1alpha1" if kind == "Rollout" else "apps/v1", "kind": kind, "name": name}
     metric = {
         "type": "Resource",
@@ -192,6 +224,8 @@ def autoscaler(namespace: str, name: str, kind: str = "Deployment") -> Json:
             "namespace": namespace,
             "uid": f"uid-hpa-{name}",
             "annotations": {"note": "private-note"},
+            "managedFields": [writer("kubectl-autoscale"), CONTROLLER],
+            **changes,
         },
         "spec": {"scaleTargetRef": target, "minReplicas": 2, "maxReplicas": 10, "metrics": [metric]},
         "status": {"currentReplicas": 2, "desiredReplicas": 2},
@@ -535,6 +569,11 @@ def kept(kind: Kind, items: Sequence[Json]) -> List[Json]:
     slimmed = [slim(item, kind.item, f"{kind.resource}[{index}]") for index, item in enumerate(items)]
     passing = [item for item in slimmed if kind.test is None or kind.test.passes(item)]
     return narrow_pod_items(passing) if kind is PODS else passing
+
+
+def kept_autoscaler(raw: Json) -> Autoscaler:
+    """Read an autoscaler from what the allowlist keeps of it."""
+    return read_autoscaler(Record(slim(raw, AUTOSCALER, "autoscaler"), "autoscaler"))
 
 
 def kept_snapshot(cluster: Cluster, usage: Usage) -> Snapshot:
