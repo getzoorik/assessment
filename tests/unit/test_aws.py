@@ -5,8 +5,10 @@ import os
 from datetime import datetime, timezone
 from typing import Dict, List, Sequence
 
+from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.cloud.aws import (
+    DATABASE_SIZE,
     EC2_PRICES,
     INSTANCE_TYPES_TIMEOUT,
     PRICE_LIST_TIMEOUT,
@@ -26,6 +28,7 @@ from zoorik.cloud.fields import Listed
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, NotSignedIn, UnexpectedResponse
 
+EU = "eu-west-1"
 SIGNED_OUT = 'Unable to locate credentials. You can configure credentials by running "aws configure".'
 IDENTITY = aws("sts", "get-caller-identity", "--region", "us-east-1")
 REGIONS = aws("ec2", "describe-regions", "--query", "Regions[].RegionName", "--region", "us-east-1")
@@ -141,27 +144,106 @@ class EksTest(CloudTestCase):
         self.assertEqual(len(runner.runs), 1)
 
     def test_a_cluster_record_is_read(self) -> None:
-        """The cluster's status and whether its API server answers from the internet come from its record."""
+        """Its status, whether its API server answers from the internet, and what it pays come from its record."""
         record: Dict[str, object] = {
             "name": "cluster-one",
             "status": "ACTIVE",
-            "version": "1.31",
+            "version": "1.33",
             "resourcesVpcConfig": {"endpointPublicAccess": False, "endpointPrivateAccess": True},
+            "upgradePolicy": {"supportType": "EXTENDED"},
+            "controlPlaneScalingConfig": {"tier": "tier-2xl"},
+            "tags": {"env": "dev"},
         }
-        self.assertEqual(self.cluster(record), EksCluster("eu-west-1", "cluster-one", "ACTIVE", public_endpoint=False))
+        self.assertEqual(
+            self.cluster(record),
+            EksCluster(
+                region="eu-west-1",
+                name="cluster-one",
+                status="ACTIVE",
+                public_endpoint=False,
+                version="1.33",
+                support="EXTENDED",
+                tier="tier-2xl",
+                tags={"env": "dev"},
+            ),
+        )
 
-    def test_a_cluster_whose_record_says_nothing_of_its_endpoint_is_read(self) -> None:
-        """Nothing, or network settings that leave it out, say neither public nor private."""
-        records: Sequence[Dict[str, object]] = ({}, {"resourcesVpcConfig": {}})
-        for network in records:
-            with self.subTest(network):
-                found = self.cluster({"status": "ACTIVE", **network})
-                self.assertEqual(found, EksCluster("eu-west-1", "cluster-one", "ACTIVE", public_endpoint=None))
+    def test_a_cluster_whose_record_gives_only_its_status_is_read(self) -> None:
+        """It says neither public nor private, and nothing of its support; its control plane is the standard one."""
+        records: Sequence[Dict[str, object]] = (
+            {},
+            {"resourcesVpcConfig": {}, "upgradePolicy": {}, "controlPlaneScalingConfig": {}, "tags": None},
+        )
+        for record in records:
+            with self.subTest(record):
+                found = self.cluster({"status": "ACTIVE", **record})
+                self.assertEqual(found, EksCluster("eu-west-1", "cluster-one", "ACTIVE", None, "", "", "standard", {}))
 
     def test_a_cluster_record_without_its_status_is_unexpected(self) -> None:
         """The run can't tell whether the cluster can be read."""
         with self.assertRaisesRegex(UnexpectedResponse, r"cluster\.status is missing"):
             self.cluster({"name": "cluster-one", "version": "1.31"})
+
+    def test_the_support_of_each_version_is_read_once_per_region(self) -> None:
+        """A region's versions are listed once; one that can't be read leaves out only itself."""
+        argv = aws("eks", "describe-cluster-versions", "--region", "eu-west-1")
+        versions = [
+            {"clusterVersion": "1.35", "status": "standard-support", "versionStatus": "STANDARD_SUPPORT"},
+            {"clusterVersion": "1.34", "status": "standard-support"},
+            {"clusterVersion": "1.33", "status": "extended-support", "versionStatus": "EXTENDED_SUPPORT"},
+        ]
+        host, runner = self.host([answer(argv, {"clusterVersions": versions})])
+        cli = AwsCli(host, StartedCommands())
+        for _ in range(2):
+            found = cli.cluster_versions("eu-west-1")
+            self.assertEqual(found, {"1.35": "STANDARD_SUPPORT", "1.33": "EXTENDED_SUPPORT"})
+        self.assertEqual(len(runner.runs), 1)
+
+    def database_sizes(self, series: List[object], *calls: Call) -> List[float]:
+        """Read the hourly sizes of cluster-one's database, whose metric is kept as series, over a day."""
+        argv = aws(
+            "cloudwatch", "list-metrics", "--namespace", "AWS/EKS", "--metric-name", DATABASE_SIZE, "--region", EU
+        )
+        host, _ = self.host([answer(argv, {"Metrics": [{"Dimensions": each} for each in series]}), *calls])
+        window = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
+        return AwsCli(host, StartedCommands()).database_sizes(EU, "cluster-one", window)
+
+    def test_the_database_size_is_read_from_the_clusters_own_series(self) -> None:
+        """Its series are those whose only dimension holds the cluster's name, whatever that dimension is called."""
+        series: List[object] = [
+            [{"Name": "ClusterName", "Value": "cluster-two"}],
+            [{"Name": "ClusterName", "Value": "cluster-one"}],
+            [{"Name": "ClusterName", "Value": "cluster-one"}, {"Name": "Member", "Value": "a"}],
+            [],
+            [{"Name": "Cluster", "Value": "cluster-one"}],
+        ]
+        queries = [
+            {
+                "Id": f"size{index}",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/EKS",
+                        "MetricName": DATABASE_SIZE,
+                        "Dimensions": [{"Name": name, "Value": "cluster-one"}],
+                    },
+                    "Period": 3600,
+                    "Stat": "Maximum",
+                },
+            }
+            for index, name in enumerate(("ClusterName", "Cluster"))
+        ]
+        argv = ["cloudwatch", "get-metric-data", "--metric-data-queries", json.dumps(queries)]
+        argv += ["--start-time", "2026-01-04T09:00:00Z", "--end-time", "2026-01-05T09:00:00Z", "--region", EU]
+        results = [
+            {"Id": "size0", "Timestamps": ["t1", "t2"], "Values": [7_000_000_000.0, 6_500_000_000]},
+            {"Id": "size1", "Timestamps": [], "Values": []},
+        ]
+        found = self.database_sizes(series, answer(aws(*argv), {"MetricDataResults": results}))
+        self.assertEqual(found, [7_000_000_000.0, 6_500_000_000.0])
+
+    def test_a_cluster_with_no_series_has_no_database_size(self) -> None:
+        """Nothing more is asked for it."""
+        self.assertEqual(self.database_sizes([[{"Name": "ClusterName", "Value": "cluster-two"}]]), [])
 
     def test_the_kubeconfig_goes_to_the_clusters_own_file(self) -> None:
         """update-kubeconfig writes the cluster's kubeconfig in the temporary folder."""

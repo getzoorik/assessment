@@ -13,9 +13,12 @@ ANSWER = {
     "private": True,
     "zones": ["1", "2"],
     "labels": {"team": "one"},
+    "sizes": [1, 2.5],
+    "tags": {"env": "dev", "empty": "", "odd": None, "nested": {}},
     "profile": {"mode": "System"},
     "pools": [{"name": "system"}, {"name": "user"}],
     "terms": {"term-one": {"unit": "Hrs"}},
+    "flags": [1, True],
     "nothing": None,
 }
 
@@ -99,6 +102,7 @@ class RecordTest(unittest.TestCase):
         self.assertIs(record.flag("private"), True)
         self.assertEqual(record.texts("zones"), ["1", "2"])
         self.assertEqual(record.text_map("labels"), {"team": "one"})
+        self.assertEqual(record.numbers("sizes"), [1.0, 2.5])
         self.assertEqual(record.record("profile").text("mode"), "System")
         self.assertEqual([pool.text("name") for pool in record.records("pools")], ["system", "user"])
         self.assertEqual([term.text("unit") for term in record.keyed_records("terms")], ["Hrs"])
@@ -136,6 +140,10 @@ class RecordTest(unittest.TestCase):
             (lambda: record.records("profile"), r"answer\.profile is not a list"),
             (lambda: record.keyed_records("zones"), r"answer\.zones is not an object"),
             (lambda: record.text_map("terms"), r"answer\.terms is not an object of texts"),
+            (lambda: record.numbers("zones"), r"answer\.zones is not a list of numbers"),
+            (lambda: record.numbers("labels"), r"answer\.labels is not a list"),
+            (lambda: record.numbers("flags"), r"answer\.flags is not a list of numbers"),
+            (lambda: record.numbers("nothing"), r"answer\.nothing is missing"),
         ]
         for read, message in cases:
             with self.assertRaisesRegex(UnexpectedResponse, message):
@@ -145,6 +153,12 @@ class RecordTest(unittest.TestCase):
         """A text names the record; a field that is missing, null or of another type gives an empty name."""
         names = [self.record.known_text(key) for key in ("name", "absent", "nothing", "count")]
         self.assertEqual(names, ["cluster-one", "", "", ""])
+
+    def test_the_texts_an_object_holds_are_read_whatever_else_it_holds(self) -> None:
+        """A tag that isn't a text leaves out only itself; an object that is missing, null or not one holds none."""
+        self.assertEqual(self.record.known_texts("tags"), {"env": "dev", "empty": ""})
+        for key in ("absent", "nothing", "name", "zones"):
+            self.assertEqual(self.record.known_texts(key), {})
 
     def test_a_record_must_be_an_object(self) -> None:
         """A value that is not an object can't be read as a record."""

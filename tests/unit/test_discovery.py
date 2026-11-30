@@ -6,8 +6,9 @@ from unittest import mock
 
 from tests.replay.scenarios import ACCOUNT, AWS_SCOPE, AZURE_SCOPE, EU, SUB
 from tests.unit.clis import CloudTestCase, answer, az
+from tests.unit.records import eks_record
 from tests.unit.test_collect import INSTANCES, karpenter, managed, node, provider, snapshot
-from zoorik.cloud.aws import AwsCli, EksCluster
+from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.fields import Listed, Record, Unreadable
 from zoorik.cloud.keys import AWS, AZURE
@@ -113,7 +114,7 @@ class EksDirectTest(unittest.TestCase):
     def target(self, api: DirectKubeApi, public: Optional[bool] = True) -> EksDirect:
         """Make a cluster read through api, whose endpoint is public, private only, or not said."""
         readers = Readers(direct=lambda config: api, invoke=mock.Mock())
-        return EksDirect(self.cli, ACCOUNT, EksCluster(EU, "cluster-one", "ACTIVE", public), readers)
+        return EksDirect(self.cli, ACCOUNT, eks_record(public_endpoint=public), readers)
 
     def read(self, *nodes: Node) -> ClusterRead:
         """Read a cluster of nodes."""
@@ -167,7 +168,7 @@ class EksSourceTest(unittest.TestCase):
         statuses = ("ACTIVE", "CREATING", "DELETING", "FAILED", "PENDING", "UPDATING")
         cli = mock.create_autospec(AwsCli, instance=True)
         cli.cluster_names.return_value = statuses
-        cli.cluster.side_effect = lambda region, name: EksCluster(region, name, name, True)
+        cli.cluster.side_effect = lambda region, name: eks_record(region=region, name=name, status=name)
         found = EksSource(cli, AWS_SCOPE, mock.Mock()).clusters(ignore)
         self.assertEqual([target.cluster.name for target in found.targets], ["ACTIVE", "UPDATING"])
         self.assertEqual(

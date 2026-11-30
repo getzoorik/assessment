@@ -9,6 +9,7 @@ from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, az, failing
 from zoorik.cloud.azure import (
     CLUSTERS_TIMEOUT,
+    CONTAINERS_QUERY,
     DISK_QUERY,
     GRAPH_URL,
     MANAGED_GROUPS_QUERY,
@@ -18,8 +19,10 @@ from zoorik.cloud.azure import (
     VM_QUERY,
     AccessProfile,
     AksCluster,
+    AksSku,
     AzureCli,
     ComputeSku,
+    Container,
     DataDiskRef,
     DiskRecord,
     ManagedGroup,
@@ -88,7 +91,7 @@ def disk_row(disk: str, **changes: object) -> Dict[str, object]:
 
 # The pools of a cluster with node auto-provisioning, as az aks list gives them: two of scale sets, one of them empty,
 # and the one AKS keeps for the machines it provisions, which has no count, size or max pods.
-NAP_POOLS = [
+NAP_POOLS: List[Dict[str, object]] = [
     {
         "name": "system",
         "type": "VirtualMachineScaleSets",
@@ -137,6 +140,10 @@ def cluster(**changes: object) -> Dict[str, object]:
         "apiServerAccessProfile": {"enablePrivateCluster": True, "disableRunCommand": False},
         "aadProfile": {"managed": True},
         "agentPoolProfiles": NAP_POOLS[:2],
+        "provisioningState": "Succeeded",
+        "sku": {"name": "Base", "tier": "Standard"},
+        "supportPlan": "KubernetesOfficial",
+        "tags": {"env": "dev"},
     }
     record.update(changes)
     return record
@@ -281,9 +288,36 @@ class ClusterTest(CloudTestCase):
                     power="Running",
                     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=False),
                     entra_id=True,
+                    tags={"env": "dev"},
+                    sku=AksSku("Base", "Standard"),
+                    support_plan="KubernetesOfficial",
+                    machines=1,
+                    states=("Succeeded", "Succeeded", "Succeeded"),
                 )
             ],
         )
+
+    def test_what_a_cluster_pays_for_may_be_left_out(self) -> None:
+        """Every field of it is optional: without it the record still reads, and says nothing of what it pays."""
+        bare = cluster(sku=None, supportPlan=None, tags=None, provisioningState=None, agentPoolProfiles=None)
+        empty = cluster(sku={}, agentPoolProfiles=[{"name": "odd"}], tags={"env": None, "team": "one"})
+        found = self.read(bare, without(empty, "provisioningState"))
+        self.assertEqual([each.sku for each in found], [AksSku("", "")] * 2)
+        self.assertEqual([each.support_plan for each in found], ["", "KubernetesOfficial"])
+        self.assertEqual([each.machines for each in found], [0, 0])
+        self.assertEqual([each.states for each in found], [("",), ("", "")])
+        self.assertEqual([each.tags for each in found], [{}, {"team": "one"}])
+
+    def test_the_machines_of_every_pool_are_added(self) -> None:
+        """1 and 4 machines are 5; the pool of node auto-provisioning gives no count."""
+        pools = [NAP_POOLS[0], {**NAP_POOLS[1], "count": 4}, NAP_POOLS[2]]
+        self.assertEqual(self.read(cluster(agentPoolProfiles=pools))[0].machines, 5)
+
+    def test_each_pools_state_is_read(self) -> None:
+        """The cluster's state comes first, then each pool's, so a change of one pool alone shows."""
+        pools = [NAP_POOLS[0], {**NAP_POOLS[1], "provisioningState": "Upgrading"}]
+        states = self.read(cluster(agentPoolProfiles=pools))[0].states
+        self.assertEqual(states, ("Succeeded", "Succeeded", "Upgrading"))
 
     def test_a_public_cluster_has_no_access_profile(self) -> None:
         """apiServerAccessProfile, null or left out on a public cluster with no access settings, reads as None."""
@@ -540,6 +574,34 @@ class ResourceGraphTest(CloudTestCase):
         host, _ = self.host([graph_call(MANAGED_GROUPS_QUERY, ["sub-one"], {"data": rows})])
         with self.assertRaisesRegex(UnexpectedResponse, r"data\[0\]\.managedBy is missing"):
             AzureCli(host, StartedCommands()).managed_groups(["sub-one"])
+
+    def test_subscriptions_and_their_resource_groups_are_read(self) -> None:
+        """Each gives its tags, and a subscription its offer; a row that can't be read leaves out only itself."""
+        subscription = {
+            "id": "/subscriptions/sub-one",
+            "type": "microsoft.resources/subscriptions",
+            "subscriptionId": "sub-one",
+            "name": "Alpha",
+            "tags": {"env": "prod"},
+            "offer": "MSDNDevTest_2014-09-01",
+        }
+        group: Dict[str, object] = {
+            "id": "/subscriptions/sub-one/resourceGroups/group-one",
+            "type": "Microsoft.Resources/subscriptions/resourceGroups",
+            "subscriptionId": "sub-one",
+            "name": "group-one",
+            "tags": None,
+            "offer": "",
+        }
+        rows = [subscription, without(group, "name"), group]
+        host, _ = self.host([graph_call(CONTAINERS_QUERY, ["sub-one"], {"data": rows})])
+        self.assertEqual(
+            AzureCli(host, StartedCommands()).containers(["sub-one"]),
+            [
+                Container("sub-one", False, "Alpha", {"env": "prod"}, "MSDNDevTest_2014-09-01"),
+                Container("sub-one", True, "group-one", {}, ""),
+            ],
+        )
 
     def test_disks_and_managed_groups_are_read(self) -> None:
         """A disk's performance figures are None where it has none; managed groups name their manager."""

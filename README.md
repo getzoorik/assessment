@@ -84,6 +84,11 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **Machine prices,** each region's list, for today's machines and the types step 3 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`.
 
+**What each cluster pays for itself:**
+- **AKS:** the cluster's tags, pricing tier, support plan, the number of machines of its pools, and whether a change is running on it, from the same `az aks list`; the tags of its resource group and its subscription, and the subscription's offer, from Azure Resource Graph;
+- **EKS:** the cluster's tags, Kubernetes version, upgrade policy and control plane tier, from `aws eks describe-cluster`; the support of each Kubernetes version, from `aws eks describe-cluster-versions`; and, only for a cluster with a provisioned control plane, 14 days of the size of its database, from CloudWatch (`etcd_mvcc_db_total_size_in_use_in_bytes`, each hour's Maximum);
+- the list price of each fee in the cluster's region, from the same price lists.
+
 ### Disks
 
 The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once.
@@ -218,6 +223,7 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 - `ec2:DescribeRegions`;
 - for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
 - for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricStatistics`;
+- for the clusters' fees, `eks:DescribeClusterVersions`; for a cluster with a provisioned control plane, also `cloudwatch:ListMetrics` and `cloudwatch:GetMetricData`;
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
 - an EKS access entry for the identity on each cluster.
@@ -312,6 +318,19 @@ Only Linux machines are priced. A machine whose labels don't give its type, or t
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
 - Without metrics-server there is no usage. The cluster's pods then keep today's requests, and the report says why.
 
+### What you can change on a cluster yourself
+
+No step above changes these. Each is its own row, at list prices over 730 hours a month.
+
+**Cluster fees.** The report states the assumption beside the figure: the standard or Free control plane is enough.
+- **AKS:** a non-production cluster on the Standard tier could be on the Free tier. An Automatic cluster can't be on the Free tier, and neither can one of more than 1,000 machines. A cluster on the Premium tier is under support fees instead.
+- **EKS:** a cluster with a provisioned control plane could have the standard one, which its own hourly fee includes. EKS takes it back only while its database (etcd) holds at most 8 GB, so a cluster whose database was larger in the last 14 days is left out, and one whose database's size wasn't read is named.
+- A cluster is non-production when its tags or name say so, or else those of its resource group, or else those of its subscription, the nearest first, or else when its subscription has a Dev/Test offer. One that says nothing is production, and so is one that says both at the same level.
+
+**Support fees.**
+- **EKS:** a cluster whose Kubernetes version is in extended support, as EKS lists its versions on the day of the run, and whose upgrade policy keeps it there, pays the extended support fee. Upgrading to a version in standard support ends it.
+- **AKS:** a cluster on the Premium tier with long-term support pays the Premium tier's price less the Standard tier's, whatever its version. On a version in community support, it can leave long-term support and move to the Standard tier.
+
 ### Disks
 
 The run estimates a saving for each Linux VM whose disk usage was read: the data disks it can move to a pool of new disks that costs less.
@@ -367,7 +386,7 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
-- in clusters: storage, network, load balancers, control-plane fees and licences, and pods not yet placed on a machine;
+- in clusters: storage, network, load balancers, the control-plane fees that stay, licences, and pods not yet placed on a machine;
 - for disks: transaction and I/O request charges, bursting and snapshots; OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances; unattached disks.
 
 **Named in the report, under Not in the saving yet, with the reason:**

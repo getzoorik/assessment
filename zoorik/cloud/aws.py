@@ -66,6 +66,8 @@ ACCOUNT_REGION = "us-east-1"
 PRICE_LIST_REGION = "us-east-1"
 # The Price List's code for EC2, whose products are its machines and its volumes.
 EC2_PRICES = "AmazonEC2"
+# The Price List's code for EKS, whose products are what its clusters pay.
+EKS_PRICES = "AmazonEKS"
 # A region's whole price list, and its whole list of instance types, take minutes to page through.
 PRICE_LIST_TIMEOUT = 300.0
 INSTANCE_TYPES_TIMEOUT = 300.0
@@ -78,6 +80,11 @@ SSM_EXECUTION_SECONDS = 120
 SSM_DELIVERY_SECONDS = 300
 # CloudWatch figures are read per hour.
 CLOUDWATCH_PERIOD = 3600
+# The control plane that every EKS cluster has unless a larger one was asked for.
+STANDARD_TIER = "standard"
+# Where EKS keeps the metrics of its control planes, and the one of what their database (etcd) holds.
+EKS_METRICS = "AWS/EKS"
+DATABASE_SIZE = "etcd_mvcc_db_total_size_in_use_in_bytes"
 SPOT_PRODUCT = "Linux/UNIX"
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
@@ -101,6 +108,13 @@ class EksCluster:
     status: str
     # resourcesVpcConfig: whether the API server answers from the internet; None where the record doesn't say.
     public_endpoint: Optional[bool]
+    # Its Kubernetes version, such as 1.33; "" when not given.
+    version: str
+    # upgradePolicy: EXTENDED when it stays on a version past standard support; "" when not given.
+    support: str
+    # controlPlaneScalingConfig: standard, or a provisioned tier such as tier-2xl; standard where it isn't set.
+    tier: str
+    tags: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -229,6 +243,7 @@ class AwsCli:
         self._instances: Memo[str, Listed[Ec2Instance]] = Memo(self._read_instances)
         self._instance_types: Memo[str, Dict[str, InstanceType]] = Memo(self._read_instance_types)
         self._type_zones: Memo[str, Dict[str, Tuple[str, ...]]] = Memo(self._read_type_zones)
+        self._cluster_versions: Memo[str, Dict[str, str]] = Memo(self._read_cluster_versions)
 
     def scope(self) -> AwsScope:
         """Read the signed-in account and its enabled regions; a region list that can't be read fails the scope."""
@@ -255,7 +270,32 @@ class AwsCli:
             name=name,
             status=record.text("status"),
             public_endpoint=None if network is None else network.optional_flag("endpointPublicAccess"),
+            version=record.optional_text("version") or "",
+            support=_setting(record, "upgradePolicy", "supportType") or "",
+            tier=_setting(record, "controlPlaneScalingConfig", "tier") or STANDARD_TIER,
+            tags=record.known_texts("tags"),
         )
+
+    def cluster_versions(self, region: str) -> Mapping[str, str]:
+        """Read the support each Kubernetes version has, such as EXTENDED_SUPPORT, in a region; read once per run."""
+        return self._cluster_versions.get(region)
+
+    def database_sizes(self, region: str, cluster: str, window: Window) -> List[float]:
+        """Read the most bytes an EKS cluster's database (etcd) held in each hour of window; none when none is kept.
+
+        The metric's series of the cluster are those whose only dimension holds the cluster's name.
+        """
+        argv = ["aws", "cloudwatch", "list-metrics", "--namespace", EKS_METRICS, "--metric-name", DATABASE_SIZE]
+        answer = Record(self._cli.read([*argv, "--region", region]), "aws cloudwatch list-metrics")
+        series = [metric.records("Dimensions") for metric in answer.records("Metrics")]
+        names = [each[0].text("Name") for each in series if len(each) == 1 and each[0].text("Value") == cluster]
+        if not names:
+            return []
+        queries = [_hourly_maximum(index, {"Name": name, "Value": cluster}) for index, name in enumerate(names)]
+        argv = ["aws", "cloudwatch", "get-metric-data", "--metric-data-queries", json.dumps(queries)]
+        argv += ["--start-time", utc_text(window.start), "--end-time", utc_text(window.end), "--region", region]
+        results = Record(self._cli.read(argv), "aws cloudwatch get-metric-data").records("MetricDataResults")
+        return [value for result in results for value in result.numbers("Values")]
 
     def write_kubeconfig(self, region: str, cluster: str) -> str:
         """Write the cluster's kubeconfig to the run's temporary folder, and give its path."""
@@ -427,6 +467,29 @@ class AwsCli:
         for kind, zone in listed(offers, _offering).read:
             zones.setdefault(kind, []).append(zone)
         return {kind: tuple(sorted(found)) for kind, found in zones.items()}
+
+    def _read_cluster_versions(self, region: str) -> Dict[str, str]:
+        """Read the support each Kubernetes version that EKS offers in a region has."""
+        answer = self._cli.read(["aws", "eks", "describe-cluster-versions", "--region", region])
+        found = listed(Record(answer, "aws eks describe-cluster-versions").records("clusterVersions"), _cluster_version)
+        return dict(found.read)
+
+
+def _setting(record: Record, group: str, key: str) -> Optional[str]:
+    """Read a text of a group of a cluster's settings, either of which may be unset."""
+    settings = record.optional_record(group)
+    return None if settings is None else settings.optional_text(key)
+
+
+def _hourly_maximum(index: int, dimension: Mapping[str, str]) -> Dict[str, object]:
+    """Ask CloudWatch for the database size's Maximum of each hour, of the series with one dimension."""
+    metric = {"Namespace": EKS_METRICS, "MetricName": DATABASE_SIZE, "Dimensions": [dimension]}
+    return {"Id": f"size{index}", "MetricStat": {"Metric": metric, "Period": CLOUDWATCH_PERIOD, "Stat": "Maximum"}}
+
+
+def _cluster_version(record: Record) -> Tuple[str, str]:
+    """Read one version of aws eks describe-cluster-versions: its number and its support."""
+    return record.text("clusterVersion"), record.text("versionStatus")
 
 
 def _decimal(record: Record, key: str) -> float:

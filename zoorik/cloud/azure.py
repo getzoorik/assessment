@@ -108,6 +108,11 @@ MANAGED_GROUPS_QUERY = """resourcecontainers
 | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and isnotempty(managedBy)
 | project subscriptionId, name, managedBy
 | order by subscriptionId asc, name asc"""
+RESOURCE_GROUP_TYPE = "microsoft.resources/subscriptions/resourcegroups"
+CONTAINERS_QUERY = f"""resourcecontainers
+| where type in~ ('microsoft.resources/subscriptions', '{RESOURCE_GROUP_TYPE}')
+| project id, type, subscriptionId, name, tags, offer = tostring(properties.subscriptionPolicies.quotaId)
+| order by id asc"""
 
 
 @dataclass(frozen=True)
@@ -156,8 +161,16 @@ class AccessProfile:
 
 
 @dataclass(frozen=True)
+class AksSku:
+    """What a cluster is sold as: its name, Base or Automatic, and its pricing tier, such as Free; "" when not given."""
+
+    name: str
+    tier: str
+
+
+@dataclass(frozen=True)
 class AksCluster:
-    """One AKS cluster's record: what says how it is read. Its pools come from its machines."""
+    """One AKS cluster's record: what says how it is read, and what it pays. Its pools come from its machines."""
 
     subscription: str
     name: str
@@ -169,6 +182,14 @@ class AksCluster:
     access: Optional[AccessProfile]
     # aadProfile is set, so users sign in through Entra ID.
     entra_id: bool
+    tags: Mapping[str, str]
+    sku: AksSku
+    # Such as KubernetesOfficial or AKSLongTermSupport; "" when not given.
+    support_plan: str
+    # How many machines its pools have, without those of node auto-provisioning, which its record doesn't count.
+    machines: int
+    # Its provisioningState and each of its pools', such as Succeeded; "" for one that isn't given.
+    states: Tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -228,6 +249,19 @@ class ManagedGroup:
     subscription: str
     name: str
     managed_by: str
+
+
+@dataclass(frozen=True)
+class Container:
+    """A subscription, or one of its resource groups: what is said of everything inside it."""
+
+    subscription: str
+    # Whether it is a resource group.
+    group: bool
+    name: str
+    tags: Mapping[str, str]
+    # A subscription's offer, such as MSDNDevTest_2014-09-01; "" for a resource group.
+    offer: str
 
 
 @dataclass(frozen=True)
@@ -453,6 +487,10 @@ class AzureCli:
         rows = self._graph(MANAGED_GROUPS_QUERY, subscriptions)
         return [ManagedGroup(row.text("subscriptionId"), row.text("name"), row.text("managedBy")) for row in rows]
 
+    def containers(self, subscriptions: Sequence[str]) -> List[Container]:
+        """Read the subscriptions and their resource groups, with their tags; one that can't be read is left out."""
+        return list(listed(self._graph(CONTAINERS_QUERY, subscriptions), _container).read)
+
     def run_shell_script(self, vm: str, script: str) -> str:
         """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""
         self._started.run_command(vm)
@@ -571,6 +609,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
     """Read one record of az aks list."""
     access = record.optional_record("apiServerAccessProfile")
     state = record.optional_record("powerState")
+    pools = _records(record, "agentPoolProfiles")
     return AksCluster(
         subscription=subscription,
         name=record.text("name"),
@@ -579,6 +618,29 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         power=None if state is None else state.optional_text("code"),
         access=None if access is None else _access(access),
         entra_id=record.optional_record("aadProfile") is not None,
+        tags=record.known_texts("tags"),
+        sku=_aks_sku(record.optional_record("sku")),
+        support_plan=record.optional_text("supportPlan") or "",
+        machines=sum(pool.optional_integer("count") or 0 for pool in pools),
+        states=tuple(each.optional_text("provisioningState") or "" for each in (record, *pools)),
+    )
+
+
+def _aks_sku(record: Optional[Record]) -> AksSku:
+    """Read a cluster's SKU."""
+    if record is None:
+        return AksSku("", "")
+    return AksSku(record.optional_text("name") or "", record.optional_text("tier") or "")
+
+
+def _container(row: Record) -> Container:
+    """Read one subscription or resource group row of Resource Graph."""
+    return Container(
+        subscription=row.text("subscriptionId"),
+        group=row.text("type").lower() == RESOURCE_GROUP_TYPE,
+        name=row.text("name"),
+        tags=row.known_texts("tags"),
+        offer=row.optional_text("offer") or "",
     )
 
 
