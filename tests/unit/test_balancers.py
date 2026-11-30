@@ -237,6 +237,22 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(other.hosts):
                 self.assertEqual(names([wild, balancer("b", other)]), found)
 
+    def test_a_question_mark_takes_the_hosts_it_fits(self) -> None:
+        """It stands for one character, so a host of three letters isn't among them."""
+        wild = balancer("a", listener("??.com", whole=frozenset()))
+        for other, found in (
+            (listener("ab.com"), [["a", "b"]]),
+            (listener("ab.com", whole=frozenset()), []),
+            (listener("abc.com", whole=frozenset()), [["a", "b"]]),
+            (listener("a?.com", whole=frozenset()), []),
+        ):
+            with self.subTest(other.hosts):
+                self.assertEqual(names([wild, balancer("b", other)]), found)
+
+    def test_one_that_does_not_listen(self) -> None:
+        """It gets no request and costs its fee: 0.0225 x 730 = $16.425."""
+        self.assertAlmostEqual(month(balancer("a"), balancer("b", listener("b.com"), requests=None)), 16.425)
+
     def test_no_order_serves_two_that_must_both_come_first(self) -> None:
         """Each has a host the other's wildcard fits, on one port, or on two: whichever came last would lose it."""
         one = balancer("a", listener("shop.example.com", "*.example.org"))
@@ -439,17 +455,24 @@ class SavingTest(unittest.TestCase):
         )
 
     def test_each_region_has_its_quotas_and_prices(self) -> None:
-        """One region takes 1 rule a load balancer, so its two stay; the other's fee is $0.10 an hour: $73 a month."""
+        """One region's fee is $0.10 an hour: $73 a month. One takes 1 rule a load balancer, so its two stay.
+
+        In the third, two with 6 rules and 3,600,000 requests an hour each are tried on 2 more, 4 units of $0.008:
+        (0.10 - 0.032) x 730 = $49.64. At the first one's prices they would stay: 4 x 0.03 = $0.12 is over the fee.
+        """
         two = tuple(balancer(name, listener(f"{name}.com")) for name in "ab")
+        busy = tuple(balancer(name, listener(f"{name}.com", rules=6), requests=3600000.0) for name in "cd")
         regions = [
+            RegionBalancers(two, LIMITS, BalancerRate(hour=0.10, unit=0.03)),
             RegionBalancers(two, replace(LIMITS, rules=1), RATE),
-            RegionBalancers(two, LIMITS, BalancerRate(hour=0.10, unit=0.008)),
+            RegionBalancers(busy, LIMITS, BalancerRate(hour=0.10, unit=0.008)),
         ]
         (saving,) = shared_balancers(regions, ()).savings
         self.assertEqual(
-            [(item.name, round(item.dollars, 4)) for item in saving.items], [("web/a", 36.5), ("web/b", 36.5)]
+            [(item.name, round(item.dollars, 4)) for item in saving.items],
+            [("web/a", 36.5), ("web/b", 36.5), ("web/c", 24.82), ("web/d", 24.82)],
         )
-        self.assertEqual(saving.month, 73)
+        self.assertEqual(saving.month, 123)
 
     def test_what_was_not_read_is_named_with_nothing_to_save_too(self) -> None:
         """The row then has no items, and says what isn't in it; with neither there is no row."""

@@ -511,6 +511,18 @@ class AwsBalancersTest(CloudTestCase):
         other.listener["DefaultActions"] = forward
         self.assertEqual(self.names(one, other), [])
 
+    def test_two_that_redirect_every_request_to_the_same_place(self) -> None:
+        """Each answers any host, and they share only where all of them are sent to the same place."""
+        for port, found in (("443", ["web/a", "web/b"]), ("8443", [])):
+            with self.subTest(port):
+                one, other = Alb("a"), Alb("b")
+                for alb, to in ((one, "443"), (other, port)):
+                    alb.rules = []
+                    alb.listener["Port"], alb.listener["Protocol"] = 80, "HTTP"
+                    config = {"Protocol": "HTTPS", "Port": to, "StatusCode": "HTTP_301"}
+                    alb.listener["DefaultActions"] = [{"Type": "redirect", "RedirectConfig": config}]
+                self.assertEqual(self.names(one, other), found)
+
     def test_a_wildcard_is_not_whole(self) -> None:
         """A host of the other's that fits it would lose the requests it has no rule for, or those it has one for."""
         one, part = Alb("a"), Alb("b")
