@@ -172,17 +172,15 @@ class KubernetesAssessment:
         """Price each machine type, and each candidate, once per region and capacity, a few at a time.
 
         A type bought at the regular price is priced at spot too, for step 6. Each region's price list is read first,
-        in as few calls as it allows. A price list that can't be read is named once for each cloud.
+        once. A price list that can't be read is named once for each cloud.
         """
         found: Set[PriceKey] = set()
         for each in assessed:
             found |= price_keys(each) | candidate_keys(each.cluster, planned.get(each.cluster, {}))
         found |= {(key[0], key[1], key[2], Capacity.SPOT) for key in found if key[3] is Capacity.REGULAR}
         keys = sorted(found, key=lambda key: (key[0], key[1], key[2], key[3].value))
-        regions: Dict[Tuple[str, str], Set[str]] = {}
-        for cloud, region, machine_type, _ in keys:
-            regions.setdefault((cloud, region), set()).add(machine_type)
-        parallel(self._read_prices, sorted(regions.items()), self._console.progress("price lists"))
+        regions = sorted({(cloud, region) for cloud, region, _, _ in keys})
+        parallel(self._read_prices, regions, self._console.progress("price lists"))
         results = parallel(self._hourly, keys, self._console.progress("machine prices"))
         prices: Dict[PriceKey, Price] = {}
         unreadable: Dict[str, List[str]] = {}
@@ -199,10 +197,10 @@ class KubernetesAssessment:
                 self._console.line(f"Machine list prices: {min(unreadable[cloud])}")
         return prices
 
-    def _read_prices(self, item: Tuple[Tuple[str, str], Set[str]]) -> None:
-        """Read one region's prices for its machine types; a failure is kept for hourly to raise."""
-        (cloud, region), machine_types = item
-        self._clouds[cloud].prices.read(region, machine_types)
+    def _read_prices(self, key: Tuple[str, str]) -> None:
+        """Read one region's price list; a failure is kept for hourly to raise."""
+        cloud, region = key
+        self._clouds[cloud].prices.read(region)
 
     def _hourly(self, key: PriceKey) -> float:
         """Give one machine type's hourly list price in a region, bought one way."""

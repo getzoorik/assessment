@@ -82,7 +82,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **Machine types,** for each region with a node pool whose type may change (step 3), without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk and Ultra Disk support, data-disk slots and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, GPUs, network interfaces and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
 
-**Machine prices,** for today's machines and the types step 3 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`.
+**Machine prices,** each region's list, for today's machines and the types step 3 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`.
 
 ### Disks
 
@@ -174,7 +174,7 @@ Nothing. There is no upload and no telemetry, and you send the report yourself. 
 
 - your clusters;
 - your Azure and AWS APIs, through `az` and `aws`;
-- the public Azure price list, which receives a region and the machine types or disk products it looks up;
+- the public Azure price list, which receives a region, and whether the run looks up machines or managed disks there;
 - the AWS Price List API, through `aws`, which receives a region code for each lookup.
 
 ## What it writes

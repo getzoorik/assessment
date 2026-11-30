@@ -1,24 +1,21 @@
 """Machine list prices per hour: Azure's retail prices, and AWS's Price List and spot price history.
 
-The rule for every machine type is the lowest positive price the price list gives it. A spot price on AWS is the
-average, over the region's zones, of each zone's latest price; the region's spot price history is read once.
+The rule for every machine type is the lowest positive price the price list gives it. Each region's list is read
+once, and so is its spot price history on AWS, where a spot price is the average, over the region's zones, of each
+zone's latest price.
 """
 
-import threading
-from dataclasses import dataclass
 from enum import Enum
-from typing import Collection, Dict, List, Protocol, Tuple, Union
+from typing import Dict, List, Protocol, Tuple
 
 from zoorik.cloud.aws import AwsCli
-from zoorik.errors import AssessmentError, PriceNotFound
+from zoorik.errors import PriceNotFound
 from zoorik.pricing.retail import RetailItem, retail_items
 from zoorik.system.clock import Clock
 from zoorik.system.http import HttpClient
 from zoorik.system.memo import Memo
 
 HOURS_PER_MONTH = 730
-# Machine types asked for in one retail prices query, which keeps its URL short.
-SKU_BATCH = 20
 # A Linux machine on shared hardware with no software in its price, as the Price List names it.
 ON_DEMAND_TERMS = (
     ("operatingSystem", "Linux"),
@@ -39,22 +36,11 @@ class Capacity(Enum):
 class MachinePrices(Protocol):
     """A cloud's machine list prices."""
 
-    def read(self, region: str, machine_types: Collection[str]) -> None:
-        """Read ahead the prices hourly gives for machine_types in region, in as few calls as the price list allows.
-
-        A failure is kept, and hourly raises it for each machine type it covers.
-        """
+    def read(self, region: str) -> None:
+        """Read the region's price list ahead of hourly; a failure is kept, and hourly raises it for each type."""
 
     def hourly(self, region: str, machine_type: str, capacity: Capacity) -> float:
         """Give the machine type's hourly list price; PriceNotFound when the price list has none."""
-
-
-@dataclass(frozen=True)
-class Meters:
-    """The hourly Linux prices one Azure machine type has in a region, regular and spot."""
-
-    regular: Tuple[float, ...]
-    spot: Tuple[float, ...]
 
 
 def missing(machine_type: str, region: str, capacity: Capacity) -> PriceNotFound:
@@ -71,54 +57,37 @@ def linux_hourly(item: RetailItem) -> bool:
 
 
 class AzureMachinePrices:
-    """Azure's machine prices, from the Azure Retail Prices API, read SKU_BATCH machine types at a time."""
+    """Azure's machine prices: each region's list in the Azure Retail Prices API, read once."""
 
     def __init__(self, http: HttpClient) -> None:
         """Read prices through http."""
         self._http = http
-        self._lock = threading.Lock()
-        self._meters: Dict[Tuple[str, str], Union[Meters, AssessmentError]] = {}
+        self._regions: Memo[str, Dict[Tuple[str, Capacity], float]] = Memo(self._read_region)
 
-    def read(self, region: str, machine_types: Collection[str]) -> None:
-        """Read the meters of the machine types not read yet; a failed batch is kept for each of its types."""
-        with self._lock:
-            unread = sorted({kind for kind in machine_types if (region, kind) not in self._meters})
-        for start in range(0, len(unread), SKU_BATCH):
-            batch = unread[start : start + SKU_BATCH]
-            found = self._batch(region, batch)
-            with self._lock:
-                for kind in batch:
-                    self._meters[(region, kind)] = found if isinstance(found, AssessmentError) else found[kind]
+    def read(self, region: str) -> None:
+        """Read the region's list, which holds every machine type at its regular price and at spot."""
+        self._regions.fill(region)
 
     def hourly(self, region: str, machine_type: str, capacity: Capacity) -> float:
-        """Give the lowest regular or spot meter of the machine type."""
-        self.read(region, [machine_type])
-        with self._lock:
-            meters = self._meters[(region, machine_type)]
-        if isinstance(meters, AssessmentError):
-            raise type(meters)(str(meters))
-        prices = meters.spot if capacity is Capacity.SPOT else meters.regular
-        if not prices:
+        """Give the machine type's lowest regular or spot price, whichever case its name is written in."""
+        price = self._regions.get(region).get((machine_type.lower(), capacity))
+        if price is None:
             raise missing(machine_type, region, capacity)
-        return min(prices)
+        return price
 
-    def _batch(self, region: str, batch: List[str]) -> Union[Dict[str, Meters], AssessmentError]:
-        """Read the meters of a batch of machine types in one query, or the failure that stopped the read."""
-        skus = " or ".join(f"armSkuName eq '{kind}'" for kind in batch)
-        query = (
-            f"armRegionName eq '{region}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption' "
-            f"and ({skus})"
-        )
-        try:
-            items = retail_items(self._http, query)
-        except AssessmentError as error:
-            return error
-        regular: Dict[str, List[float]] = {kind: [] for kind in batch}
-        spot: Dict[str, List[float]] = {kind: [] for kind in batch}
-        for item in items:
-            if item.sku in regular and linux_hourly(item):
-                (spot if item.meter.endswith("Spot") else regular)[item.sku].append(item.price)
-        return {kind: Meters(tuple(regular[kind]), tuple(spot[kind])) for kind in batch}
+    def _read_region(self, region: str) -> Dict[Tuple[str, Capacity], float]:
+        """Read the lowest price of every machine type in the region, regular and spot, by its name in lowercase.
+
+        The filter names no machine type: the API refuses one of more than 20 comparisons, and compares with case.
+        """
+        query = f"armRegionName eq '{region}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption'"
+        lowest: Dict[Tuple[str, Capacity], float] = {}
+        for item in retail_items(self._http, query):
+            if linux_hourly(item):
+                capacity = Capacity.SPOT if item.meter.endswith("Spot") else Capacity.REGULAR
+                key = (item.sku.lower(), capacity)
+                lowest[key] = min(item.price, lowest.get(key, item.price))
+        return lowest
 
 
 class AwsMachinePrices:
@@ -131,7 +100,7 @@ class AwsMachinePrices:
         self._regular: Memo[str, Dict[str, float]] = Memo(self._read_region)
         self._spot: Memo[str, Dict[str, float]] = Memo(self._read_spot)
 
-    def read(self, region: str, machine_types: Collection[str]) -> None:
+    def read(self, region: str) -> None:
         """Read the region's on-demand price list, which holds every machine type; spot prices wait for hourly."""
         self._regular.fill(region)
 

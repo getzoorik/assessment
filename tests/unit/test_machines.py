@@ -5,7 +5,7 @@ import urllib.parse
 from typing import Dict, List
 
 from tests.replay.recording import Call
-from tests.unit.clis import CloudTestCase, PriceServer, answer, aws, failing
+from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, failing
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
@@ -20,13 +20,9 @@ def retail_url(query: str) -> str:
     return RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": query})
 
 
-def vm_query(*skus: str) -> str:
-    """Give the retail prices filter for some machine types of the region."""
-    names = " or ".join(f"armSkuName eq '{sku}'" for sku in skus)
-    return (
-        f"armRegionName eq '{REGION}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption' "
-        f"and ({names})"
-    )
+# The region's list: a filter of three comparisons, since the API refuses one of more than 20.
+QUERY = f"armRegionName eq '{REGION}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption'"
+URL = retail_url(QUERY)
 
 
 def item(sku: str, meter: str, price: float, product: str = "Virtual Machines Dsv5 Series") -> Dict[str, object]:
@@ -45,8 +41,8 @@ def item(sku: str, meter: str, price: float, product: str = "Virtual Machines Ds
 class AzureMachinePricesTest(CloudTestCase):
     """AzureMachinePrices."""
 
-    def test_regular_and_spot_meters_come_in_one_query_per_batch(self) -> None:
-        """Two machine types are read in one query; each capacity's price is its lowest positive Linux meter."""
+    def test_a_regions_list_is_read_once_for_every_type(self) -> None:
+        """One fetch prices every type; each capacity's price is its lowest positive Linux meter."""
         items = [
             item("Standard_D2s_v5", "D2s v5", 0.101),
             item("Standard_D2s_v5", "D2s v5", 0.096),
@@ -57,48 +53,59 @@ class AzureMachinePricesTest(CloudTestCase):
             {**item("Standard_D2s_v5", "D2s v5", 0.05), "unitOfMeasure": "1/Month"},
             item("Standard_D4s_v5", "D4s v5", 0.192),
         ]
-        server = PriceServer({retail_url(vm_query("Standard_D2s_v5", "Standard_D4s_v5")): {"Items": items}})
+        server = PriceServer({URL: {"Items": items}})
         prices = AzureMachinePrices(server)
-        prices.read(REGION, ["Standard_D4s_v5", "Standard_D2s_v5"])
+        prices.read(REGION)
         self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
         self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.SPOT), 0.0192)
         self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR), 0.192)
         with self.assertRaisesRegex(PriceNotFound, r"^no spot price for Standard_D4s_v5 in westeurope$"):
             prices.hourly(REGION, "Standard_D4s_v5", Capacity.SPOT)
-        self.assertEqual(len(server.urls), 1)
+        self.assertEqual(server.urls, [URL])
+
+    def test_a_machine_type_is_found_in_any_case(self) -> None:
+        """A node's label may write its type in another case than the price list; a reason writes it as the label."""
+        server = PriceServer({URL: {"Items": [item("Standard_D2s_v5", "D2s v5", 0.096)]}})
+        prices = AzureMachinePrices(server)
+        self.assertEqual(prices.hourly(REGION, "standard_d2S_V5", Capacity.REGULAR), 0.096)
+        with self.assertRaisesRegex(PriceNotFound, r"^no list price for STANDARD_Z1 in westeurope$"):
+            prices.hourly(REGION, "STANDARD_Z1", Capacity.REGULAR)
 
     def test_a_machine_type_with_no_price_is_not_found(self) -> None:
         """A type the price list doesn't price raises PriceNotFound."""
-        server = PriceServer({retail_url(vm_query("Standard_Z1")): {"Items": []}})
+        server = PriceServer({URL: {"Items": []}})
         with self.assertRaisesRegex(PriceNotFound, r"^no list price for Standard_Z1 in westeurope$"):
             AzureMachinePrices(server).hourly(REGION, "Standard_Z1", Capacity.REGULAR)
 
-    def test_types_go_20_to_a_query_and_pages_are_followed(self) -> None:
-        """21 types take two queries, and a page's next link is followed."""
-        skus = sorted(f"Standard_D{number}" for number in range(21))
-        next_page = retail_url(vm_query(*skus[:20])) + "&%24skip=100"
-        server = PriceServer(
-            {
-                retail_url(vm_query(*skus[:20])): {"Items": [], "NextPageLink": next_page},
-                next_page: {"Items": [item(skus[0], "D0", 0.5)], "NextPageLink": None},
-                retail_url(vm_query(skus[20])): {"Items": []},
-            }
-        )
+    def test_every_page_of_the_list_is_read(self) -> None:
+        """A page's next link is followed, and a type's price is the lowest of all pages."""
+        second, third = URL + "&$skip=1000", URL + "&$skip=2000"
+        pages: Dict[str, Page] = {
+            URL: {"Items": [item("Standard_D2s_v5", "D2s v5", 0.101)], "NextPageLink": second},
+            second: {"Items": [item("Standard_D2s_v5", "D2s v5", 0.096)], "NextPageLink": third},
+            third: {"Items": [item("Standard_D4s_v5", "D4s v5", 0.192)], "NextPageLink": None},
+        }
+        server = PriceServer(pages)
         prices = AzureMachinePrices(server)
-        prices.read(REGION, skus)
-        self.assertEqual(prices.hourly(REGION, skus[0], Capacity.REGULAR), 0.5)
-        self.assertEqual(len(server.urls), 3)
+        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR), 0.096)
+        self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR), 0.192)
+        self.assertEqual(server.urls, [URL, second, third])
 
-    def test_a_failed_batch_is_kept_for_each_of_its_types(self) -> None:
-        """A batch whose read failed raises that failure for each of its types, and is not read again."""
+    def test_a_failure_is_raised_for_every_type_of_the_region(self) -> None:
+        """A list whose read failed is kept, not raised, by the read ahead; every type raises it, and none reads again.
+
+        Another region's types have their prices.
+        """
         failure = PriceListUnreachable("the public price list (prices.azure.com) is not reachable")
-        server = PriceServer({retail_url(vm_query("Standard_D2s_v5", "Standard_D4s_v5")): failure})
+        north = retail_url(QUERY.replace(REGION, "northeurope"))
+        server = PriceServer({URL: failure, north: {"Items": [item("Standard_D2s_v5", "D2s v5", 0.1)]}})
         prices = AzureMachinePrices(server)
-        prices.read(REGION, ["Standard_D2s_v5", "Standard_D4s_v5"])
+        prices.read(REGION)
         for sku in ("Standard_D2s_v5", "Standard_D4s_v5", "Standard_D2s_v5"):
             with self.assertRaisesRegex(PriceListUnreachable, "is not reachable"):
                 prices.hourly(REGION, sku, Capacity.REGULAR)
-        self.assertEqual(len(server.urls), 1)
+        self.assertEqual(prices.hourly("northeurope", "Standard_D2s_v5", Capacity.REGULAR), 0.1)
+        self.assertEqual(server.urls, [URL, north])
 
     def test_a_month_is_730_hours(self) -> None:
         """A month of list price is 730 hours of it."""
@@ -169,7 +176,7 @@ class AwsMachinePricesTest(CloudTestCase):
         price_list = [product("m5.large", "0.1100000000", "0.0000000000"), product("m5.large", "0.1070000000")]
         price_list += [product("m5.xlarge", "0.2140000000"), product("t3.nano", "0.0000000000")]
         prices = self.prices([answer(PRICE_LIST, {"PriceList": price_list})])
-        prices.read("eu-west-1", ["m5.large", "m5.xlarge"])
+        prices.read("eu-west-1")
         self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR), 0.107)
         self.assertEqual(prices.hourly("eu-west-1", "m5.xlarge", Capacity.REGULAR), 0.214)
         with self.assertRaisesRegex(PriceNotFound, r"^no list price for t3.nano in eu-west-1$"):
@@ -180,7 +187,7 @@ class AwsMachinePricesTest(CloudTestCase):
         """A failed Price List read is kept, not raised, by the read ahead; each price of the region raises it."""
         denied = "An error occurred (AccessDeniedException) when calling the GetProducts operation"
         prices = self.prices([failing(PRICE_LIST, denied)])
-        prices.read("eu-west-1", ["m5.large"])
+        prices.read("eu-west-1")
         for machine_type in ("m5.large", "m5.xlarge"):
             with self.assertRaisesRegex(AccessDenied, "^access denied$"):
                 prices.hourly("eu-west-1", machine_type, Capacity.REGULAR)
