@@ -5,10 +5,12 @@ import os
 from datetime import datetime, timezone
 from typing import Dict, List, Sequence
 
+from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.cloud.aws import (
     EC2_PRICES,
     INSTANCE_TYPES_TIMEOUT,
+    METRIC_TOTALS,
     PRICE_LIST_TIMEOUT,
     AttachedVolume,
     AwsCli,
@@ -18,6 +20,8 @@ from zoorik.cloud.aws import (
     Ec2Instance,
     EksCluster,
     Invocation,
+    MetricQuery,
+    MetricTotals,
     PriceDimension,
     SpotPrice,
 )
@@ -586,3 +590,124 @@ class MetricsAndPricesTest(CloudTestCase):
         cli.volumes("eu-west-1")
         for argv in runner.argvs:
             self.assertIn("--region", argv)
+
+
+class UnusedTest(CloudTestCase):
+    """What may be charged for though nothing uses it."""
+
+    def test_each_list_is_read_as_its_records(self) -> None:
+        """Each kind has a command of its own, and a key its records are under."""
+        for command, key, read in (
+            (("ec2", "describe-addresses"), "Addresses", AwsCli.addresses),
+            (("elbv2", "describe-load-balancers"), "LoadBalancers", AwsCli.balancers),
+            (("elb", "describe-load-balancers"), "LoadBalancerDescriptions", AwsCli.classic_balancers),
+            (("ec2", "describe-nat-gateways"), "NatGateways", AwsCli.nat_gateways),
+            (("ec2", "describe-route-tables"), "RouteTables", AwsCli.route_tables),
+            (("ec2", "describe-capacity-reservations"), "CapacityReservations", AwsCli.capacity_reservations),
+        ):
+            with self.subTest(command):
+                argv = aws(*command, "--region", "eu-west-1")
+                host, _ = self.host([answer(argv, {key: [{"Name": "one"}, {"Name": "two"}]})])
+                records = read(AwsCli(host, StartedCommands()), "eu-west-1")
+                self.assertEqual([record.text("Name") for record in records], ["one", "two"])
+
+    def test_the_keys_of_a_vpn_connections_tunnels_are_never_kept(self) -> None:
+        """AWS gives them with the connection, so only the fields that are used are taken from its answer."""
+        fields = "{VpnConnectionId: VpnConnectionId, State: State, VpnConcentratorId: VpnConcentratorId}"
+        query = f"{{VpnConnections: VpnConnections[].{fields}}}"
+        argv = aws("ec2", "describe-vpn-connections", "--query", query, "--region", "eu-west-1")
+        host, _ = self.host([answer(argv, {"VpnConnections": [{"VpnConnectionId": "vpn-1"}]})])
+        (record,) = AwsCli(host, StartedCommands()).vpn_connections("eu-west-1")
+        self.assertEqual(record.text("VpnConnectionId"), "vpn-1")
+
+
+class MetricTotalsTest(CloudTestCase):
+    """What a metric's hours add up to."""
+
+    WINDOW = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
+
+    def query(self, number: int) -> MetricQuery:
+        """Make the query of a VPN connection's tunnels."""
+        return MetricQuery("AWS/VPN", "TunnelState", "VpnId", f"vpn-{number}", "Maximum")
+
+    def call(self, numbers: range, results: Sequence[Dict[str, object]]) -> Call:
+        """Make the GetMetricData call that asks for connections' tunnels, and its answer."""
+        queries = [
+            {
+                "Id": f"m{place}",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/VPN",
+                        "MetricName": "TunnelState",
+                        "Dimensions": [{"Name": "VpnId", "Value": f"vpn-{number}"}],
+                    },
+                    "Period": 3600,
+                    "Stat": "Maximum",
+                },
+            }
+            for place, number in enumerate(numbers)
+        ]
+        asked = ("cloudwatch", "get-metric-data", "--metric-data-queries", json.dumps(queries))
+        window = ("--start-time", "2026-01-04T09:00:00Z", "--end-time", "2026-01-05T09:00:00Z")
+        argv = aws(*asked, *window, "--query", METRIC_TOTALS, "--region", "eu-west-1")
+        return answer(argv, {"MetricDataResults": list(results)})
+
+    def totals(self, calls: Sequence[Call], queries: int) -> List[object]:
+        """Read so many connections' tunnels through calls; a failure comes as its text."""
+        host, _ = self.host(calls)
+        asked = [self.query(number) for number in range(queries)]
+        found = AwsCli(host, StartedCommands()).metric_totals("eu-west-1", asked, self.WINDOW)
+        return [each if isinstance(each, MetricTotals) else str(each) for each in found]
+
+    def test_each_metric_has_its_own_totals(self) -> None:
+        """CloudWatch may give them in another order than they were asked."""
+        results: List[Dict[str, object]] = [
+            {"Id": "m1", "StatusCode": "Complete", "Hours": 24, "Sum": 30.0, "Least": 1.0},
+            {"Id": "m0", "StatusCode": "Complete", "Hours": 24, "Sum": 0.0, "Least": 0.0},
+        ]
+        totals = self.totals([self.call(range(2), results)], 2)
+        self.assertEqual(totals, [MetricTotals(24, 0.0, 0.0), MetricTotals(24, 30.0, 1.0)])
+
+    def test_the_pages_of_a_metric_add_up(self) -> None:
+        """Twenty hours and four, whose lowest figures are 2 and 1: 24 hours, 40 + 6 = 46, and 1."""
+        results: List[Dict[str, object]] = [
+            {"Id": "m0", "StatusCode": "PartialData", "Hours": 20, "Sum": 40.0, "Least": 2.0},
+            {"Id": "m0", "StatusCode": "Complete", "Hours": 4, "Sum": 6.0, "Least": 1.0},
+            {"Id": "m0", "StatusCode": "Complete", "Hours": 0, "Sum": 0, "Least": None},
+        ]
+        self.assertEqual(self.totals([self.call(range(1), results)], 1), [MetricTotals(24, 46.0, 1.0)])
+
+    def test_a_metric_with_no_figures_has_none(self) -> None:
+        """Nothing was reported in any hour."""
+        results: List[Dict[str, object]] = [{"Id": "m0", "StatusCode": "Complete", "Hours": 0, "Sum": 0, "Least": None}]
+        self.assertEqual(self.totals([self.call(range(1), results)], 1), [MetricTotals(0, 0.0, 0.0)])
+
+    def test_a_metric_that_is_not_given_fails_alone(self) -> None:
+        """One is refused, one has no answer, and one is read."""
+        results: List[Dict[str, object]] = [
+            {"Id": "m0", "StatusCode": "Forbidden", "Hours": 0, "Sum": 0, "Least": None},
+            {"Id": "m2", "StatusCode": "Complete", "Hours": 24, "Sum": 24.0, "Least": 1.0},
+            {"Id": "m3", "StatusCode": "InternalError", "Hours": 0, "Sum": 0, "Least": None},
+        ]
+        self.assertEqual(
+            self.totals([self.call(range(4), results)], 4),
+            [
+                "CloudWatch gave no figures (Forbidden)",
+                "CloudWatch gave no figures",
+                MetricTotals(24, 24.0, 1.0),
+                "CloudWatch gave no figures (InternalError)",
+            ],
+        )
+
+    def test_more_metrics_than_a_call_takes_are_asked_in_several(self) -> None:
+        """Fifty in the first call, and the fifty-first in the second, under an id of its own there."""
+        first: List[Dict[str, object]] = [
+            {"Id": f"m{n}", "StatusCode": "Complete", "Hours": 24, "Sum": float(n), "Least": 0.0} for n in range(50)
+        ]
+        last: List[Dict[str, object]] = [{"Id": "m0", "StatusCode": "Complete", "Hours": 24, "Sum": 50.0, "Least": 0.0}]
+        totals = self.totals([self.call(range(50), first), self.call(range(50, 51), last)], 51)
+        self.assertEqual(totals, [MetricTotals(24, float(n), 0.0) for n in range(51)])
+
+    def test_no_metric_asks_nothing(self) -> None:
+        """A region with nothing to ask for makes no call."""
+        self.assertEqual(self.totals([], 0), [])

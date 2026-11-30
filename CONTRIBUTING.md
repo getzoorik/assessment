@@ -63,7 +63,8 @@ zoorik/
                    shares.py, model.py, assessment.py and steps/ (the saving steps, in order)
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
                    inside a VM), pools.py, model.py and assessment.py
-  account/         the account part: unused.py and azure_unused.py (what is charged for though nothing uses it)
+  account/         the account part: unused.py, azure_unused.py and aws_unused.py (what is charged for though nothing
+                   uses it)
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py

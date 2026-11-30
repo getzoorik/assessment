@@ -8,7 +8,7 @@ documents that it may leave it out. A machine, disk or price of a list that can'
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
 from zoorik.cloud.fields import Listed, Record, listed, parse_json, texts_of
@@ -78,6 +78,20 @@ SSM_EXECUTION_SECONDS = 120
 SSM_DELIVERY_SECONDS = 300
 # CloudWatch figures are read per hour.
 CLOUDWATCH_PERIOD = 3600
+# The figures of so many metrics are read in one call: more make a command longer than Windows takes.
+METRICS_A_CALL = 50
+# Of each metric's figures only these are kept: how many there are, their sum and the lowest.
+METRIC_TOTALS = (
+    "{MetricDataResults: MetricDataResults[]"
+    ".{Id: Id, StatusCode: StatusCode, Hours: length(Values), Sum: sum(Values), Least: min(Values)}}"
+)
+# How CloudWatch says it couldn't read a metric.
+METRIC_FAILED = ("InternalError", "Forbidden")
+# What is kept of a VPN connection: its whole record holds the keys of its tunnels.
+VPN_FIELDS = (
+    "{VpnConnections: VpnConnections[]"
+    ".{VpnConnectionId: VpnConnectionId, State: State, VpnConcentratorId: VpnConcentratorId}}"
+)
 SPOT_PRODUCT = "Linux/UNIX"
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
@@ -187,6 +201,28 @@ class Datapoint:
     stamp: str
     # None for an hour with no data.
     maximum: Optional[float]
+
+
+@dataclass(frozen=True)
+class MetricQuery:
+    """A CloudWatch metric of one resource, and the statistic to read of each hour."""
+
+    namespace: str
+    name: str
+    # The dimension that names the resource, and the resource's name in it.
+    dimension: str
+    value: str
+    # Such as Sum or Minimum.
+    stat: str
+
+
+@dataclass(frozen=True)
+class MetricTotals:
+    """What a metric's hours add up to: those that have a figure, the figures' sum, and the lowest (0 for none)."""
+
+    hours: int
+    sum: float
+    least: float
 
 
 @dataclass(frozen=True)
@@ -399,6 +435,56 @@ class AwsCli:
         unknown = {entry.record.known_text("InstanceType") for entry in history.unreadable}
         return [price for price in history.read if price.machine_type not in unknown]
 
+    def addresses(self, region: str) -> List[Record]:
+        """Read a region's Elastic IP addresses, as AWS gives them."""
+        return self._records(region, "Addresses", "ec2", "describe-addresses")
+
+    def balancers(self, region: str) -> List[Record]:
+        """Read a region's Application, Network and Gateway Load Balancers, as AWS gives them."""
+        return self._records(region, "LoadBalancers", "elbv2", "describe-load-balancers")
+
+    def classic_balancers(self, region: str) -> List[Record]:
+        """Read a region's Classic Load Balancers, as AWS gives them."""
+        return self._records(region, "LoadBalancerDescriptions", "elb", "describe-load-balancers")
+
+    def nat_gateways(self, region: str) -> List[Record]:
+        """Read a region's NAT gateways, as AWS gives them."""
+        return self._records(region, "NatGateways", "ec2", "describe-nat-gateways")
+
+    def route_tables(self, region: str) -> List[Record]:
+        """Read a region's route tables, as AWS gives them."""
+        return self._records(region, "RouteTables", "ec2", "describe-route-tables")
+
+    def vpn_connections(self, region: str) -> List[Record]:
+        """Read VPN_FIELDS of each of a region's Site-to-Site VPN connections."""
+        return self._records(region, "VpnConnections", "ec2", "describe-vpn-connections", "--query", VPN_FIELDS)
+
+    def capacity_reservations(self, region: str) -> List[Record]:
+        """Read a region's capacity reservations, as AWS gives them."""
+        return self._records(region, "CapacityReservations", "ec2", "describe-capacity-reservations")
+
+    def metric_totals(
+        self, region: str, queries: Sequence[MetricQuery], window: Window
+    ) -> List[Union[MetricTotals, AssessmentError]]:
+        """Read what each metric's hours of the window add up to, or why CloudWatch couldn't read it, in order."""
+        found: List[Union[MetricTotals, AssessmentError]] = []
+        for start in range(0, len(queries), METRICS_A_CALL):
+            part = {f"m{n}": query for n, query in enumerate(queries[start : start + METRICS_A_CALL])}
+            written = json.dumps([_metric_query(name, query) for name, query in part.items()])
+            argv = ["aws", "cloudwatch", "get-metric-data", "--metric-data-queries", written]
+            argv += ["--start-time", utc_text(window.start), "--end-time", utc_text(window.end)]
+            answer = self._cli.read([*argv, "--query", METRIC_TOTALS, "--region", region])
+            results: Dict[str, List[Record]] = {}
+            for result in Record(answer, "aws cloudwatch get-metric-data").records("MetricDataResults"):
+                results.setdefault(result.text("Id"), []).append(result)
+            found += [_metric_totals(results.get(name, [])) for name in part]
+        return found
+
+    def _records(self, region: str, key: str, *command: str) -> List[Record]:
+        """Read the records that key holds in the answer of an aws command in a region."""
+        answer = self._cli.read(["aws", *command, "--region", region])
+        return Record(answer, f"aws {command[0]} {command[1]}").records(key)
+
     def _read_cluster_names(self, region: str) -> Tuple[str, ...]:
         """Read the names of a region's EKS clusters."""
         answer = self._cli.read(["aws", "eks", "list-clusters", "--region", region])
@@ -515,6 +601,32 @@ def _spot_price(record: Record) -> SpotPrice:
         zone=record.text("AvailabilityZone"),
         price=_decimal(record, "SpotPrice"),
         stamp=record.text("Timestamp"),
+    )
+
+
+def _metric_query(name: str, query: MetricQuery) -> Dict[str, object]:
+    """Write a metric's query as GetMetricData takes it, with its name in the call."""
+    metric = {
+        "Namespace": query.namespace,
+        "MetricName": query.name,
+        "Dimensions": [{"Name": query.dimension, "Value": query.value}],
+    }
+    stat = {"Metric": metric, "Period": CLOUDWATCH_PERIOD, "Stat": query.stat}
+    return {"Id": name, "MetricStat": stat}
+
+
+def _metric_totals(results: Sequence[Record]) -> Union[MetricTotals, AssessmentError]:
+    """Add up a metric's results, one for each page that holds some of its hours; with no result, it wasn't read."""
+    for result in results:
+        status = result.text("StatusCode")
+        if status in METRIC_FAILED:
+            return CommandFailed(f"CloudWatch gave no figures ({status})")
+    if not results:
+        return CommandFailed("CloudWatch gave no figures")
+    return MetricTotals(
+        hours=sum(result.integer("Hours") for result in results),
+        sum=sum(result.number("Sum") for result in results),
+        least=min((result.number("Least") for result in results if result.integer("Hours")), default=0.0),
     )
 
 

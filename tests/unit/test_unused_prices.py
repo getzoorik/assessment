@@ -1,20 +1,28 @@
 """The hourly list prices of resources that nothing uses."""
 
+import json
 import unittest
 import urllib.parse
-from typing import Dict, List, Tuple
+from typing import Dict, List, Sequence, Tuple
 
-from tests.unit.clis import Page, PriceServer
-from zoorik.errors import PriceListUnreachable, PriceNotFound
+from tests.replay.recording import Call
+from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, failing
+from zoorik.cloud.aws import AwsCli
+from zoorik.cloud.started import StartedCommands
+from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 from zoorik.pricing.unused_prices import (
     ADDRESSES,
     APP_SERVICE,
     BALANCERS,
+    ELB_PRICES,
     FIREWALLS,
     FUNCTIONS,
     MACHINES,
     NAT_GATEWAYS,
+    VPC_PRICES,
+    AwsMeter,
+    AwsUnusedPrices,
     AzureMeter,
     AzureUnusedPrices,
 )
@@ -177,6 +185,82 @@ class AzureUnusedPricesTest(unittest.TestCase):
         prices, _ = self.prices({url("westeurope", ADDRESSES): PriceListUnreachable("the price list is unreachable")})
         with self.assertRaisesRegex(PriceListUnreachable, "the price list is unreachable"):
             prices.hourly("westeurope", ADDRESS)
+
+
+BALANCER = AwsMeter(ELB_PRICES, (("operation", "LoadBalancing:Application"),), "LoadBalancerUsage")
+
+
+def products_argv(service: str, *terms: Tuple[str, str]) -> List[str]:
+    """Give the Price List command for a service's products of eu-west-1 that match terms."""
+    filters = [{"Type": "TERM_MATCH", "Field": f, "Value": v} for f, v in (("regionCode", "eu-west-1"), *terms)]
+    listed = ("pricing", "get-products", "--service-code", service, "--format-version", "aws_v1")
+    return aws(*listed, "--filters", json.dumps(filters), "--region", "us-east-1")
+
+
+def product(usage: str, *prices: str, unit: str = "Hrs") -> str:
+    """Make one Price List product of a usage type with its on-demand prices, as the text the Price List gives."""
+    dimensions = {f"d{n}": {"unit": unit, "pricePerUnit": {"USD": price}} for n, price in enumerate(prices)}
+    terms = {"OnDemand": {"term": {"priceDimensions": dimensions}}}
+    return json.dumps({"product": {"attributes": {"usagetype": usage}}, "terms": terms})
+
+
+class AwsUnusedPricesTest(CloudTestCase):
+    """AwsUnusedPrices."""
+
+    def prices(self, call: Call) -> AwsUnusedPrices:
+        """Give the prices that call answers with."""
+        host, _ = self.host([call])
+        return AwsUnusedPrices(AwsCli(host, StartedCommands()))
+
+    def of(self, products: Sequence[str]) -> float:
+        """Give a load balancer's price where its list has products."""
+        call = answer(products_argv(ELB_PRICES, ("operation", "LoadBalancing:Application")), {"PriceList": products})
+        return self.prices(call).hourly("eu-west-1", BALANCER)
+
+    def test_the_price_is_the_one_of_its_usage_type_in_the_region(self) -> None:
+        """A usage type opens with its region, or with nothing in us-east-1."""
+        for usage in "EU-LoadBalancerUsage", "APS3-LoadBalancerUsage", "LoadBalancerUsage":
+            with self.subTest(usage):
+                self.assertEqual(self.of([product(usage, "0.0252")]), 0.0252)
+
+    def test_other_usage_types_have_prices_of_their_own(self) -> None:
+        """A trust store, the customer's own premises, and what it handles, aren't a load balancer's hours."""
+        others = [
+            product("EU-TS-LoadBalancerUsage", "0.0056"),
+            product("EU-Outposts-LoadBalancerUsage", "0.01"),
+            product("TS-LoadBalancerUsage", "0.005"),
+            product("EU-LCUUsage", "0.008"),
+            product("EU-LoadBalancerUsage:reserved", "0.001"),
+        ]
+        self.assertEqual(self.of([*others, product("EU-LoadBalancerUsage", "0.0252")]), 0.0252)
+        with self.assertRaises(PriceNotFound) as caught:
+            self.of(others)
+        self.assertEqual(str(caught.exception), "no LoadBalancerUsage list price in eu-west-1")
+
+    def test_the_lowest_price_above_zero_by_the_hour_counts(self) -> None:
+        """Free hours, a second rate and a price by the GB stand beside the price: 0, 0.03 and 0.001 beside 0.0252."""
+        usage = "EU-LoadBalancerUsage"
+        products = [product(usage, "0.0000000000", "0.0252", "0.03"), product(usage, "0.001", unit="GB")]
+        self.assertEqual(self.of(products), 0.0252)
+
+    def test_a_price_is_read_once_in_each_region(self) -> None:
+        """The second balancer of the region asks nothing: there is one answer for both."""
+        argv = products_argv(ELB_PRICES, ("operation", "LoadBalancing:Application"))
+        prices = self.prices(answer(argv, {"PriceList": [product("EU-LoadBalancerUsage", "0.0252")]}))
+        self.assertEqual([prices.hourly("eu-west-1", BALANCER) for _ in range(2)], [0.0252, 0.0252])
+
+    def test_a_price_may_have_no_terms_but_its_region(self) -> None:
+        """An idle address is priced by its usage type alone."""
+        argv = products_argv(VPC_PRICES)
+        used, idle = product("EU-PublicIPv4:InUseAddress", "0.004"), product("EU-PublicIPv4:IdleAddress", "0.005")
+        prices = self.prices(answer(argv, {"PriceList": [used, idle]}))
+        self.assertEqual(prices.hourly("eu-west-1", AwsMeter(VPC_PRICES, (), "PublicIPv4:IdleAddress")), 0.005)
+
+    def test_a_list_that_cannot_be_read_prices_nothing(self) -> None:
+        """Its failure is the reason of everything it would price."""
+        denied = failing(products_argv(ELB_PRICES, ("operation", "LoadBalancing:Application")), "AccessDenied")
+        with self.assertRaisesRegex(AccessDenied, "access denied"):
+            self.prices(denied).hourly("eu-west-1", BALANCER)
 
 
 if __name__ == "__main__":

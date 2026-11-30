@@ -112,6 +112,12 @@ What may be charged for though nothing uses it.
 - **Azure Compute:** which VMs are in each reservation of machines. Only their number is kept.
 - **prices.azure.com:** the public list price of each.
 
+**AWS, in each enabled region:**
+- **EC2:** your Elastic IP addresses, NAT gateways, route tables, Site-to-Site VPN connections and capacity reservations. Of a VPN connection it reads only the id, the state and the concentrator, so the keys of its tunnels never reach the run.
+- **Elastic Load Balancing:** your load balancers, of every kind.
+- **CloudWatch:** for each one that may be unused, 14 days of a metric or two, by the hour: ConsumedLCUs and NewConnectionCount or NewFlowCount of a load balancer, HealthyHostCount and UnHealthyHostCount of a Classic Load Balancer, TunnelState of a VPN connection, and AvailableInstanceCount of a capacity reservation. AWS charges $0.01 for each 1,000 metrics asked for.
+- **The AWS Price List API:** the list price of each, through `aws pricing get-products`.
+
 ## What it changes
 
 Apart from the two steps below, the assessment only reads, and it writes only the files under [What it writes](#what-it-writes).
@@ -227,6 +233,7 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 - `ec2:DescribeRegions`;
 - for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
 - for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricStatistics`;
+- for the unused resources, `ec2:DescribeAddresses`, `ec2:DescribeNatGateways`, `ec2:DescribeRouteTables`, `ec2:DescribeVpnConnections`, `ec2:DescribeCapacityReservations`, `elasticloadbalancing:DescribeLoadBalancers` and `cloudwatch:GetMetricData`;
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
 - an EKS access entry for the identity on each cluster.
@@ -384,6 +391,13 @@ A resource that is charged for by the hour though nothing uses it saves its list
   - a running firewall with no rules, neither its own nor those of its policy and the policies that one inherits from, and no DNS proxy;
   - an App Service plan that runs no app and no deployment slot, at the Dev/Test price in a subscription that pays it, where the list has one. A plan in an App Service Environment on hosts of its own isn't charged for;
   - the machines of a reservation that no VM is in, at the machine's list price. A reservation shared with other subscriptions, paid for in advance, scheduled, or used by VMs that don't name it isn't counted, nor is one whose group a scale set uses.
+- **AWS:**
+  - an Elastic IP address that is attached to nothing. The account's own addresses are free;
+  - an Application, Network or Gateway Load Balancer that used no capacity and got no new connection or flow in any hour of 14 days;
+  - a Classic Load Balancer with no instances in any hour of 14 days, made before them;
+  - a NAT gateway that no route of its region leads to and no appliance is attached to;
+  - a Site-to-Site VPN connection whose tunnels were down in every hour of 14 days;
+  - the machines of a capacity reservation that no instance was in at any time of 14 days, at the machine's list price for its platform and tenancy. A reservation that another account owns or pays for, is paid for in advance, on an Outpost, interruptible, committed for longer, or ends by itself within 730 hours isn't counted.
 
 ## What is not in the saving
 
@@ -407,7 +421,8 @@ A resource that is charged for by the hour though nothing uses it saves its list
   - a pool that would cost no less;
   - no group of mounts that can move: each one holds `/`, has a mount with no used space reported, or has a disk with no details, list price or metrics;
 - in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
-- how many unused resources of each kind have no list price or a record that can't be read, and how many reservations of machines are in a group that a scale set uses.
+- each kind of unused resource that couldn't be listed in a region;
+- how many unused resources of each kind have no list price, or a record or metrics that can't be read, and how many reservations of machines are in a group that a scale set uses.
 
 ## Where the figures come from
 
