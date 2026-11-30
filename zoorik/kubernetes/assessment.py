@@ -248,12 +248,11 @@ def candidate_keys(cluster: ClusterId, planned: Planned) -> Set[PriceKey]:
 
 
 def cluster_nodes(reading: Reading) -> ClusterNodes:
-    """Give a cluster as the allocatable rules are checked on it: its nodes and agent pools by name."""
+    """Give a cluster as the allocatable rules are checked on it: its nodes by name."""
     return ClusterNodes(
         cloud=reading.cluster.cloud,
         state=reading.collected.state,
         nodes={node.name: node for node in reading.source.snapshot.nodes},
-        agent_pools={pool.name: pool for pool in reading.source.agent_pools},
     )
 
 

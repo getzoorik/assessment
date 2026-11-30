@@ -9,7 +9,6 @@ from dataclasses import replace
 from typing import Mapping, Optional, Sequence, Tuple, Union
 
 from tests.unit.fleet import TYPE, api_pod, machine, placed, pool, state
-from zoorik.cloud.azure import AgentPool
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.kubectl.objects import Node, PersistentVolume
 from zoorik.kubernetes.allocatable import (
@@ -100,7 +99,7 @@ def aks_cluster(
     second: Optional[Mapping[str, int]] = None,
     volumes: Sequence[PersistentVolume] = (),
 ) -> ClusterNodes:
-    """Give an AKS agent pool apps, maxPods 110, of two D4s v5 nodes at version that report allocatable.
+    """Give an AKS agent pool apps of two D4s v5 nodes at version that report allocatable.
 
     The second node reports second instead, when given. Each node attaches 8 Azure disks, and its pod uses volumes.
     """
@@ -110,8 +109,7 @@ def aks_cluster(
         "m1": Node("m1", {}, (), None, D4S_CAPACITY, allocatable, version),
         "m2": Node("m2", {}, (), None, D4S_CAPACITY, allocatable if second is None else second, version),
     }
-    agent_pool = AgentPool("apps", "User", None, 110)
-    return ClusterNodes(AZURE, state([pool()], machines, pods), nodes, {"apps": agent_pool})
+    return ClusterNodes(AZURE, state([pool()], machines, pods), nodes)
 
 
 def eks_cluster(nodes: Sequence[Tuple[str, Figures]]) -> ClusterNodes:
@@ -129,7 +127,7 @@ def eks_cluster(nodes: Sequence[Tuple[str, Figures]]) -> ClusterNodes:
         each.name: Node(each.name, {}, (), None, capacity, allocatable, EKS_KUBELET)
         for each, (_, (capacity, allocatable)) in zip(machines, nodes)
     }
-    return ClusterNodes(AWS, state([GROUP], machines, pods), records, {})
+    return ClusterNodes(AWS, state([GROUP], machines, pods), records)
 
 
 def model_of(cluster: ClusterNodes, types: Mapping[str, MachineType]) -> Union[MachineModel, str]:
@@ -162,8 +160,17 @@ class AksReservationTest(unittest.TestCase):
         old = aks_cluster("v1.28.9", {**D4S_ALLOCATABLE, "memory": D4S_OLD_MEMORY})
         self.assertEqual(room(old, AZURE_TYPES, D8S).allocatable, {"cpu": 7820, "memory": 28965117952, "pods": 110})
 
+    def test_a_pools_max_pods_are_what_its_nodes_show(self) -> None:
+        """Nodes at 30 pods keep 20 MiB x 30 + 50 MiB + 100 MiB: 750 MiB, and so does a D8s v5 of their pool.
+
+        A D4s v5 gives 16,393,364 KiB - 768,000 KiB, and the D8s v5 33,573,609,472 - 786,432,000 bytes.
+        """
+        cluster = aks_cluster(allocatable={**D4S_ALLOCATABLE, "memory": 15_625_364 * 1024, "pods": 30})
+        found = room(cluster, AZURE_TYPES, D8S)
+        self.assertEqual(found.allocatable, {"cpu": 7820, "memory": 32_787_177_472, "pods": 30})
+
     def test_a_node_off_the_rules_is_named(self) -> None:
-        """A 1.30 node with the memory of one before 1.29, CPU below the rule's, pods off maxPods, an unread version."""
+        """A 1.30 node with the memory of one before 1.29, CPU below the rule's, two pod figures, an unread version."""
         cases = {
             "memory": (aks_cluster(second={**D4S_ALLOCATABLE, "memory": D4S_OLD_MEMORY}), MEMORY_MISS),
             "cpu": (aks_cluster(second={**D4S_ALLOCATABLE, "cpu": 3500}), CPU_MISS),

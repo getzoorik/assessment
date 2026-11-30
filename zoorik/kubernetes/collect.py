@@ -2,8 +2,9 @@
 
 A node's pool is its Karpenter NodePool, its AKS node pool or its EKS managed node group; an EKS node none of them
 label belongs to its Auto Scaling group. Fargate and virtual nodes are not machines: they are counted, and their pods
-left out. A machine's type, zone, CPU architecture and OS come from its labels, and how it is bought from its
-provisioner. A pod's workload is the top controller found above it.
+left out. A machine's type, zone, CPU architecture and OS come from its labels, and so does how it is bought; for an EKS
+managed node group that comes from the group's record, and for a node no provisioner labels from its EC2 instance. A
+pod's workload is the top controller found above it.
 """
 
 from dataclasses import dataclass
@@ -30,6 +31,8 @@ TYPE_LABEL = "node.kubernetes.io/instance-type"
 NODE_POOL_LABEL = "karpenter.sh/nodepool"
 CAPACITY_LABEL = "karpenter.sh/capacity-type"
 AGENT_POOL_LABEL = "kubernetes.azure.com/agentpool"
+MODE_LABEL = "kubernetes.azure.com/mode"
+SCALE_SET_PRIORITY_LABEL = "kubernetes.azure.com/scalesetpriority"
 NODE_GROUP_LABEL = "eks.amazonaws.com/nodegroup"
 PROVISIONER_LABELS = (NODE_POOL_LABEL, AGENT_POOL_LABEL, NODE_GROUP_LABEL)
 # Fargate nodes and virtual nodes run each pod on capacity of their own, which no pool's machines hold.
@@ -37,8 +40,8 @@ NOT_MACHINES = (("eks.amazonaws.com/compute-type", "fargate"), ("type", "virtual
 # EC2 tags an Auto Scaling group's instances with its name.
 GROUP_TAG = "aws:autoscaling:groupName"
 LINUX = "linux"
-SYSTEM_MODE = "System"
-SPOT_PRIORITY = "Spot"
+SYSTEM_MODE = "system"
+SPOT_PRIORITY = "spot"
 NODE_POOL_CAPACITIES = {"spot": Capacity.SPOT, "on-demand": Capacity.REGULAR}
 NODE_GROUP_CAPACITIES = {"SPOT": Capacity.SPOT, "ON_DEMAND": Capacity.REGULAR}
 # EC2 leaves InstanceLifecycle out for an on-demand instance.
@@ -112,7 +115,6 @@ class Memberships:
     def __init__(self, cloud: str, read: ClusterRead) -> None:
         """Look nodes up in read's records, by the rules of cloud."""
         self._cloud = cloud
-        self._agent_pools = {pool.name: pool for pool in read.agent_pools}
         self._node_groups = {group.name: group for group in read.node_groups}
         self._instances = {instance.id: instance for instance in read.instances}
 
@@ -122,20 +124,12 @@ class Memberships:
         if NODE_POOL_LABEL in labels:
             return node_pool(labels)
         if AGENT_POOL_LABEL in labels:
-            return self._agent_pool(labels[AGENT_POOL_LABEL])
+            return agent_pool(labels)
         if NODE_GROUP_LABEL in labels:
             return self._node_group(labels[NODE_GROUP_LABEL])
         if self._cloud == AWS:
             return self._instance(node)
         return Membership(LONE_NODE, node.name, False, None, "its node names no node pool")
-
-    def _agent_pool(self, name: str) -> Membership:
-        """Give an AKS node's node pool, from the cluster's record."""
-        pool = self._agent_pools.get(name)
-        if pool is None:
-            return Membership(AGENT_POOL, name, False, None, "its node pool is not in the cluster's record")
-        capacity = Capacity.SPOT if pool.priority == SPOT_PRIORITY else Capacity.REGULAR
-        return Membership(AGENT_POOL, name, pool.mode == SYSTEM_MODE, capacity, "")
 
     def _node_group(self, name: str) -> Membership:
         """Give an EKS node's managed node group, from its record."""
@@ -166,6 +160,12 @@ def node_pool(labels: Mapping[str, str]) -> Membership:
     return Membership(NODE_POOL, labels[NODE_POOL_LABEL], False, capacity, priced_or_why("node", value, capacity))
 
 
+def agent_pool(labels: Mapping[str, str]) -> Membership:
+    """Give an AKS node's node pool, from its labels: AKS labels a spot node, and no regular one of a scale set."""
+    capacity = Capacity.SPOT if labels.get(SCALE_SET_PRIORITY_LABEL) == SPOT_PRIORITY else Capacity.REGULAR
+    return Membership(AGENT_POOL, labels[AGENT_POOL_LABEL], labels.get(MODE_LABEL) == SYSTEM_MODE, capacity, "")
+
+
 def line_note(membership: Membership, machine_type: Optional[str], oses: Sequence[Optional[str]]) -> str:
     """Say why a line's machines have no price, or "" when the price list may have one."""
     if membership.note:
@@ -184,7 +184,10 @@ def line_order(key: LineKey) -> Tuple[str, str, str]:
 
 
 def machines_and_pools(cloud: str, read: ClusterRead) -> Tuple[Tuple[Machine, ...], Tuple[Pool, ...]]:
-    """Give the cluster's machines and their pools, each pool's lines by machine type and capacity."""
+    """Give the cluster's machines and their pools, each pool's lines by machine type and capacity.
+
+    A pool is a system pool when any of its machines says so.
+    """
     memberships = Memberships(cloud, read)
     lines: Dict[LineKey, List[Tuple[Node, Membership]]] = {}
     for node in read.snapshot.nodes:
@@ -192,6 +195,7 @@ def machines_and_pools(cloud: str, read: ClusterRead) -> Tuple[Tuple[Machine, ..
             membership = memberships.of(node)
             key = (membership.pool, node.labels.get(TYPE_LABEL), membership.capacity)
             lines.setdefault(key, []).append((node, membership))
+    system = {each.pool for members in lines.values() for _, each in members if each.system}
     attach = {
         csi.name: {driver: count for driver, count in csi.drivers.items() if count is not None}
         for csi in read.snapshot.csi_nodes
@@ -222,7 +226,7 @@ def machines_and_pools(cloud: str, read: ClusterRead) -> Tuple[Tuple[Machine, ..
     return (
         tuple(sorted(machines, key=lambda machine: machine.name)),
         tuple(
-            Pool(pool, membership.name, membership.kind, membership.system, tuple(pool_lines))
+            Pool(pool, membership.name, membership.kind, pool in system, tuple(pool_lines))
             for pool, (membership, pool_lines) in sorted(pools.items())
         ),
     )

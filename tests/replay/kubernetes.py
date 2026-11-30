@@ -116,32 +116,14 @@ def not_installed(argv: Sequence[str]) -> Call:
 # ---------------------------------------------------------------- AKS answers
 
 
-def agent_pool(name: str, mode: str, count: int) -> Json:
-    """Make an agent pool of D4s v5 machines as az aks list gives it, its autoscaler's minimum at today's count."""
-    return {
-        "name": name,
-        "mode": mode,
-        "vmSize": D4S,
-        "count": count,
-        "enableAutoScaling": True,
-        "minCount": count,
-        "maxCount": 2 * count,
-        "osType": "Linux",
-        "availabilityZones": ["1"],
-        "maxPods": 110,
-        "currentOrchestratorVersion": VERSION,
-    }
-
-
 def aks_record(name: str, **changes: object) -> Json:
-    """Make a running cluster's record as az aks list gives it, with a System pool of two, and changes."""
+    """Make a running cluster's record as az aks list gives it, with changes; its pools come from its machines."""
     record: Json = {
         "name": name,
         "resourceGroup": GROUP,
         "location": REGION,
         "powerState": {"code": "Running"},
         "kubernetesVersion": VERSION,
-        "agentPoolProfiles": [agent_pool("system", "System", 2)],
     }
     record.update(changes)
     return record
@@ -244,9 +226,14 @@ VM_TYPES = (
 
 
 def aks_node(name: str, pool: str = "system", taints: Sequence[Json] = ()) -> Json:
-    """Make a D4s v5 node of an agent pool in zone 1, with what AKS's reservation for 110 pods leaves allocatable."""
+    """Make a D4s v5 node of an agent pool in zone 1, with what AKS's reservation for 110 pods leaves allocatable.
+
+    A node of any pool but system is in User mode.
+    """
     record = node(name, "westeurope-1")
-    record["metadata"]["labels"]["kubernetes.azure.com/agentpool"] = pool
+    labels = record["metadata"]["labels"]
+    labels["kubernetes.azure.com/agentpool"] = pool
+    labels["kubernetes.azure.com/mode"] = "system" if pool == "system" else "user"
     record["status"]["allocatable"]["memory"] = "13986964Ki"
     if taints:
         record["spec"]["taints"] = list(taints)
@@ -358,16 +345,14 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     """Read a public cluster with kubectl over window: the worked figure, $730 a month to $438, then $372, then $248.
 
     Each pod asks 910m and 1300 MiB after step 1, so four fit a machine and the twelve need three; the System pool keeps
-    three of its five machines, below its autoscaler's minimum of five. A frees 2000m and 4096 MiB and B 1000m and
-    12288 MiB, so A's share is $134 and B's $158. Step 3: an F4s v2 gives pods 3860m and 5857 MiB, so four fit one
-    and the twelve need three F4s v2 at $0.17 an hour: $372, a saving of $66. Step 4 saves nothing, with one pool. Step
-    5: at quiet times A and B run 2 copies each, and the four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is
-    $248, a saving of $124. Step 6 saves nothing, as a System pool stays regular. The subscription's other clusters are
-    others.
+    three of its five machines. A frees 2000m and 4096 MiB and B 1000m and 12288 MiB, so A's share is $134 and B's
+    $158. Step 3: an F4s v2 gives pods 3860m and 5857 MiB, so four fit one and the twelve need three F4s v2 at $0.17 an
+    hour: $372, a saving of $66. Step 4 saves nothing, with one pool. Step 5: at quiet times A and B run 2 copies each,
+    and the four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is $248, a saving of $124. Step 6 saves nothing, as a
+    System pool stays regular. The subscription's other clusters are others.
     """
     name = "cluster-public"
-    pools = [agent_pool("system", "System", 5)]
-    record = aks_record(name, agentPoolProfiles=pools, apiServerAccessProfile={"enablePrivateCluster": False})
+    record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     reads = direct_calls(worked_figure(window), kubeconfig=kubeconfig("aks", SUB, GROUP, name))
     calls = [aks_list(record, *others), credentials(name), *reads, skus(*VM_TYPES)]
     return azure_scenario("aks-public", calls, (CANDIDATE_PRICES,))
@@ -379,8 +364,7 @@ def quiet_hours_reads(refused: bool) -> List[Call]:
     The region offers D4s v5 alone, so step 3 has no cheaper type to count.
     """
     name = "cluster-quiet"
-    pools = [agent_pool("system", "System", 1), agent_pool("apps", "User", 6)]
-    record = aks_record(name, agentPoolProfiles=pools, apiServerAccessProfile={"enablePrivateCluster": False})
+    record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     path = kubeconfig("aks", SUB, GROUP, name)
     reads = direct_calls(quiet_hours(), kubeconfig=path)
     if refused:

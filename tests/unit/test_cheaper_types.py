@@ -11,20 +11,19 @@ from typing import Any, Dict, List, Sequence, Tuple
 from unittest import mock
 
 from tests.unit.fleet import APPS, GIB, TYPE, api_pod, machine, placed, pool, state, taint
-from zoorik.cloud.azure import AgentPool, ComputeSku
+from zoorik.cloud.azure import ComputeSku
 from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.objects import Container, Node, NodeSelectorTerm, PersistentVolume, Requirement, Toleration
 from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.allocatable import ClusterNodes, TypeRoom
 from zoorik.kubernetes.assessment import candidate_keys, searches
 from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType, azure_type
-from zoorik.kubernetes.collect import AGENT_POOL_LABEL, TYPE_LABEL
+from zoorik.kubernetes.collect import AGENT_POOL_LABEL, MODE_LABEL, TYPE_LABEL
 from zoorik.kubernetes.model import ClusterId, ClusterState, Line, Machine, Pod, Pool, Workload
 from zoorik.kubernetes.packing import Job, pack
 from zoorik.kubernetes.steps import Pipeline, cost
 from zoorik.kubernetes.steps import cheaper_types as step3
 from zoorik.kubernetes.steps.cheaper_types import (
-    MODE_LABEL,
     ONE_TYPE_KINDS,
     Candidate,
     CheaperTypes,
@@ -89,13 +88,12 @@ def aks_machine(name: str, pool_name: str = "apps", **changes: Any) -> Machine:
 
 
 def aks_cluster(before: ClusterState) -> ClusterNodes:
-    """Give an AKS cluster of D4s v5 nodes at 1.30 whose allocatable follows the reservation, each maxPods 110."""
+    """Give an AKS cluster of D4s v5 nodes at 1.30 whose allocatable follows the reservation, for 110 pods each."""
     nodes = {
         each.name: Node(each.name, each.labels, each.taints, None, D4S_CAPACITY, each.allocatable, "v1.30.4")
         for each in before.machines
     }
-    agent_pools = {each.name: AgentPool(each.name, "User", None, 110) for each in before.pools}
-    return ClusterNodes(AZURE, before, nodes, agent_pools)
+    return ClusterNodes(AZURE, before, nodes)
 
 
 def apps_cluster(volumes: Sequence[PersistentVolume] = ()) -> ClusterState:

@@ -17,7 +17,6 @@ from zoorik.cloud.azure import (
     SUBSCRIPTIONS_QUERY,
     VM_QUERY,
     AccessProfile,
-    AgentPool,
     AksCluster,
     AzureCli,
     DataDiskRef,
@@ -42,22 +41,44 @@ def account(sub: str, name: str, tenant: str, state: str = "Enabled") -> Dict[st
     return {"id": sub, "name": name, "tenantId": tenant, "state": state, "isDefault": False}
 
 
-def pool(**changes: object) -> Dict[str, object]:
-    """Make one agent pool of a cluster, with changes."""
-    record: Dict[str, object] = {
+# The pools of a cluster with node auto-provisioning, as az aks list gives them: two of scale sets, one of them empty,
+# and the one AKS keeps for the machines it provisions, which has no count, size or max pods.
+NAP_POOLS = [
+    {
         "name": "system",
+        "type": "VirtualMachineScaleSets",
         "mode": "System",
         "vmSize": "Standard_D4s_v5",
-        "count": 3,
-        "osType": "Linux",
-        "availabilityZones": ["1", "2", "3"],
+        "count": 1,
         "maxPods": 110,
-        "nodeLabels": {"team": "one"},
         "nodeTaints": ["CriticalAddonsOnly=true:NoSchedule"],
-        "currentOrchestratorVersion": "1.30.4",
-    }
-    record.update(changes)
-    return record
+        "powerState": {"code": "Running"},
+        "provisioningState": "Succeeded",
+    },
+    {
+        "name": "batch",
+        "type": "VirtualMachineScaleSets",
+        "mode": "User",
+        "vmSize": "Standard_D8s_v5",
+        "count": 0,
+        "maxPods": 60,
+        "nodeTaints": None,
+        "powerState": {"code": "Running"},
+        "provisioningState": "Succeeded",
+    },
+    {
+        "name": "aksmanagedap",
+        "type": "VirtualMachines",
+        "mode": "Machines",
+        "vmSize": None,
+        "count": None,
+        "maxPods": None,
+        "nodeTaints": None,
+        "powerState": {"code": "Running"},
+        "provisioningState": "Succeeded",
+        "eTag": "etag-one",
+    },
+]
 
 
 def cluster(**changes: object) -> Dict[str, object]:
@@ -70,7 +91,7 @@ def cluster(**changes: object) -> Dict[str, object]:
         "kubernetesVersion": "1.30.4",
         "apiServerAccessProfile": {"enablePrivateCluster": True, "disableRunCommand": False},
         "aadProfile": {"managed": True},
-        "agentPoolProfiles": [pool()],
+        "agentPoolProfiles": NAP_POOLS[:2],
     }
     record.update(changes)
     return record
@@ -192,7 +213,6 @@ class ClusterTest(CloudTestCase):
                     power="Running",
                     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=False),
                     entra_id=True,
-                    pools=(AgentPool(name="system", mode="System", priority=None, max_pods=110),),
                 )
             ],
         )
@@ -215,17 +235,35 @@ class ClusterTest(CloudTestCase):
         self.assertFalse(self.read(cluster(aadProfile=None))[0].entra_id)
         self.assertFalse(self.read(without(cluster(), "aadProfile"))[0].entra_id)
 
-    def test_a_regular_pool_has_no_priority(self) -> None:
-        """scaleSetPriority, which Azure leaves out for a regular pool, reads as None."""
-        first, second = self.read(cluster(agentPoolProfiles=[pool(scaleSetPriority="Spot"), pool()]))[0].pools
-        self.assertEqual((first.priority, second.priority), ("Spot", None))
+    def test_a_cluster_is_read_whatever_its_pools_hold(self) -> None:
+        """Node auto-provisioning's pool has no size, count or max pods, a pool needs only a name, and none may be."""
+        access = {"authorizedIpRanges": ["192.0.2.0/24"], "disableRunCommand": None, "enablePrivateCluster": False}
+        provisioned = cluster(name="cluster-nap", apiServerAccessProfile=access, agentPoolProfiles=NAP_POOLS)
+        clusters = self.read(
+            provisioned,
+            cluster(agentPoolProfiles=[{"name": "odd"}]),
+            cluster(agentPoolProfiles=None),
+            without(cluster(), "agentPoolProfiles"),
+        )
+        self.assertEqual([each.name for each in clusters], ["cluster-nap", *["cluster-one"] * 3])
+        self.assertEqual(clusters[0].access, AccessProfile(False, ("192.0.2.0/24",), None))
+
+    def test_a_power_state_that_isnt_reported_reads_as_none(self) -> None:
+        """A cluster's powerState and its code, which Azure may leave out, read as None; any code reads as it is."""
+        records = (
+            without(cluster(), "powerState"),
+            cluster(powerState=None),
+            cluster(powerState={}),
+            cluster(powerState={"code": "Starting"}),
+        )
+        self.assertEqual([each.power for each in self.read(*records)], [None, None, None, "Starting"])
 
     def test_a_malformed_record_is_unexpected(self) -> None:
         """A required field left out, or of another type, raises UnexpectedResponse naming it."""
-        with self.assertRaisesRegex(UnexpectedResponse, r"az aks list\[0\]\.powerState is missing"):
-            self.read(without(cluster(), "powerState"))
-        with self.assertRaisesRegex(UnexpectedResponse, r"agentPoolProfiles\[0\]\.maxPods is not a whole number"):
-            self.read(cluster(agentPoolProfiles=[pool(maxPods="110")]))
+        with self.assertRaisesRegex(UnexpectedResponse, r"az aks list\[0\]\.location is missing"):
+            self.read(without(cluster(), "location"))
+        with self.assertRaisesRegex(UnexpectedResponse, r"enablePrivateCluster is not true or false"):
+            self.read(cluster(apiServerAccessProfile={"enablePrivateCluster": "true"}))
 
     def test_credentials_go_to_the_clusters_own_kubeconfig(self) -> None:
         """get-credentials writes the cluster's kubeconfig in the temporary folder and answers with no JSON."""

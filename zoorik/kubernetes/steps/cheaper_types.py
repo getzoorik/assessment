@@ -30,7 +30,7 @@ from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.allocatable import EPHEMERAL_STORAGE, ClusterNodes, TypeRoom, machine_model
 from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType
-from zoorik.kubernetes.collect import AGENT_POOL, AGENT_POOL_LABEL, NODE_GROUP, NODE_GROUP_LABEL, TYPE_LABEL
+from zoorik.kubernetes.collect import AGENT_POOL, AGENT_POOL_LABEL, MODE_LABEL, NODE_GROUP, NODE_GROUP_LABEL, TYPE_LABEL
 from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Line, Machine, Pod, Pool, Resources
 from zoorik.kubernetes.packing import Job, largest_share, pack
 from zoorik.kubernetes.placement import (
@@ -60,7 +60,6 @@ PLAIN_RESOURCES = frozenset({CPU, MEMORY, PODS, EPHEMERAL_STORAGE})
 ONE_TYPE_KINDS = (AGENT_POOL, NODE_GROUP)
 # The labels that name such a pool, which a pool added beside it doesn't carry.
 NAME_LABELS = ("agentpool", AGENT_POOL_LABEL, NODE_GROUP_LABEL)
-MODE_LABEL = "kubernetes.azure.com/mode"
 USER_MODE = "user"
 BETA_TYPE_LABEL = "beta.kubernetes.io/instance-type"
 # The Azure disk tiers that need a size with PremiumIO, as a volume names them in lowercase; Ultra Disk needs more.

@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import Dict, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.aws import Ec2Instance, NodeGroup
-from zoorik.cloud.azure import AgentPool
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
@@ -41,8 +40,6 @@ class ClusterRead:
     """What the run read of one cluster: its API, and what the cloud's records say of its machines."""
 
     snapshot: Snapshot
-    # The AKS cluster's agent pools, from its record.
-    agent_pools: Tuple[AgentPool, ...]
     # The EKS cluster's managed node groups.
     node_groups: Tuple[NodeGroup, ...]
     # The region's EC2 instances, read only when an EKS node carries no provisioner's label.

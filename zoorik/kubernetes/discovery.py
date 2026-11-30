@@ -96,7 +96,7 @@ class AksDirect:
         """Write the cluster's kubeconfig, then read the cluster with kubectl."""
         path = self.cli.write_kubeconfig(self.record)
         snapshot = self.readers.direct(Kubeconfig(path, self.record.entra_id)).read(window)
-        return ClusterRead(snapshot, self.record.pools, (), ())
+        return ClusterRead(snapshot, (), ())
 
 
 @dataclass(frozen=True)
@@ -113,7 +113,7 @@ class AksInvoke:
 
     def read(self, window: SampleWindow) -> ClusterRead:
         """Read the cluster through command invoke."""
-        return ClusterRead(self.readers.invoke(self.record).read(window), self.record.pools, (), ())
+        return ClusterRead(self.readers.invoke(self.record).read(window), (), ())
 
 
 class AksSource:
@@ -188,12 +188,12 @@ class EksDirect:
                 raise
             raise ApiUnreachable(PRIVATE_ENDPOINT) from None
         if not any(unmarked(node) for node in snapshot.nodes):
-            return ClusterRead(snapshot, (), self.node_groups, ())
+            return ClusterRead(snapshot, self.node_groups, ())
         try:
             instances = self.cli.instances(region)
         except AssessmentError as error:
             raise type(error)(f"could not read its EC2 instances: {error}") from error
-        return ClusterRead(snapshot, (), self.node_groups, instances)
+        return ClusterRead(snapshot, self.node_groups, instances)
 
 
 class EksSource:

@@ -32,7 +32,6 @@ AKS = AksCluster(
     power="Running",
     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=None),
     entra_id=False,
-    pools=(),
 )
 # The API server adds these to every pod that doesn't tolerate the two taints itself.
 DEFAULT_TOLERATIONS = [
@@ -81,6 +80,7 @@ def node(name: str, zone: str, **changes: Json) -> Json:
                 "node.kubernetes.io/instance-type": "Standard_D4s_v5",
                 "topology.kubernetes.io/zone": zone,
                 "kubernetes.azure.com/agentpool": "system",
+                "kubernetes.azure.com/mode": "system",
             },
             "annotations": {"node.alpha.kubernetes.io/ttl": "0"},
         },

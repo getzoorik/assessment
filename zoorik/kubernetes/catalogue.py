@@ -73,7 +73,7 @@ class MachineType:
     ultra_regional: bool
     # By CSI driver.
     attach: Mapping[str, Slots]
-    # None on Azure, where the agent pool sets max pods.
+    # None on Azure, where the pool's nodes show it.
     pods: Optional[EniPods]
 
 

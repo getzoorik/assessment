@@ -6,7 +6,6 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tests.unit.fleet import api_pod
 from zoorik.cloud.aws import Ec2Instance, NodeGroup
-from zoorik.cloud.azure import AgentPool
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.kubectl.api import Scaling, Snapshot
 from zoorik.kubectl.objects import (
@@ -52,9 +51,24 @@ def snapshot(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -
     return replace(made, **kinds)
 
 
-def agent_pool(name: str, mode: str = "User", priority: Optional[str] = None) -> AgentPool:
-    """Make an AKS agent pool's record."""
-    return AgentPool(name, mode, priority, 110)
+def nap_labels(node_pool: str, mode: str, capacity: str = "on-demand", priority: str = "regular") -> Dict[str, str]:
+    """Give the labels of a machine AKS node auto-provisioning runs for a Karpenter NodePool, as AKS writes them."""
+    return {
+        "agentpool": "aksmanagedap",
+        "karpenter.azure.com/aksnodeclass": "default",
+        "karpenter.sh/capacity-type": capacity,
+        "karpenter.sh/nodepool": node_pool,
+        "kubernetes.azure.com/agentpool": "aksmanagedap",
+        "kubernetes.azure.com/mode": mode,
+        "kubernetes.azure.com/nodepool-type": "VirtualMachines",
+        "kubernetes.azure.com/role": "agent",
+        "kubernetes.azure.com/scalesetpriority": priority,
+    }
+
+
+def aks_read(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> ClusterRead:
+    """Make what the run read of an AKS cluster of nodes and pods, with any other kind given by name."""
+    return ClusterRead(snapshot(nodes, pods, **kinds), (), ())
 
 
 def instance(number: int, tags: Optional[Dict[str, str]], lifecycle: Optional[str]) -> Ec2Instance:
@@ -71,7 +85,7 @@ def eks_read(nodes: Sequence[Node], pods: Sequence[ApiPod] = ()) -> ClusterRead:
     """Make what the run read of an EKS cluster with two managed node groups and two self-managed instances."""
     groups = (NodeGroup("ng-od", "ON_DEMAND"), NodeGroup("ng-block", "CAPACITY_BLOCK"), NodeGroup("ng-spot", "SPOT"))
     instances = (instance(1, {"aws:autoscaling:groupName": "asg-one"}, "spot"), instance(2, None, None))
-    return ClusterRead(snapshot(nodes, pods), (), groups, instances)
+    return ClusterRead(snapshot(nodes, pods), groups, instances)
 
 
 def lines(collected: Collected) -> List[Tuple[str, Optional[str], Optional[Capacity], str]]:
@@ -82,33 +96,83 @@ def lines(collected: Collected) -> List[Tuple[str, Optional[str], Optional[Capac
 
 
 class PoolsTest(unittest.TestCase):
-    """Each node's pool comes from the provisioner that labels it, and how its machine is bought from its record."""
+    """Each node's pool comes from the provisioner that labels it, and so does how an AKS machine is bought."""
 
-    def test_aks_nodes_are_in_their_agent_pools(self) -> None:
-        """The system pool is in System mode; the spot pool's machines are on spot."""
+    def test_aks_nodes_are_in_the_pools_their_labels_name(self) -> None:
+        """A machine is on spot when its label says so, and regular without the label, as a scale set's regular one is.
+
+        The pool system is a system pool though the first of its machines doesn't say so: one that does is enough.
+        """
         nodes = [
-            node("aks-system-0", {"kubernetes.azure.com/agentpool": "system"}),
-            node("aks-spot-0", {"kubernetes.azure.com/agentpool": "spot"}),
-            node("aks-gone-0", {"kubernetes.azure.com/agentpool": "gone"}),
+            node("aks-bare-0", {"kubernetes.azure.com/agentpool": "bare"}),
+            node("aks-spot-0", self.labels("spot", mode="user", scalesetpriority="spot")),
+            node("aks-system-0", self.labels("system")),
+            node("aks-system-1", self.labels("system", mode="system")),
+            node("aks-web-0", self.labels("web", mode="user", scalesetpriority="regular")),
         ]
-        records = (agent_pool("system", "System"), agent_pool("spot", priority="Spot"))
-        collected = collect(AZURE, ClusterRead(snapshot(nodes), records, (), ()))
+        collected = collect(AZURE, aks_read(nodes))
         self.assertEqual(
-            [(pool.id, pool.kind, pool.system) for pool in collected.state.pools],
+            [(pool.id, pool.name, pool.kind, pool.system) for pool in collected.state.pools],
             [
-                ("node pool gone", "node pool", False),
-                ("node pool spot", "node pool", False),
-                ("node pool system", "node pool", True),
+                ("node pool bare", "bare", "node pool", False),
+                ("node pool spot", "spot", "node pool", False),
+                ("node pool system", "system", "node pool", True),
+                ("node pool web", "web", "node pool", False),
             ],
         )
         self.assertEqual(
             lines(collected),
             [
-                ("node pool gone", "m5.xlarge", None, "its node pool is not in the cluster's record"),
+                ("node pool bare", "m5.xlarge", Capacity.REGULAR, ""),
                 ("node pool spot", "m5.xlarge", Capacity.SPOT, ""),
+                ("node pool system", "m5.xlarge", Capacity.REGULAR, ""),
+                ("node pool web", "m5.xlarge", Capacity.REGULAR, ""),
+            ],
+        )
+
+    def test_a_system_pool_is_one_when_a_machine_of_any_of_its_lines_says_so(self) -> None:
+        """The pool's first line, its m5.large machine, carries no mode; its second line's m5.xlarge does."""
+        nodes = [
+            node("aks-system-0", {**self.labels("system"), TYPE_LABEL: "m5.large"}),
+            node("aks-system-1", self.labels("system", mode="system")),
+        ]
+        [pool] = collect(AZURE, aks_read(nodes)).state.pools
+        self.assertEqual(([line.machine_type for line in pool.lines], pool.system), (["m5.large", "m5.xlarge"], True))
+
+    def test_machines_of_node_auto_provisioning_are_in_their_node_pools(self) -> None:
+        """They carry the agent pool aksmanagedap too, which gets none of them.
+
+        A NodePool whose machines are in system mode is not a system pool. A machine in no zone is labelled with zone 0.
+        A machine that carries only the agent pool is in that pool.
+        """
+        nodes = [
+            node("aks-aksmanagedap-default-1", {**nap_labels("default", "user"), ZONE_LABEL: "westeurope-1"}),
+            node("aks-aksmanagedap-default-2", {**nap_labels("default", "user"), ZONE_LABEL: "0"}),
+            node("aks-aksmanagedap-surge-1", nap_labels("surge", "system")),
+            node("aks-aksmanagedap-burst-1", nap_labels("burst", "user", "spot", "spot")),
+            node("aks-system-1", self.labels("system", mode="system")),
+        ]
+        collected = collect(AZURE, aks_read(nodes))
+        self.assertEqual(
+            lines(collected),
+            [
+                ("NodePool burst", "m5.xlarge", Capacity.SPOT, ""),
+                ("NodePool default", "m5.xlarge", Capacity.REGULAR, ""),
+                ("NodePool surge", "m5.xlarge", Capacity.REGULAR, ""),
                 ("node pool system", "m5.xlarge", Capacity.REGULAR, ""),
             ],
         )
+        self.assertEqual([pool.system for pool in collected.state.pools], [False, False, False, True])
+        zones = {machine.name: machine.zone for machine in collected.state.machines}
+        self.assertEqual(
+            (zones["aks-aksmanagedap-default-1"], zones["aks-aksmanagedap-default-2"]), ("westeurope-1", "0")
+        )
+        alone = collect(AZURE, aks_read([node("aks-aksmanagedap-1", self.labels("aksmanagedap", mode="user"))]))
+        self.assertEqual(lines(alone), [("node pool aksmanagedap", "m5.xlarge", Capacity.REGULAR, "")])
+
+    def labels(self, pool: str, **own: str) -> Dict[str, str]:
+        """Give the labels of a machine of an AKS agent pool: the pool's, and those of kubernetes.azure.com in own."""
+        return {f"kubernetes.azure.com/{key}": value for key, value in {"agentpool": pool, **own}.items()}
 
     def test_eks_nodes_are_in_node_groups_node_pools_or_auto_scaling_groups(self) -> None:
         """Managed groups and NodePools come from their labels; an unlabelled node from its EC2 instance's group."""
@@ -147,9 +211,7 @@ class PoolsTest(unittest.TestCase):
             node("aks-odd-0", {"kubernetes.azure.com/agentpool": "odd"}),
             labels={HOSTNAME: "aks-odd-0", "kubernetes.azure.com/agentpool": "odd", OS_LABEL: "linux"},
         )
-        collected = collect(
-            AZURE, ClusterRead(snapshot([windows, untyped]), (agent_pool("win"), agent_pool("odd")), (), ())
-        )
+        collected = collect(AZURE, aks_read([windows, untyped]))
         self.assertEqual(
             [note for _, _, _, note in lines(collected)],
             ["its nodes don't name their machine type", "only Linux machines are priced"],
@@ -167,7 +229,7 @@ class PoolsTest(unittest.TestCase):
             },
         )
         drivers = CsiNode("aks-db-0", {"disk.csi.azure.com": 8, "file.csi.azure.com": None})
-        collected = collect(AZURE, ClusterRead(snapshot([labelled], csi_nodes=(drivers,)), (agent_pool("db"),), (), ()))
+        collected = collect(AZURE, aks_read([labelled], csi_nodes=(drivers,)))
         made = collected.state.machines[0]
         self.assertEqual(
             (made.zone, made.attach, made.labels["kubernetes.azure.com/accelerator"]),
@@ -181,7 +243,7 @@ class PodsTest(unittest.TestCase):
     def collected(self, pods: Sequence[ApiPod], **kinds: Any) -> Collected:
         """Collect pods on one AKS node, with any other kind given."""
         nodes = [node("aks-apps-0", {"kubernetes.azure.com/agentpool": "apps"})]
-        return collect(AZURE, ClusterRead(snapshot(nodes, pods, **kinds), (agent_pool("apps"),), (), ()))
+        return collect(AZURE, aks_read(nodes, pods, **kinds))
 
     def test_a_pods_workload_is_its_top_controller(self) -> None:
         """A ReplicaSet leads to its Deployment and a Job to its CronJob; a pod with no controller is its own."""
@@ -250,7 +312,7 @@ class PodsTest(unittest.TestCase):
             api_pod("web-2", node=None),
             api_pod("burst-1", node="virtual-node"),
         ]
-        collected = collect(AZURE, ClusterRead(snapshot(nodes, pods), (agent_pool("apps"),), (), ()))
+        collected = collect(AZURE, aks_read(nodes, pods))
         self.assertEqual([pod.source.name for pod in collected.state.pods], ["web-1"])
         self.assertEqual(
             (collected.state.pods[0].os, collected.state.pods[0].arch, collected.not_machines), ("linux", "amd64", 1)

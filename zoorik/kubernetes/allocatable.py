@@ -15,13 +15,11 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from zoorik.cloud.azure import AgentPool
 from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.objects import Node
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.collect import AGENT_POOL
 from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Machine, Pool, Resources
 
 EPHEMERAL_STORAGE = "ephemeral-storage"
@@ -111,12 +109,11 @@ class TypeRoom:
 
 @dataclass(frozen=True)
 class ClusterNodes:
-    """A cluster as the rules are checked on it: its cloud, its state, its nodes by name and its agent pools by name."""
+    """A cluster as the rules are checked on it: its cloud, its state and its nodes by name."""
 
     cloud: str
     state: ClusterState
     nodes: Mapping[str, Node]
-    agent_pools: Mapping[str, AgentPool]
 
 
 @dataclass(frozen=True)
@@ -239,7 +236,7 @@ def machine_model(
     """Check the rules on the pools' nodes, and give the model of their machine types, or why it can't be trusted."""
     try:
         observed = {pool.id: observe(cluster, pool, types) for pool in pools}
-        models = {pool.id: pool_model(cluster, pool, observed[pool.id]) for pool in pools}
+        models = {pool.id: pool_model(cluster, observed[pool.id]) for pool in pools}
     except Missed as missed:
         return str(missed)
     nodes = [each for group in observed.values() for each in group]
@@ -264,10 +261,10 @@ def observe(cluster: ClusterNodes, pool: Pool, types: Mapping[str, MachineType])
     return found
 
 
-def pool_model(cluster: ClusterNodes, pool: Pool, observed: Sequence[Observed]) -> PoolModel:
+def pool_model(cluster: ClusterNodes, observed: Sequence[Observed]) -> PoolModel:
     """Check the rules on one pool's nodes, and give what a new machine of the pool gets; Missed when one misses."""
     versions = [version_of(each) for each in observed]
-    rule = pods_rule(cluster, pool, observed)
+    rule = pods_rule(cluster.cloud, observed)
     for each, version in zip(observed, versions):
         check_node(cluster.cloud, each, version, rule)
     storage = [each.node.allocatable.get(EPHEMERAL_STORAGE) for each in observed]
@@ -302,18 +299,14 @@ def check_node(cloud: str, each: Observed, version: Tuple[int, int], rule: PodsR
         raise Missed(MEMORY_MISS.format(type=each.type_name))
 
 
-def pods_rule(cluster: ClusterNodes, pool: Pool, observed: Sequence[Observed]) -> PodsRule:
-    """Decide a pool's max pods rule from its record or its nodes; Missed when its nodes follow none.
+def pods_rule(cloud: str, observed: Sequence[Observed]) -> PodsRule:
+    """Decide a pool's max pods rule from its nodes; Missed when they follow none.
 
-    An AKS agent pool's is its maxPods. On EKS, nodes that each show the VPC CNI's figure for their type follow it;
-    nodes that all show one figure follow that figure, within the VPC CNI's figure with prefix delegation when it is
-    above some node's figure without, else within that one. Any other pool's nodes must all show one figure.
+    On EKS, nodes that each show the VPC CNI's figure for their type follow it; nodes that all show one figure follow
+    that figure, within the VPC CNI's figure with prefix delegation when it is above some node's figure without, else
+    within that one. On AKS, a pool's nodes must all show one figure.
     """
     figures = [each.node.allocatable[PODS] for each in observed]
-    cloud = cluster.cloud
-    agent_pool = cluster.agent_pools.get(pool.name) if pool.kind == AGENT_POOL else None
-    if cloud == AZURE and agent_pool is not None:
-        return PodsRule(agent_pool.max_pods, None)
     if cloud != AZURE and all(
         each.kind.pods is not None and figure == each.kind.pods.standard for each, figure in zip(observed, figures)
     ):

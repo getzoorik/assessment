@@ -145,31 +145,19 @@ class AccessProfile:
 
 
 @dataclass(frozen=True)
-class AgentPool:
-    """One agent pool of an AKS cluster."""
-
-    name: str
-    mode: str
-    # scaleSetPriority, Spot or Regular; Azure leaves it out for Regular.
-    priority: Optional[str]
-    max_pods: int
-
-
-@dataclass(frozen=True)
 class AksCluster:
-    """One AKS cluster's record."""
+    """One AKS cluster's record: what says how it is read. Its pools come from its machines."""
 
     subscription: str
     name: str
     resource_group: str
     location: str
-    # powerState.code: Running or Stopped.
-    power: str
+    # powerState.code, such as Running or Stopped; None when Azure doesn't report it.
+    power: Optional[str]
     # None for a public cluster with no access settings.
     access: Optional[AccessProfile]
     # aadProfile is set, so users sign in through Entra ID.
     entra_id: bool
-    pools: Tuple[AgentPool, ...]
 
 
 @dataclass(frozen=True)
@@ -543,15 +531,15 @@ def _optional_tuple(values: Optional[List[str]]) -> Optional[Tuple[str, ...]]:
 def _cluster(subscription: str, record: Record) -> AksCluster:
     """Read one record of az aks list."""
     access = record.optional_record("apiServerAccessProfile")
+    state = record.optional_record("powerState")
     return AksCluster(
         subscription=subscription,
         name=record.text("name"),
         resource_group=record.text("resourceGroup"),
         location=record.text("location"),
-        power=record.record("powerState").text("code"),
+        power=None if state is None else state.optional_text("code"),
         access=None if access is None else _access(access),
         entra_id=record.optional_record("aadProfile") is not None,
-        pools=tuple(_pool(pool) for pool in record.records("agentPoolProfiles")),
     )
 
 
@@ -561,16 +549,6 @@ def _access(record: Record) -> AccessProfile:
         private_cluster=record.optional_flag("enablePrivateCluster"),
         authorized_ip_ranges=_optional_tuple(record.optional_texts("authorizedIpRanges")),
         run_command_disabled=record.optional_flag("disableRunCommand"),
-    )
-
-
-def _pool(record: Record) -> AgentPool:
-    """Read one of a cluster's agentPoolProfiles."""
-    return AgentPool(
-        name=record.text("name"),
-        mode=record.text("mode"),
-        priority=record.optional_text("scaleSetPriority"),
-        max_pods=record.integer("maxPods"),
     )
 
 
