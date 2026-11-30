@@ -102,3 +102,11 @@ class MachinesTest(unittest.TestCase):
         self.cli.pool_vms.side_effect = AccessDenied("access denied")
         found = AksMachines(self.cli, self.clock, RECORD).unjoined(())
         self.assertEqual(found, "VMs not readable: access denied")
+
+    def test_a_cluster_whose_machines_resource_group_isnt_given_gives_the_reason(self) -> None:
+        """A query for a group with no name finds nothing, which would look like every machine having joined."""
+        self.assertEqual(
+            self.read([VM], (), aks_record(node_group="")),
+            "VMs not readable: the cluster's record gives no node resource group",
+        )
+        self.assertEqual(self.cli.pool_vms.mock_calls, [])

@@ -13,6 +13,7 @@ from zoorik.system.clock import Clock
 RUNNING = "PowerState/running"
 # A stopped machine that starts again keeps the time it was created, so it can't be told from one that never joined.
 MAY_BE_STARTING = "a pool that stops its machines may be starting them"
+NO_NODE_GROUP = "VMs not readable: the cluster's record gives no node resource group"
 
 
 def pool_machine(vm: PoolVm, record: AksCluster) -> PoolMachine:
@@ -35,10 +36,12 @@ class AksMachines:
 
     def unjoined(self, nodes: Sequence[Node]) -> Union[List[PoolMachine], str]:
         """Read those that run, whose last change has ended, and that have none of nodes after an hour or more."""
-        now = self._clock.now()
+        record, now = self._record, self._clock.now()
+        if not record.node_group:
+            return NO_NODE_GROUP
         try:
-            vms = self._cli.pool_vms(self._record.subscription, self._record.node_group)
+            vms = self._cli.pool_vms(record.subscription, record.node_group)
         except AssessmentError as error:
             return f"VMs not readable: {error}"
         up = [vm for vm in vms if vm.power == RUNNING and vm.state in ENDED and had_time(vm.created, now)]
-        return without_node([pool_machine(vm, self._record) for vm in up], nodes)
+        return without_node([pool_machine(vm, record) for vm in up], nodes)
