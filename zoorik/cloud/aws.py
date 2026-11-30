@@ -85,9 +85,14 @@ STANDARD_TIER = "standard"
 # Where EKS keeps the metrics of its control planes, and the one of what their database (etcd) holds.
 EKS_METRICS = "AWS/EKS"
 DATABASE_SIZE = "etcd_mvcc_db_total_size_in_use_in_bytes"
-# What started an instance for a cluster tags it with its own name under one of these: a managed node group, Karpenter
-# or EKS Auto Mode, or an Auto Scaling group, which a node group's instances are in too.
-POOL_TAGS = ("eks:nodegroup-name", "karpenter.sh/nodepool", "aws:autoscaling:groupName")
+# What started an instance for a cluster tags it with its own name under one of these: a managed node group, Karpenter's
+# NodePool, EKS Auto Mode's, or an Auto Scaling group, which a node group's instances are in too.
+POOL_TAGS = (
+    "eks:nodegroup-name",
+    "karpenter.sh/nodepool",
+    "eks:kubernetes-node-pool-name",
+    "aws:autoscaling:groupName",
+)
 RUNNING_ONLY = "Name=instance-state-name,Values=running"
 # The state of an Auto Scaling group's instance that is at work, not waiting in its warm pool, starting or leaving.
 IN_SERVICE = "InService"

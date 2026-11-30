@@ -308,7 +308,8 @@ class Ec2Test(CloudTestCase):
             "describe-instances",
             "--filters",
             "Name=instance-state-name,Values=running",
-            "Name=tag-key,Values=eks:nodegroup-name,karpenter.sh/nodepool,aws:autoscaling:groupName",
+            "Name=tag-key,Values=eks:nodegroup-name,karpenter.sh/nodepool,eks:kubernetes-node-pool-name,"
+            "aws:autoscaling:groupName",
             "--region",
             EU,
         )

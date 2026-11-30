@@ -89,6 +89,17 @@ class MachinesTest(unittest.TestCase):
             [PoolMachine("/i-02", "asg-one", "m5.xlarge", Capacity.REGULAR, "")],
         )
 
+    def test_an_instance_of_eks_auto_mode_is_in_its_node_pool(self) -> None:
+        """These are the tags EKS Auto Mode gives an instance; it has no Karpenter tag."""
+        tags = {
+            "eks:eks-cluster-name": "cluster-one",
+            "eks:kubernetes-node-class-name": "default",
+            "eks:kubernetes-node-pool-name": "general-purpose",
+        }
+        self.assertEqual(
+            self.tagged(tags), [PoolMachine("/i-01", "general-purpose", "m5.xlarge", Capacity.REGULAR, "")]
+        )
+
     def test_an_instance_is_counted_as_it_is_bought(self) -> None:
         """On spot at the spot price; a Capacity Block has no price per hour."""
         spot, block = (replace(PROVISIONED, lifecycle=each) for each in ("spot", "capacity-block"))
