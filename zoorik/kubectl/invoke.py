@@ -64,7 +64,7 @@ def sampler(window: SampleWindow) -> str:
 def script(window: SampleWindow) -> str:
     """Write the one shell line that reads every kind and the window's peaks and prints them in gzip and base64."""
     sections = [
-        f"s {kind.name} g {kind.resource} '{jq_filter(kind)}' {kind.option}" for kind in (*KINDS, *OPTIONAL_KINDS)
+        f"s {kind.name} g {kind.versioned} '{jq_filter(kind)}' {kind.option}" for kind in (*KINDS, *OPTIONAL_KINDS)
     ]
     body = "; ".join([*sections, f"s {USAGE} t"])
     return "; ".join(

@@ -160,6 +160,12 @@ class Kind:
     option: str = ""
 
     @property
+    def versioned(self) -> str:
+        """Name the resource in its path's version for kubectl get, which else takes the one the cluster prefers."""
+        *_, group, version, resource = self.path.split("/")
+        return self.resource if group == "api" else f"{resource}.{version}.{group}"
+
+    @property
     def list_kind(self) -> str:
         """Name the kind of a list of these items, such as PodList."""
         return f"{self.item_kind}List"

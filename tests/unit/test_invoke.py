@@ -268,10 +268,31 @@ class ScriptTest(InvokeTestCase):
         self.assertEqual(
             calls,
             [
-                f"kubectl get {kind.resource} -A -o json --chunk-size=500 --request-timeout=60s{option}"
+                f"kubectl get {kind.versioned} -A -o json --chunk-size=500 --request-timeout=60s{option}"
                 for kind, option in lists
             ]
             + [sample, "sleep 30", sample, "sleep 30", sample],
+        )
+
+    def test_the_script_asks_for_each_kind_in_the_version_the_direct_read_asks_for(self) -> None:
+        """Left to itself, kubectl takes the version the cluster prefers.
+
+        Before Kubernetes 1.27 that is autoscaling/v1, which gives no metrics, so one on a queue's length would count.
+        """
+        calls = self.run_in_folder(SMALL, SHORT_WINDOW)
+        self.assertEqual(
+            [call.split()[2] for call in calls if call.startswith("kubectl get ")],
+            [
+                "nodes",
+                "pods",
+                "replicasets.v1.apps",
+                "jobs.v1.batch",
+                "persistentvolumeclaims",
+                "persistentvolumes",
+                "csinodes.v1.storage.k8s.io",
+                "limitranges",
+                "horizontalpodautoscalers.v2.autoscaling",
+            ],
         )
 
     def test_the_script_keeps_the_volumes_and_host_ports_the_direct_read_keeps(self) -> None:

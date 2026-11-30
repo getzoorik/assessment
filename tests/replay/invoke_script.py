@@ -21,8 +21,8 @@ SHELL = "/bin/sh"
 SYSTEM_PATH = "/usr/bin:/bin"
 TOOLS = ("jq", "awk", "sort", "gzip", "base64", "mktemp", "head", "tr", "cat", "rm")
 SCRIPT_TIMEOUT = 300
-# Answers kubectl get from <resource>.json, without the managed fields unless it is asked for them, or fails with
-# <resource>.err; answers the n-th top from top-<n>.txt, or fails with top-<n>.err. Every command it gets is written to
+# Answers kubectl get <name> from <name>.json, without the managed fields unless it is asked for them, or fails with
+# <name>.err; answers the n-th top from top-<n>.txt, or fails with top-<n>.err. Every command it gets is written to
 # calls.
 STUB_KUBECTL = """#!/bin/sh
 echo "kubectl $*" >>"$STUB_DIR/calls"
@@ -92,9 +92,9 @@ def run_script(
     write(os.path.join(tools, "sleep"), STUB_SLEEP, 0o755)
     for kind in (*KINDS, *OPTIONAL_KINDS):
         if kind.name in failed:
-            write(os.path.join(stub, f"{kind.resource}.err"), failed[kind.name])
+            write(os.path.join(stub, f"{kind.versioned}.err"), failed[kind.name])
         else:
-            write(os.path.join(stub, f"{kind.resource}.json"), listed(kind, cluster.objects[kind.name]))
+            write(os.path.join(stub, f"{kind.versioned}.json"), listed(kind, cluster.objects[kind.name]))
     write(os.path.join(stub, "count"), "0\n")
     write(os.path.join(stub, "calls"), "")
     for number, sample in enumerate(cluster.samples, 1):
