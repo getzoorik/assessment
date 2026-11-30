@@ -3,7 +3,7 @@
 import unittest
 from typing import List
 
-from tests.unit.rows import drawn, parts_of, saving
+from tests.unit.rows import FIRST, LAST, drawn, parts_of, saving
 from zoorik.report.blocks import Kpi
 from zoorik.report.part_one import (
     DISKS_BY,
@@ -121,17 +121,20 @@ class PageOneTest(unittest.TestCase):
         self.assertIn("What is counted.", page)
 
     def test_the_discounts_have_a_line_with_what_they_rest_on(self) -> None:
-        """$206 at their own prices of the $292: 206 / 292 = 70.5, so 71 cents for a dollar of list price."""
+        """$206 at their own prices of the $292, at the prices of the bill's days, with no figure the bill doesn't give.
+
+        206 of 292 is 71 cents for a dollar, but that mixes clusters at one price with disks at another, and $2 of $3
+        is 67 cents where the bill pays 50: no line says what they pay for each dollar.
+        """
         page = page_of(parts_of(kubernetes=[SPARE], discounted=206))
-        self.assertIn("With your current discounts: $206 a month . You pay 71 cents for each dollar", page)
+        self.assertIn("With your current discounts: $206 a month . At the prices you paid from", page)
+        self.assertNotIn("cents", page)
 
     def test_the_discounts_note_says_the_days_and_the_assumption(self) -> None:
         """The bill's first and last day, and that the discount stays the same on what is left."""
-        parts = parts_of(kubernetes=[SPARE], discounted=206)
-        assert isinstance(parts.discount, Discount)
         self.assertEqual(
-            discount_note(parts.discount, parts.saving),
-            "You pay 71 cents for each dollar of list price (14 Oct 2026 to 12 Nov 2026). "
+            discount_note(Discount(206, FIRST, LAST)),
+            "At the prices you paid from 14 Oct 2026 to 12 Nov 2026. "
             "Assumption: the discount stays the same on what is left.",
         )
 

@@ -24,7 +24,7 @@ from zoorik.report.blocks import (
     headline,
     text,
 )
-from zoorik.report.figures import assumption, less, percent, saving_cell, titled
+from zoorik.report.figures import assumption, less, saving_cell, titled
 from zoorik.report.parts import APART, Discount, Parts
 from zoorik.report.pdf import GREEN_INK, MM, MUTED, Span, Spans, Style
 from zoorik.savings import COMES_WITH_IT, DIRECT
@@ -50,7 +50,7 @@ def page_one(report: Report, parts: Parts, disclosed: str) -> None:
     report.add(headline(heading(parts)))
     if parts.discount is not None:
         report.add(text(["With your current discounts: ", a_month(parts.discount.month), "."], LINE, 1.5), 3 * MM)
-        report.add(text(discount_note(parts.discount, parts.saving), NOTE, 1.5))
+        report.add(text(discount_note(parts.discount), NOTE, 1.5))
     if parts.today > 0:
         report.add(Kpis(kpis(parts)), 6 * MM)
     if parts.saving > 0 and parts.manual_saving > 0:
@@ -85,11 +85,10 @@ def a_month(dollars: int, more: str = "") -> Span:
     return Span(f"{usd(dollars)} a month{more}".replace(" ", NO_BREAK), True, GREEN_INK)
 
 
-def discount_note(discount: Discount, saving: int) -> str:
-    """Say what the customer pays for each dollar of list price, when, and what the line takes for granted."""
-    cents = percent(discount.month, saving)
+def discount_note(discount: Discount) -> str:
+    """Say whose prices the discounts' line is at, from which bill, and what it takes for granted."""
     bill = f"{day(discount.first)} to {day(discount.last)}"
-    return f"You pay {cents} cents for each dollar of list price ({bill}). {assumption(SAME_DISCOUNT)}."
+    return f"At the prices you paid from {bill}. {assumption(SAME_DISCOUNT)}."
 
 
 def day(when: date) -> str:

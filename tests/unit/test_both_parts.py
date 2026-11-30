@@ -126,7 +126,8 @@ MANUAL = (
     ),
     Saving("Cheaper VM types", "", "Resize each VM.", (), (METRICS, 'the type of "vm-one" is in no offer')),
 )
-# The customer pays 71 cents for each dollar of list price: (2,143 + 176) x 0.71 = 2,319 x 0.71 = $1,646.
+# The customer pays 70 cents for a dollar of the clusters' list price and 83 for one of the disks':
+# 2,143 x 0.70 + 176 x 0.83 = 1,500.10 + 146.08 = 1,646.18, or $1,646.
 DISCOUNT = Discount(1646, date(2026, 10, 14), date(2026, 11, 12))
 
 
