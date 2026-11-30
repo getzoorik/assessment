@@ -17,6 +17,7 @@
   "vms": [
    {
     "current": null,
+    "left": [],
     "price_note": "disk details not readable",
     "reasons": [],
     "saving": {

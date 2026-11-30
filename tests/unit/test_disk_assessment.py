@@ -2,7 +2,7 @@
 
 import unittest
 from dataclasses import replace
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import Dict, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.fake_cloud import CapturingConsole, VirtualClock
 from tests.replay.replay import ReplayPrompt
@@ -12,7 +12,6 @@ from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
 from zoorik.disks.assessment import (
     ENCRYPTION,
-    NO_PRICE,
     NO_SLOTS,
     NOT_MOUNTED,
     SHARED,
@@ -22,7 +21,9 @@ from zoorik.disks.assessment import (
     activity_of,
     assess,
     cost_today,
+    groups,
     inventory_lines,
+    measured_disks,
     screen,
     unreachable,
 )
@@ -57,6 +58,7 @@ PREMIUM_SSD = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, v2=F
 CLUSTER_NODES = "could not tell which VMs are cluster nodes: access denied"
 NO_LIMITS = "VM size limits not readable: access denied"
 UNMEASURED = "metrics not readable: access denied"
+UNPRICED = "no list price for E30 LRS in westeurope"
 
 
 def disk(name: str, region: str = REGION, *, shared: bool = False, ade: bool = False) -> Disk:
@@ -94,9 +96,9 @@ def guest(luns: Mapping[int, Tuple[str, ...]], used_gib: Mapping[str, int], kern
     return Guest(kernel, "module", luns, {mount: gib * GIB for mount, gib in used_gib.items()})
 
 
-def busy(iops: float) -> Activity:
-    """Make a disk's metrics: one hour at iops, half of them writes, and 10 MB/s."""
-    return Activity({"10:00": Load(iops, 10e6, iops / 2, 5e6)}, "")
+def busy(iops: float, mbps: float = 10) -> Activity:
+    """Make a disk's metrics: one hour at iops and mbps, half of them writes."""
+    return Activity({"10:00": Load(iops, mbps * 1e6, iops / 2, mbps / 2 * 1e6)}, "")
 
 
 class DollarPerGib:
@@ -109,10 +111,7 @@ class DollarPerGib:
 
 def figures(prices: Mapping[str, Optional[float]], activity: Mapping[str, Activity]) -> Figures:
     """Make the disks' prices and metrics, by disk id; a disk with no price has the price list's reason."""
-    listed = {
-        name: Price(price, "" if price is not None else "no list price for E30 LRS in westeurope")
-        for name, price in prices.items()
-    }
+    listed = {name: Price(price, "" if price is not None else UNPRICED) for name, price in prices.items()}
     return Figures(listed, activity, DollarPerGib())
 
 
@@ -131,7 +130,7 @@ class CostTodayTest(unittest.TestCase):
             "shared-one": Price(70.0, ""),
             "data-one": Price(130.0, ""),
             "priced": Price(20.5, ""),
-            "unpriced": Price(None, "no list price for E30 LRS in westeurope"),
+            "unpriced": Price(None, UNPRICED),
         }
         self.assertEqual(cost_today(vms, prices), 70 + 130 + 21)
 
@@ -215,6 +214,34 @@ class ScreenTest(unittest.TestCase):
                 self.assertEqual(unreachable(replace(one, power=power)), why)
 
 
+class GroupsTest(unittest.TestCase):
+    """groups and measured_disks."""
+
+    def test_mounts_that_share_a_data_disk_directly_or_through_others_are_one_group(self) -> None:
+        """/a and /lv share a disk; /j joins /a and /b; /c and /d are on one disk; the disk at LUN 9 isn't listed."""
+        machine = vm("vm-one", *(attached(lun, disk(f"data-{lun}")) for lun in range(5)))
+        cases: Sequence[Tuple[Mapping[int, Tuple[str, ...]], Sequence[Sequence[str]]]] = [
+            ({0: ("/a", "/lv"), 1: ("/lv",)}, [["/a", "/lv"]]),
+            (
+                {0: ("/a",), 1: ("/b",), 2: ("/c",), 3: ("/a", "/j"), 4: ("/b", "/j")},
+                [["/a", "/b", "/j"], ["/c"]],
+            ),
+            ({0: ("/e",), 1: ("/c", "/d"), 9: ("/e", "/c")}, [["/e"], ["/c", "/d"]]),
+            ({0: (), 1: ()}, []),
+        ]
+        for luns, expected in cases:
+            with self.subTest(luns):
+                self.assertEqual([list(group) for group in groups(machine, guest(luns, {}))], expected)
+
+    def test_only_the_disks_of_groups_that_could_move_are_measured(self) -> None:
+        """/b's disk has no price and /c's use isn't reported, so the run asks for /a's disk's metrics alone."""
+        machine = vm("vm-one", *(attached(lun, disk(f"data-{lun}")) for lun in range(3)))
+        found = guest({0: ("/a",), 1: ("/b",), 2: ("/c",)}, {"/a": 100, "/b": 100})
+        prices = figures({"data-0": 130.0, "data-1": None, "data-2": 130.0}, {}).prices
+        self.assertEqual([item.id for item in measured_disks(machine, Inside(found, ""), prices)], ["data-0"])
+        self.assertEqual(measured_disks(machine, Inside(None, "declined at the prompt"), prices), [])
+
+
 class AssessTest(unittest.TestCase):
     """assess: a VM's reasons, used space and saving."""
 
@@ -256,7 +283,7 @@ class AssessTest(unittest.TestCase):
                 ENCRYPTION,
             ),
         )
-        self.assertEqual((result.used_gb, result.saving), (100.0, None))
+        self.assertEqual((result.left, result.used_gb, result.saving), ((), None, None))
 
     def test_a_vm_with_no_mount_a_pool_could_take_says_why(self) -> None:
         """Every mount on a shared disk, or no data disk mounted."""
@@ -266,29 +293,108 @@ class AssessTest(unittest.TestCase):
         bare = vm("vm-one", attached(0, disk("data-one")))
         self.assertEqual(self.assess(bare, guest({0: ()}, {}), {"data-one": 130.0}, {}).reasons, (NOT_MOUNTED,))
 
-    def test_a_mount_whose_used_space_is_not_reported_is_named_and_not_sized(self) -> None:
-        """The read printed no used figure for /logs, so the VM's used space is not known."""
-        machine = vm("vm-one", attached(0, disk("data-one")), attached(1, disk("data-two")))
-        found = guest({0: ("/data",), 1: ("/logs",)}, {"/data": 100})
-        result = self.assess(machine, found, {"data-one": 130.0, "data-two": 130.0}, {})
-        self.assertEqual(
-            (result.reasons, result.used_gb, result.saving), (("used space on /logs not reported",), None, None)
-        )
+    def test_a_pool_needs_the_vms_limits(self) -> None:
+        """A size whose limits couldn't be read stops the estimate with its reason."""
+        machine = replace(vm("vm-one", attached(0, disk("data-one"))), limits=None, facts_note="access denied")
+        result = self.assess(machine, guest({0: ("/data",)}, {"/data": 100}), {"data-one": 130.0}, {})
+        self.assertEqual((result.reasons, result.used_gb, result.saving), ((NO_LIMITS,), None, None))
 
-    def test_a_pool_needs_the_vms_limits_each_disks_price_and_its_activity(self) -> None:
-        """Each missing figure stops the estimate with its reason."""
-        found = guest({0: ("/data",)}, {"/data": 100})
-        one = attached(0, disk("data-one"))
-        unmeasured = {"data-one": activity_of(AccessDenied("access denied"))}
-        cases: Sequence[Tuple[Vm, Mapping[str, Optional[float]], Mapping[str, Activity], str]] = [
-            (replace(vm("vm-one", one), limits=None, facts_note="access denied"), {"data-one": 130.0}, {}, NO_LIMITS),
-            (vm("vm-one", one), {"data-one": None}, {}, NO_PRICE),
-            (vm("vm-one", one), {"data-one": 130.0}, unmeasured, "disk activity not read: " + UNMEASURED),
+    def test_a_group_that_cannot_move_stays_on_its_disks_and_the_pool_takes_the_others(self) -> None:
+        """/b's use, its disk's record, price or metrics are missing: the pool takes /a alone.
+
+        Three 128 GiB members hold /a's 100 GiB and cost $384, so 500 - 384 = 116 comes off.
+        """
+        two = disk("data-two")
+        unread = "disk details not readable"
+        measured = {"data-one": busy(100), "data-two": busy(100)}
+        denied = {"data-one": busy(100), "data-two": activity_of(AccessDenied("access denied"))}
+        silent = {"data-one": busy(100), "data-two": activity_of({})}
+        # The disk under /b and its price, the mounts with a reported use, and the metrics.
+        cases: Sequence[Tuple[DataDisk, Optional[float], Sequence[str], Mapping[str, Activity], str]] = [
+            (attached(1, two), 70.0, ["/a"], measured, "used space on /b not reported"),
+            (attached(1, None, unread), 70.0, ["/a", "/b"], measured, f"/b stays on its disks: {unread}"),
+            (attached(1, two), None, ["/a", "/b"], measured, f"/b stays on its disks: {UNPRICED}"),
+            (attached(1, two), 70.0, ["/a", "/b"], denied, f"/b stays on its disks: {UNMEASURED}"),
+            (
+                attached(1, two),
+                70.0,
+                ["/a", "/b"],
+                silent,
+                "/b stays on its disks: no metric data in the last 14 days",
+            ),
         ]
-        for machine, prices, activity, reason in cases:
-            with self.subTest(reason):
-                result = self.assess(machine, found, prices, activity)
-                self.assertEqual((result.reasons, result.used_gb, result.saving), ((reason,), 100.0, None))
+        for second, price, reported, activity, left in cases:
+            with self.subTest(left):
+                machine = vm("vm-one", attached(0, disk("data-one")), second)
+                found = guest({0: ("/a",), 1: ("/b",)}, dict.fromkeys(reported, 100))
+                result = self.assess(machine, found, {"data-one": 500.0, "data-two": price}, activity)
+                self.assertEqual((result.reasons, result.left, result.used_gb), ((), (left,), 100.0))
+                saving = result.saving
+                if saving is None:
+                    raise AssertionError("the pool takes /a")
+                self.assertEqual(([item.id for item in saving.pooled], saving.monthly), (["data-one"], 116.0))
+
+    def test_a_group_that_holds_the_root_stays_on_its_disks(self) -> None:
+        """/ and /srv are on data-two: the pool takes /a alone, and the 70 of data-two is on both sides."""
+        machine = vm("vm-one", attached(0, disk("data-one")), attached(1, disk("data-two")))
+        found = guest({0: ("/a",), 1: ("/srv", "/")}, {"/": 8, "/a": 100, "/srv": 100})
+        activity = {"data-one": busy(100), "data-two": busy(100)}
+        result = self.assess(machine, found, {"data-one": 500.0, "data-two": 70.0}, activity)
+        saving = result.saving
+        if saving is None:
+            raise AssertionError("the pool takes /a")
+        self.assertEqual((result.left, saving.monthly, saving.staying_cost), (("/ stays on its disks",), 116.0, 70.0))
+
+    def test_a_vm_whose_every_group_stays_says_why_for_each(self) -> None:
+        """/a's use isn't reported and /b's disk has no price: no pool, and both are named."""
+        machine = vm("vm-one", attached(0, disk("data-one")), attached(1, disk("data-two")))
+        found = guest({0: ("/a",), 1: ("/b",)}, {"/b": 100})
+        result = self.assess(machine, found, {"data-one": 500.0, "data-two": None}, {})
+        self.assertEqual(result.left, ("used space on /a not reported", f"/b stays on its disks: {UNPRICED}"))
+        self.assertEqual((result.reasons, result.used_gb, result.saving), ((), None, None))
+
+    def test_a_group_names_the_first_of_its_mounts_with_no_reported_use_before_its_disks(self) -> None:
+        """Of /a, /b and /c on one disk with no price, /b and /c have no reported use: /b is named, once."""
+        machine = vm("vm-one", attached(0, disk("data-one")))
+        result = self.assess(machine, guest({0: ("/a", "/b", "/c")}, {"/a": 100}), {"data-one": None}, {})
+        self.assertEqual(result.left, ("used space on /b not reported",))
+
+    def test_mounts_that_share_a_disk_stay_together_when_one_of_their_disks_has_no_price(self) -> None:
+        """/a and /lv are on data-one, and /lv is on data-two too, which has no price.
+
+        A pool for /a alone would free nothing: data-one still holds half of /lv.
+        """
+        machine = vm("vm-one", attached(0, disk("data-one")), attached(1, disk("data-two")))
+        found = guest({0: ("/a", "/lv"), 1: ("/lv",)}, {"/a": 100, "/lv": 100})
+        activity = {"data-one": busy(100), "data-two": busy(100)}
+        result = self.assess(machine, found, {"data-one": 500.0, "data-two": None}, activity)
+        self.assertEqual((result.left, result.saving), ((f"/a stays on its disks: {UNPRICED}",), None))
+
+    def test_mounts_that_share_a_disk_stay_together_when_one_of_them_is_too_busy(self) -> None:
+        """/lv needs 5,100 x 1.3 IOPS and three 128 GiB members carry 1,500; /a alone would free no disk.
+
+        With /quiet on a third disk, the pool takes /quiet alone, 500 - 384 = 116, and the two disks stay at 1,000.
+        """
+        data = [attached(lun, disk(f"data-{lun}")) for lun in range(3)]
+        luns: Dict[int, Tuple[str, ...]] = {0: ("/a", "/lv"), 1: ("/lv",)}
+        used = {"/a": 100, "/lv": 100, "/quiet": 100}
+        prices = {"data-0": 500.0, "data-1": 500.0, "data-2": 500.0}
+        activity = {"data-0": busy(100), "data-1": busy(5000), "data-2": busy(100)}
+        alone = self.assess(vm("vm-one", *data[:2]), guest(luns, used), prices, activity)
+        self.assertEqual((alone.reasons, alone.saving), ((TOO_BUSY,), None))
+        saving = self.assess(vm("vm-one", *data), guest({**luns, 2: ("/quiet",)}, used), prices, activity).saving
+        if saving is None:
+            raise AssertionError("the pool takes /quiet")
+        self.assertEqual([item.id for item in saving.pooled], ["data-2"])
+        self.assertEqual((saving.monthly, saving.staying_cost), (116.0, 1000.0))
+
+    def test_a_mount_that_shares_a_disk_with_one_on_a_shared_disk_stays(self) -> None:
+        """/lv is on data-one and a disk another VM shares, so /a, on data-one, frees no disk."""
+        machine = vm("vm-one", attached(0, disk("data-one")), attached(1, disk("shared-one", shared=True)))
+        found = guest({0: ("/a", "/lv"), 1: ("/lv",)}, {"/a": 100, "/lv": 100})
+        activity = {"data-one": busy(100), "shared-one": busy(100)}
+        result = self.assess(machine, found, {"data-one": 500.0, "shared-one": 70.0}, activity)
+        self.assertEqual((result.reasons, result.left, result.saving), ((SHARED,), (), None))
 
     def test_too_few_free_slots_leave_no_room_for_the_pool(self) -> None:
         """Seven disks on an 8-slot VM leave one slot, which is held spare."""
@@ -298,21 +404,26 @@ class AssessTest(unittest.TestCase):
         result = self.assess(machine, guest({0: ("/data",)}, {"/data": 100}), prices, {"data-0": busy(100)})
         self.assertEqual((result.reasons, result.saving), ((NO_SLOTS,), None))
 
-    def test_the_busiest_mount_stays_on_its_disks_while_the_pool_cannot_carry_it(self) -> None:
-        """Three 128 GiB Premium SSD members carry 1,500 IOPS: /busy's 5,000 stays; /quiet's pool saves 500 - 384."""
+    def test_the_busiest_group_stays_on_its_disks_while_the_pool_cannot_carry_it(self) -> None:
+        """Three 128 GiB Premium SSD members carry 1,500 IOPS: /busy's 5,000 stays; /quiet's pool saves 500 - 384.
+
+        /quiet's 20 MB/s is more than /busy's 10, but the IOPS are compared first.
+        """
         machine = vm("vm-one", attached(0, disk("busy")), attached(1, disk("quiet")))
         found = guest({0: ("/busy",), 1: ("/quiet",)}, {"/busy": 100, "/quiet": 100})
-        result = self.assess(machine, found, {"busy": 500.0, "quiet": 500.0}, {"busy": busy(5000), "quiet": busy(100)})
+        activity = {"busy": busy(5000), "quiet": busy(100, mbps=20)}
+        result = self.assess(machine, found, {"busy": 500.0, "quiet": 500.0}, activity)
         saving = result.saving
         if saving is None:
             raise AssertionError(result.reasons)
         self.assertEqual([item.id for item in saving.pooled], ["quiet"])
         self.assertEqual((saving.today, saving.pool_gb, saving.pool_cost, saving.monthly), (500.0, 384, 384.0, 116.0))
         self.assertEqual(([item.id for item in saving.staying], saving.staying_cost), (["busy"], 500.0))
-        self.assertEqual((result.reasons, result.used_gb, result.current), ((), 100.0, 1000.0))
+        self.assertEqual((result.reasons, result.left), ((), ()))
+        self.assertEqual((result.used_gb, result.current), (100.0, 1000.0))
 
     def test_a_pool_too_busy_for_its_one_mount_is_not_estimated(self) -> None:
-        """No mount is left to stay behind, so the reason stands."""
+        """No group is left to stay behind, so the reason stands."""
         machine = vm("vm-one", attached(0, disk("busy")))
         result = self.assess(machine, guest({0: ("/busy",)}, {"/busy": 100}), {"busy": 500.0}, {"busy": busy(5000)})
         self.assertEqual((result.reasons, result.saving), ((TOO_BUSY,), None))
@@ -346,7 +457,7 @@ class AssessTest(unittest.TestCase):
         self.assertEqual(
             ([item.id for item in saving.staying], saving.staying_cost, saving.monthly), (["spare"], 40.0, 116.0)
         )
-        self.assertEqual((result.current, result.price_note), (None, "no list price for E30 LRS in westeurope"))
+        self.assertEqual((result.current, result.price_note), (None, UNPRICED))
 
     def test_a_disk_with_no_metric_data_has_no_activity(self) -> None:
         """An empty answer is 14 days with no data point."""

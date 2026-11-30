@@ -4,7 +4,7 @@
 directory, a subscription or region not listed, a cluster not assessed, a cluster's machines with no list price, its
 pods left in place, why its usage or its volumes weren't read, its workloads kept at today's requests, its nodes that
 are not machines, its cheaper machine types and its fewer copies at quiet times when they can't be counted, its machines
-with no spot price, and each VM without a saving.
+with no spot price, each VM without a saving, and the mounts of a VM in the saving that stay on their disks.
 """
 
 from dataclasses import dataclass
@@ -13,7 +13,6 @@ from typing import List, Optional, Sequence, Tuple, Union
 from zoorik import CONTACT
 from zoorik.cloud.azure import OtherDirectory
 from zoorik.cloud.keys import AZURE, CLOUD_NAMES, PLATFORMS
-from zoorik.disks.assessment import NO_PRICE
 from zoorik.disks.model import DisksResult, VmResult
 from zoorik.format import count, half_up, usd
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
@@ -47,7 +46,7 @@ class LeftOut:
     name: str
     meta: str
     why: str
-    # A VM's cost today, or that it has none; None on the rows that are not VMs.
+    # The cost today of a VM without a saving, or that it has none; None on every other row.
     today: Optional[Union[str, Cell]] = None
 
 
@@ -77,10 +76,9 @@ def left_out(
         if issues:
             where = cluster.cluster
             rows.append(cluster_row(where.cloud, where.region, where.name, issues, names))
-    unsaved = sorted(
-        (result for result in disks.vms if result.saving is None), key=lambda result: vm_order(result, names)
-    )
-    rows += [vm_row(result, disks, names) for result in unsaved]
+    vms = sorted(disks.vms, key=lambda result: vm_order(result, names))
+    rows += [vm_row(result, disks, names) for result in vms if result.saving is None]
+    rows += [vm_row(result, disks, names) for result in vms if result.saving is not None and result.left]
     rows += [
         LeftOut(names.name(Kind.VM, vm.name), names.account(vm.cloud, vm.account, disks.subscriptions), vm.reason)
         for vm in disks.not_assessed
@@ -131,20 +129,32 @@ def cluster_issues(cluster: ClusterResult) -> str:
 
 
 def vm_order(result: VmResult, names: Names) -> Tuple[bool, float, str]:
-    """Order VMs without a saving: the priced first, the costliest first, then by name."""
+    """Order VMs: the priced first, the costliest first, then by name."""
     current = result.current
     return (current is None, -(current if current is not None else 0.0), names.name(Kind.VM, result.vm.name))
 
 
 def vm_row(result: VmResult, disks: DisksResult, names: Names) -> LeftOut:
-    """Give the row of a VM without a saving: its reasons, its mount points hidden under --anonymize, its cost today."""
-    reasons = [reason for reason in result.reasons if reason != NO_PRICE]
-    if result.price_note:
-        reasons.append(f"cost today unknown: {result.price_note}")
+    """Give a VM's row: why it has no saving, or which of its mounts stay; mount points hidden under --anonymize."""
     vm = result.vm
-    today = Cell("not priced", color=MUTED) if result.current is None else usd(half_up(result.current))
     account = names.account(vm.cloud, vm.account, disks.subscriptions)
-    return LeftOut(names.name(Kind.VM, vm.name), account, names.mounts("; ".join(reasons)), today)
+    why = names.mounts("; ".join(unsaved(result) if result.saving is None else result.left))
+    return LeftOut(names.name(Kind.VM, vm.name), account, why, vm_today(result))
+
+
+def unsaved(result: VmResult) -> List[str]:
+    """Give why a VM has no saving, and why its cost today is unknown unless that is already among the reasons."""
+    reasons = [*result.reasons, *result.left]
+    if result.price_note and not any(result.price_note in reason for reason in reasons):
+        reasons.append(f"cost today unknown: {result.price_note}")
+    return reasons
+
+
+def vm_today(result: VmResult) -> Optional[Union[str, Cell]]:
+    """Give a VM's cost today; None for a VM in the saving, whose cost the Disks pages show."""
+    if result.saving is not None:
+        return None
+    return Cell("not priced", color=MUTED) if result.current is None else usd(half_up(result.current))
 
 
 def closing(

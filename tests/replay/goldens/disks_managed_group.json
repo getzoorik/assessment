@@ -15,6 +15,7 @@
   "vms": [
    {
     "current": 70.0,
+    "left": [],
     "price_note": "",
     "reasons": [
      "run by another Azure service (Databricks): it is left to that service"

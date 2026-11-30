@@ -1,7 +1,8 @@
 """The disk part of the run: each cloud's VMs with data disks, the read inside them after a yes, and each one's saving.
 
-A VM's saving is what a pool the right size would save on its data disks, at list prices. A VM without one keeps the
-reasons.
+A VM's saving is what a pool the right size would save on its data disks, at list prices. Mounts that share data disks
+move together, as one group: a group that can't move stays on its disks, with the reason, and the pool takes the
+others. A VM without a saving keeps the reasons.
 """
 
 import re
@@ -56,7 +57,6 @@ from zoorik.system.workers import parallel
 
 KERNEL_FLOOR = (5, 14)
 BTRFS_READY = ("loaded", "module")
-NO_PRICE = "no list price"
 NO_SLOTS = "too few free data-disk slots to add the pool beside today's disks"
 SHARED = "its data disks are shared with other VMs: they stay as they are"
 NOT_MOUNTED = "no data disk is mounted inside the VM"
@@ -71,8 +71,10 @@ SCOPE_WORDS = {AZURE: ("Subscription", "VM", "disk"), AWS: ("Region", "instance"
 # What each cloud's inventory reads a few at a time, for the status line.
 INVENTORY_PROGRESS = {AZURE: "VM size lists", AWS: "regions"}
 MICROSOFT = re.compile(r"^Microsoft[.]")
+# The mount the VM runs from, which can't move to a pool.
+ROOT = "/"
 
-# The mounts a pool could take, each with the LUNs of the data disks under it.
+# Mounts on the VM's data disks, each with the LUNs of the disks under it.
 Mounts = Dict[str, List[int]]
 
 
@@ -118,19 +120,17 @@ class Figures:
 class Findings:
     """What the run found on a VM before sizing its pool.
 
-    That is why a pool can't go on it (red), what must be done first (amber), what the reader should know (notes), and
-    the mounts a pool could take, with their used space in GB when every one of them reports it.
+    That is why a pool can't go on it (red), what must be done first (amber), and the groups of mounts on no shared
+    disk.
     """
 
     red: Tuple[str, ...]
     amber: Tuple[str, ...]
-    notes: Tuple[str, ...]
-    mounts: Mounts
-    used_gb: Optional[float]
+    groups: Tuple[Mounts, ...]
 
     def reasons(self, *why: str) -> Tuple[str, ...]:
-        """Give the VM's reasons, with why its estimate stopped, if it did, before the notes."""
-        return (*self.red, *self.amber, *why, *self.notes)
+        """Give the VM's reasons, with why its estimate stopped, if it did, last."""
+        return (*self.red, *self.amber, *why)
 
 
 @dataclass(frozen=True)
@@ -144,12 +144,14 @@ class Measured:
 
 @dataclass(frozen=True)
 class Case:
-    """A VM ready for its pool: what the read inside it found, its limits, and its disks' figures."""
+    """A VM ready for its pool: what the read inside it found, its limits, the groups and their disks' figures."""
 
     vm: Vm
     guest: Guest
     limits: Limits
-    # The disks under the mounts a pool could take, by LUN.
+    # The groups of mounts a pool could take.
+    groups: Tuple[Mounts, ...]
+    # The disks under them, by LUN.
     measured: Mapping[int, Measured]
     figures: Figures
 
@@ -158,7 +160,7 @@ class Case:
 class Sized:
     """What sizing a VM's pool gave: the GB used on the mounts it takes, and the saving, or why there is none."""
 
-    used_gb: float
+    used_gb: Optional[float]
     saving: Optional[Saving]
     why: Tuple[str, ...]
 
@@ -179,7 +181,7 @@ class DisksAssessment:
         vms = [vm for inventory in inventories for vm in inventory.vms]
         prices = self._prices(vms)
         inside = self._inside(vms)
-        activity = self._activity(vms, inside)
+        activity = self._activity(vms, inside, prices)
         results = tuple(
             assess(vm, inside.get(vm.id), Figures(prices, activity, self._clouds[vm.cloud].prices)) for vm in vms
         )
@@ -255,9 +257,11 @@ class DisksAssessment:
         results = parallel(cloud.guest.read, vms, self._console.progress(f"{SCOPE_WORDS[cloud.key][1]}s"))
         return {vm.id: inside_of(result) for vm, result in zip(vms, results)}
 
-    def _activity(self, vms: Sequence[Vm], inside: Mapping[str, Inside]) -> Dict[str, Activity]:
+    def _activity(
+        self, vms: Sequence[Vm], inside: Mapping[str, Inside], prices: Mapping[str, Price]
+    ) -> Dict[str, Activity]:
         """Read 14 days of metrics for each disk a pool could take, once each, a few at a time."""
-        disks = list({disk.id: disk for vm in vms for disk in measured_disks(vm, inside.get(vm.id))}.values())
+        disks = list({disk.id: disk for vm in vms for disk in measured_disks(vm, inside.get(vm.id), prices)}.values())
         window = metric_window(self._clock)
 
         def hourly(disk: Disk) -> Hourly:
@@ -352,10 +356,36 @@ def data_mounts(vm: Vm, guest: Guest) -> Mounts:
     return mounts
 
 
-def poolable(vm: Vm, guest: Guest) -> Mounts:
-    """Give the data mounts a pool can take: those on no shared disk."""
+def groups(vm: Vm, guest: Guest) -> List[Mounts]:
+    """Give the VM's data mounts in the groups that move together, in the order of their first mounts."""
+    mounts = data_mounts(vm, guest)
+    found: List[Mounts] = []
+    for mount in mounts:
+        if not any(mount in group for group in found):
+            found.append(group_of(mount, mounts))
+    return found
+
+
+def group_of(mount: str, mounts: Mounts) -> Mounts:
+    """Give the mount and those of mounts that share a data disk with it, directly or through others."""
+    luns = set(mounts[mount])
+    while True:
+        group = {other: under_it for other, under_it in mounts.items() if luns & set(under_it)}
+        reached = {lun for under_it in group.values() for lun in under_it}
+        if reached == luns:
+            return group
+        luns = reached
+
+
+def merged(together: Sequence[Mounts]) -> Mounts:
+    """Give the mounts of all the groups."""
+    return {mount: luns for group in together for mount, luns in group.items()}
+
+
+def poolable(vm: Vm, guest: Guest) -> List[Mounts]:
+    """Give the groups of mounts on no shared disk."""
     shared = {data.lun for data in vm.data if data.disk is not None and data.disk.shared}
-    return {mount: luns for mount, luns in data_mounts(vm, guest).items() if not shared & set(luns)}
+    return [group for group in groups(vm, guest) if not any(shared & set(luns) for luns in group.values())]
 
 
 def under(vm: Vm, mounts: Mounts) -> List[DataDisk]:
@@ -364,11 +394,16 @@ def under(vm: Vm, mounts: Mounts) -> List[DataDisk]:
     return [data for data in vm.data if data.lun in luns]
 
 
-def measured_disks(vm: Vm, inside: Optional[Inside]) -> List[Disk]:
-    """Give the disks whose activity a pool on the VM needs: those under the mounts it could take."""
+def measured_disks(vm: Vm, inside: Optional[Inside], prices: Mapping[str, Price]) -> List[Disk]:
+    """Give the disks whose activity a pool on the VM needs: those of the groups only their metrics can keep back."""
     if inside is None or inside.guest is None:
         return []
-    return [data.disk for data in under(vm, poolable(vm, inside.guest)) if data.disk is not None]
+    disks: List[Disk] = []
+    for group in poolable(vm, inside.guest):
+        priced = priced_disks(vm, inside.guest, group, prices)
+        if not isinstance(priced, str):
+            disks += [disk for _, disk, _ in priced]
+    return disks
 
 
 def used_space(guest: Guest, mounts: Mounts) -> float:
@@ -381,19 +416,19 @@ def assess(vm: Vm, inside: Optional[Inside], figures: Figures) -> VmResult:
     guest, unread = matched(vm, inside)
     findings = examine(vm, guest)
     current, price_note = cost_now(vm, figures.prices)
-    result = VmResult(vm, findings.reasons(), findings.used_gb, current, price_note, None)
+    result = VmResult(vm, findings.reasons(), (), None, current, price_note, None)
     if findings.red:
         return result
     if guest is None:
         return replace(result, reasons=findings.reasons(f"disk usage not read: {unread}"))
-    # A mount whose used space isn't reported can't be sized; the notes name it.
-    if findings.used_gb is None:
-        return result
-    case = ready(vm, guest, findings.mounts, figures)
-    if isinstance(case, str):
-        return replace(result, reasons=findings.reasons(case))
-    sized = size_pool(case, findings.mounts, findings.used_gb)
-    return replace(result, reasons=findings.reasons(*sized.why), used_gb=sized.used_gb, saving=sized.saving)
+    if vm.limits is None:
+        return replace(result, reasons=findings.reasons(f"VM size limits not readable: {vm.facts_note}"))
+    case, left = ready(vm, guest, vm.limits, findings.groups, figures)
+    if not case.groups:
+        return replace(result, left=left)
+    sized = size_pool(case)
+    reasons = findings.reasons(*sized.why)
+    return replace(result, reasons=reasons, left=left, used_gb=sized.used_gb, saving=sized.saving)
 
 
 def matched(vm: Vm, inside: Optional[Inside]) -> Tuple[Optional[Guest], str]:
@@ -409,29 +444,26 @@ def matched(vm: Vm, inside: Optional[Inside]) -> Tuple[Optional[Guest], str]:
 
 
 def examine(vm: Vm, guest: Optional[Guest]) -> Findings:
-    """Find what stops a pool on the VM, what must be done first, and the mounts it could take with their used space."""
+    """Find what stops a pool on the VM, what must be done first, and the groups of mounts on no shared disk."""
     red = list(screen(vm))
     amber: List[str] = []
-    mounts: Mounts = {}
+    found: List[Mounts] = []
     if guest is not None:
-        mounts = poolable(vm, guest)
-        red += inside_red(vm, guest, mounts)
+        found = poolable(vm, guest)
+        red += inside_red(vm, guest, found)
         amber += kernel_work(guest)
     if any(data.disk is not None and data.disk.ade for data in vm.data):
         amber.append(ENCRYPTION)
-    missing = [] if guest is None else [mount for mount in mounts if mount not in guest.mounts]
-    notes = (f"used space on {missing[0]} not reported",) if missing else ()
-    used_gb = None if guest is None or missing or not mounts else used_space(guest, mounts)
-    return Findings(tuple(red), tuple(amber), notes, mounts, used_gb)
+    return Findings(tuple(red), tuple(amber), tuple(found))
 
 
-def inside_red(vm: Vm, guest: Guest, mounts: Mounts) -> List[str]:
+def inside_red(vm: Vm, guest: Guest, found: Sequence[Mounts]) -> List[str]:
     """Give why a pool can't go on the VM, from what the read inside it found."""
     red: List[str] = []
     if guest.btrfs not in BTRFS_READY:
         red.append(f"no btrfs in its Linux kernel ({guest.kernel}): a pool needs btrfs")
-    # No mount a pool could take: its data disks are shared, or none is mounted.
-    if not mounts:
+    # No group of mounts on disks of its own: its data disks are shared, or none is mounted.
+    if not found:
         red.append(SHARED if data_mounts(vm, guest) else NOT_MOUNTED)
     return red
 
@@ -458,55 +490,91 @@ def cost_now(vm: Vm, prices: Mapping[str, Price]) -> Tuple[Optional[float], str]
     return cents(total), ""
 
 
-def ready(vm: Vm, guest: Guest, mounts: Mounts, figures: Figures) -> Union[Case, str]:
-    """Give the VM ready for its pool, or why its pool can't be sized: its limits, or a disk's price or metrics."""
-    if vm.limits is None:
-        return f"VM size limits not readable: {vm.facts_note}"
-    priced: List[Tuple[int, Disk, float]] = []
-    for data in under(vm, mounts):
-        price = None if data.disk is None else figures.prices[data.disk.id].monthly
+def priced_disks(
+    vm: Vm, guest: Guest, group: Mounts, prices: Mapping[str, Price]
+) -> Union[List[Tuple[int, Disk, float]], str]:
+    """Give the disks under a group by LUN, with their list prices, or why the group stays on its disks."""
+    if ROOT in group:
+        return f"{ROOT} stays on its disks"
+    for mount in group:
+        # A mount whose used space isn't reported can't be sized.
+        if mount not in guest.mounts:
+            return f"used space on {mount} not reported"
+    disks: List[Tuple[int, Disk, float]] = []
+    for data in under(vm, group):
+        if data.disk is None:
+            return kept_back(group, data.note)
+        price = prices[data.disk.id]
         # A disk with no list price leaves nothing to set the pool's price against.
-        if data.disk is None or price is None:
-            return NO_PRICE
-        priced.append((data.lun, data.disk, price))
-    measured: Dict[int, Measured] = {}
+        if price.monthly is None:
+            return kept_back(group, price.note)
+        disks.append((data.lun, data.disk, price.monthly))
+    return disks
+
+
+def measured_group(vm: Vm, guest: Guest, group: Mounts, figures: Figures) -> Union[Dict[int, Measured], str]:
+    """Give the disks under a group by LUN, with their prices and metrics, or why the group stays on its disks."""
+    priced = priced_disks(vm, guest, group, figures.prices)
+    if isinstance(priced, str):
+        return priced
+    disks: Dict[int, Measured] = {}
     for lun, disk, price in priced:
         activity = figures.activity[disk.id]
         if activity.hourly is None:
-            return f"disk activity not read: {activity.note}"
-        measured[lun] = Measured(disk, price, activity.hourly)
-    return Case(vm, guest, vm.limits, measured, figures)
+            return kept_back(group, activity.note)
+        disks[lun] = Measured(disk, price, activity.hourly)
+    return disks
 
 
-def size_pool(case: Case, mounts: Mounts, used_gb: float) -> Sized:
-    """Size the pool on the mounts, and price it against the disks it replaces."""
+def kept_back(group: Mounts, note: str) -> str:
+    """Say why a group stays on its disks, naming it by its first mount."""
+    return f"{next(iter(group))} stays on its disks: {note}"
+
+
+def ready(
+    vm: Vm, guest: Guest, limits: Limits, found: Sequence[Mounts], figures: Figures
+) -> Tuple[Case, Tuple[str, ...]]:
+    """Give the VM ready for its pool with the groups it can take, and why each of the others stays on its disks."""
+    taken: List[Mounts] = []
+    measured: Dict[int, Measured] = {}
+    left: List[str] = []
+    for group in found:
+        disks = measured_group(vm, guest, group, figures)
+        if isinstance(disks, str):
+            left.append(disks)
+        else:
+            taken.append(group)
+            measured.update(disks)
+    return Case(vm, guest, limits, tuple(taken), measured, figures), tuple(left)
+
+
+def size_pool(case: Case) -> Sized:
+    """Size the pool on the VM's groups of mounts, and price it against the disks it replaces."""
     try:
-        pool, kept = plan_pool(case, mounts)
+        pool, kept = plan_pool(case)
     except (NotEstimated, AssessmentError) as error:
-        return Sized(used_gb, None, (str(error),))
+        return Sized(None, None, (str(error),))
     if pool is None:
-        return Sized(used_gb, None, (NO_SLOTS,))
+        return Sized(None, None, (NO_SLOTS,))
     return compare(case, kept, pool)
 
 
-def plan_pool(case: Case, mounts: Mounts) -> Tuple[Optional[Pool], Mounts]:
+def plan_pool(case: Case) -> Tuple[Optional[Pool], Mounts]:
     """Give the pool and the mounts it takes; None for the pool when the VM's free slots can't hold it.
 
-    While the pool can't carry the load, the busiest mount (by peak IOPS, then MB/s) stays on its disks; when none is
-    left to stay, the first reason stands.
+    While the pool can't carry the load, the busiest group (by peak IOPS, then MB/s) stays on its disks, down to the
+    last one.
     """
-    kept = dict(mounts)
-    first: Optional[Overloaded] = None
+    taken = list(case.groups)
     while True:
+        mounts = merged(taken)
         try:
-            return pool_for(case, kept), kept
-        except Overloaded as error:
-            if first is None:
-                first = error
-            # With one mount left, none can stay behind on its disks.
-            if len(kept) == 1:
-                raise first from None
-            del kept[busiest(case, kept)]
+            return pool_for(case, mounts), mounts
+        except Overloaded:
+            # With one group left, none can stay behind on its disks.
+            if len(taken) == 1:
+                raise
+            taken.remove(busiest(case, taken))
 
 
 def pool_for(case: Case, mounts: Mounts) -> Optional[Pool]:
@@ -522,14 +590,14 @@ def peak(case: Case, mounts: Mounts) -> Load:
     return peak_of([case.measured[data.lun].hourly for data in under(case.vm, mounts)], MEGABYTE[case.vm.cloud])
 
 
-def busiest(case: Case, mounts: Mounts) -> str:
-    """Name the mount whose disks are busiest: by peak IOPS, then MB/s."""
+def busiest(case: Case, taken: Sequence[Mounts]) -> Mounts:
+    """Give the group whose disks are busiest: by peak IOPS, then MB/s."""
 
-    def load(mount: str) -> Tuple[float, float]:
-        alone = peak(case, {mount: mounts[mount]})
+    def load(group: Mounts) -> Tuple[float, float]:
+        alone = peak(case, group)
         return alone.iops, alone.throughput
 
-    return max(mounts, key=load)
+    return max(taken, key=load)
 
 
 def compare(case: Case, kept: Mounts, pool: Pool) -> Sized:

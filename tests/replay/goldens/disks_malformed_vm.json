@@ -17,6 +17,7 @@
   "vms": [
    {
     "current": 130.0,
+    "left": [],
     "price_note": "",
     "reasons": [],
     "saving": {
@@ -84,6 +85,7 @@
    },
    {
     "current": 130.0,
+    "left": [],
     "price_note": "",
     "reasons": [
      "disk usage not read: unexpected answer: az vm run-command invoke gave no [stdout] part"

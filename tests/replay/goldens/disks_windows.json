@@ -15,6 +15,7 @@
   "vms": [
    {
     "current": 70.0,
+    "left": [],
     "price_note": "",
     "reasons": [
      "Windows VM: not estimated by this assessment yet"

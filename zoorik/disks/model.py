@@ -193,8 +193,11 @@ class VmResult:
     """What the disk part found on one VM: its used space, its cost today and its saving, or why it has none."""
 
     vm: Vm
+    # Why it has no saving, and the work its pool needs first.
     reasons: Tuple[str, ...]
-    # GB used on the mounts the pool takes; None where they couldn't be measured.
+    # Why each group of its mounts that could otherwise go on a pool stays on its disks, also beside a saving.
+    left: Tuple[str, ...]
+    # GB used on the mounts the pool takes; None where no pool was sized.
     used_gb: Optional[float]
     # What all its data disks cost a month; None when one has no price, with the first such reason in price_note.
     current: Optional[float]

@@ -528,7 +528,11 @@ def shared_disk() -> DiskScenario:
 
 
 def priced_and_unpriced() -> DiskScenario:
-    """Assess a VM with a priced P30 and a Standard SSD the price list doesn't price: its cost today is the P30's."""
+    """Assess a VM with /data on a priced P30 and /archive on a Standard SSD the price list doesn't price.
+
+    The pool takes /data: 100 + max(20, 50) = 150 GiB, three 64 GiB Premium SSD v2 disks and one of 8, 3 x 4.67 + 0.58 =
+    14.59 a month against the P30's 130. The Standard SSD's metrics aren't read. The cost today is the P30's.
+    """
     vm = vm_row("vm-one", [attached(0, "data-one", 1024), attached(1, "data-two", 1024, "StandardSSD_LRS")])
     disks = [disk_row("data-one", 1024, "P30"), disk_row("data-two", 1024, "E30", sku="StandardSSD_LRS")]
     printed = guest_output("L", [("0", ["/data"]), ("1", ["/archive"])], {"/data": 100, "/archive": 300}, AZURE_KERNEL)
@@ -537,7 +541,6 @@ def priced_and_unpriced() -> DiskScenario:
         skus(),
         run_command("vm-one", printed),
         monitor("data-one", [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]),
-        monitor("data-two", [hour(HOUR_ONE, (20, 10), (1e6, 1e6))]),
     ]
     return azure_scenario("priced-and-unpriced", calls, (True,))
 

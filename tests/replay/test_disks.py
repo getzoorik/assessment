@@ -124,6 +124,16 @@ class DisksFiguresTest(unittest.TestCase):
         self.assertEqual(half.today, 130)
         self.assertIsNone(vm_named(half, "vm-one").current)
 
+    def test_mounts_on_a_disk_with_no_price_stay_and_the_pool_takes_the_others(self) -> None:
+        """The pool takes /data alone: 200 GB at 14.59 against the P30's 130, a saving of 115.41, and $15 after."""
+        result = result_of("priced-and-unpriced")
+        saving = saving_of(result, "vm-one")
+        self.assertEqual([disk.id.rsplit("/", 1)[-1] for disk in saving.pooled], ["data-one"])
+        self.assertEqual((saving.pool_gb, saving.pool_cost, saving.monthly), (200, 14.59, 115.41))
+        left = "/archive stays on its disks: no list price for E30 LRS in westeurope"
+        self.assertEqual(vm_named(result, "vm-one").left, (left,))
+        self.assertEqual((result.today, result.saving, result.after), (130, 115, 15))
+
     def test_a_vm_in_no_zone_saves_on_premium_ssd(self) -> None:
         """Three P10s at 20 against a P30 at 130: 70, beside the shared disk, which stays."""
         saving = saving_of(result_of("shared-disk"), "vm-one")

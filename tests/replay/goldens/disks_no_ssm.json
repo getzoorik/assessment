@@ -13,6 +13,7 @@
   "vms": [
    {
     "current": 50.0,
+    "left": [],
     "price_note": "",
     "reasons": [
      "disk usage not read: Systems Manager does not manage it (no SSM agent reporting)"

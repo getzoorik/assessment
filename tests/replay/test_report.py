@@ -8,16 +8,18 @@ from tests.replay.test_kubernetes import ACCESS_DENIED
 from tests.replay.test_kubernetes import result_of as clusters_of
 from zoorik.cloud.keys import AZURE
 from zoorik.kubernetes.discovery import NO_NAME
-from zoorik.kubernetes.model import WorkloadResult
+from zoorik.kubernetes.model import KubernetesResult, WorkloadResult
 from zoorik.kubernetes.steps import SHARED_ROW, fewer_copies, spot
 from zoorik.report.blocks import Cell
 from zoorik.report.closing import LeftOut, cluster_issues, left_out
 from zoorik.report.figures import saving_cell
 from zoorik.report.kubernetes_pages import NO_ROOM, RAISED, pool_row, workload_row
 from zoorik.report.names import Names
+from zoorik.report.pdf import MUTED
 from zoorik.report.summary import DISKS_ROW, Row, Summary, saved_by, summary
 
 NAMES = Names("0123456789abcdef", anonymize=False)
+NO_CLUSTERS = KubernetesResult((), (), (), {})
 
 
 class PageOneTest(unittest.TestCase):
@@ -116,6 +118,30 @@ class NotInTheSavingTest(unittest.TestCase):
                 LeftOut(NO_NAME, "AKS · westeurope", "its record can't be read: name is missing"),
             ],
         )
+
+    def test_the_mounts_of_a_vm_in_the_saving_that_stay_have_a_row_without_a_cost(self) -> None:
+        """The saving takes /data; the row names /archive, hides it under --anonymize, and has no cost today."""
+        disks = disks_of("priced-and-unpriced")
+        why = "stays on its disks: no list price for E30 LRS in westeurope"
+        row = LeftOut("vm-one", "subscription-one", f"/archive {why}", None)
+        self.assertEqual(left_out(NO_CLUSTERS, disks, (), (), NAMES), [row])
+        hidden = left_out(NO_CLUSTERS, disks, (), (), Names("0123456789abcdef", anonymize=True))
+        self.assertRegex(hidden[0].why, rf"^mount-[0-9a-f]{{8}} {why}$")
+        self.assertEqual(left_out(NO_CLUSTERS, disks_of("linux-vm"), (), (), NAMES), [])
+
+    def test_a_vm_whose_mounts_all_stay_says_once_why_its_cost_is_unknown(self) -> None:
+        """Without its saving the VM is not priced; the price that is missing is among its reasons already."""
+        disks = disks_of("priced-and-unpriced")
+        result = replace(disks.vms[0], saving=None)
+        rows = left_out(NO_CLUSTERS, replace(disks, vms=(result,)), (), (), NAMES)
+        unpriced = "no list price for E30 LRS in westeurope"
+        why = f"/archive stays on its disks: {unpriced}"
+        not_priced = Cell("not priced", color=MUTED)
+        self.assertEqual(rows, [LeftOut("vm-one", "subscription-one", why, not_priced)])
+        declined = replace(result, left=(), reasons=("disk usage not read: declined at the prompt",))
+        rows = left_out(NO_CLUSTERS, replace(disks, vms=(declined,)), (), (), NAMES)
+        why = f"disk usage not read: declined at the prompt; cost today unknown: {unpriced}"
+        self.assertEqual(rows, [LeftOut("vm-one", "subscription-one", why, not_priced)])
 
     def test_workloads_kept_at_todays_requests_are_counted_with_why(self) -> None:
         """Two workloads the machines have no room to raise keep today's requests, and the row says so."""
