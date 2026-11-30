@@ -12,6 +12,8 @@ npx zoorik assess
 
 Or with pip: `pip install zoorik`, then `zoorik assess`. Either way it needs Python 3.8 or later. It runs in your terminal on Linux, macOS or Windows (PowerShell or Command Prompt), or in Azure Cloud Shell or AWS CloudShell, which already have everything it calls.
 
+[What the assessment covers](https://github.com/getzoorik/assessment/blob/main/docs/assessment-coverage.pdf) (PDF) lists every saving it counts.
+
 - [Where to run it](#where-to-run-it)
 - [What it reads](#what-it-reads)
 - [What it changes](#what-it-changes)
