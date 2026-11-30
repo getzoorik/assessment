@@ -66,7 +66,8 @@ class Saving:
     @property
     def month(self) -> int:
         """Give the saving a month in whole dollars: its items added to the cent, then rounded half up."""
-        return half_up(sum(cents(item.dollars) for item in self.items))
+        # Adding thousands of cents in floats drifts, and by how much depends on Python's version.
+        return half_up(cents(sum(cents(item.dollars) for item in self.items)))
 
 
 def counted(items: Iterable[Item]) -> Tuple[Item, ...]:
