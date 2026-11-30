@@ -6,10 +6,18 @@ from typing import Dict, List
 
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, failing
-from zoorik.cloud.aws import AwsCli
+from zoorik.cloud.aws import AwsCli, PriceDimension
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound, UnexpectedResponse
-from zoorik.pricing.machines import HOURS_PER_MONTH, AwsMachinePrices, AzureMachinePrices, Capacity, Committed, System
+from zoorik.pricing.machines import (
+    HOURS_PER_MONTH,
+    AwsMachinePrices,
+    AzureMachinePrices,
+    Capacity,
+    Committed,
+    MachineMeter,
+    System,
+)
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 
 REGION = "westeurope"
@@ -270,6 +278,44 @@ class AzureMachinePricesTest(CloudTestCase):
             prices.committed(REGION, "Standard_D4s_v5", System.LINUX)
         self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR, System.LINUX), 0.192)
 
+    def test_a_meter_charges_its_price_with_linux(self) -> None:
+        """A bill names a meter by its id, in either case. A Windows meter's price with Linux is its size's own.
+
+        D4s v5 and the two sizes made of it, with fewer CPUs, share one meter and one price.
+        """
+        windows = "Virtual Machines Dsv5 Series Windows"
+        items = [
+            {**item("Standard_D4s_v5", "D4s v5", 0.192), "meterId": "AAAA-1"},
+            {**item("Standard_D4-1s_v5", "D4s v5", 0.192), "meterId": "AAAA-1"},
+            {**item("Standard_D4-2s_v5", "D4s v5", 0.192), "meterId": "AAAA-1"},
+            {**item("Standard_D4s_v5", "D4s v5", 0.376, product=windows), "meterId": "aaaa-2"},
+            {**reservation("Standard_D4s_v5", "D4s v5", 1038.0), "meterId": "AAAA-1"},
+        ]
+        server = PriceServer({URL: {"Items": items}})
+        prices = AzureMachinePrices(server)
+        meters = {"aaaa-1": MachineMeter(System.LINUX, 0.192), "aaaa-2": MachineMeter(System.WINDOWS, 0.192)}
+        self.assertEqual(prices.meters(REGION), meters)
+        self.assertEqual(prices.hourly(REGION, "Standard_D4s_v5", Capacity.REGULAR, System.LINUX), 0.192)
+        self.assertEqual(server.urls, [URL])
+
+    def test_only_a_meter_of_regular_machines_with_one_price_is_known(self) -> None:
+        """One is spot, one is Cloud Services, one has two prices, and one is of a size not sold with Linux.
+
+        The last item has no id: it is its size's price, and no meter's.
+        """
+        items = [
+            {**item("Standard_D4s_v5", "D4s v5", 0.192), "meterId": "regular"},
+            {**item("Standard_D4s_v5", "D4s v5 Spot", 0.04), "meterId": "spot"},
+            {**item("Standard_D4s_v5", "D4s v5", 0.3, product="Dsv5 Series Cloud Services"), "meterId": "cloud"},
+            {**item("Standard_F4s_v2", "F4s v2", 0.169), "meterId": "two"},
+            {**item("Standard_F8s_v2", "F8s v2", 0.338), "meterId": "two"},
+            {**item("Standard_Z1", "Z1", 0.5, product="Virtual Machines Z Series Windows"), "meterId": "windows"},
+            item("Standard_D2s_v5", "D2s v5", 0.096),
+        ]
+        prices = AzureMachinePrices(PriceServer({URL: {"Items": items}}))
+        self.assertEqual(prices.meters(REGION), {"regular": MachineMeter(System.LINUX, 0.192)})
+        self.assertEqual(prices.hourly(REGION, "Standard_D2s_v5", Capacity.REGULAR, System.LINUX), 0.096)
+
     def test_a_failure_is_raised_for_every_type_of_the_region(self) -> None:
         """A list whose read failed is kept, not raised, by the read ahead; every type raises it, and none reads again.
 
@@ -524,3 +570,27 @@ class AwsMachinePricesTest(CloudTestCase):
         self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR, System.LINUX), 0.107)
         with self.assertRaisesRegex(PriceNotFound, r"^no 1-year price for m5.large in eu-west-1$"):
             prices.committed("eu-west-1", "m5.large", System.LINUX)
+
+    def test_a_usage_type_has_its_price_with_each_system(self) -> None:
+        """Linux and Windows machines share a usage type, so each system's list gives its own price of it.
+
+        A usage type with two prices has none, and so has one whose price is 0.
+        """
+
+        def used(usage: str, *hourly: str) -> str:
+            """Make one Price List product of a usage type, with its prices per hour."""
+            return priced({"instanceType": usage.split(":")[1], "usagetype": usage}, "Hrs", *hourly)
+
+        linux = [
+            used("EU-BoxUsage:m6i.xlarge", "0.2140000000"),
+            used("EU-BoxUsage:m5.large", "0.1070000000"),
+            used("EU-BoxUsage:m5.large", "0.1100000000"),
+            used("EU-BoxUsage:t3.nano", "0.0000000000"),
+        ]
+        windows = [used("EU-BoxUsage:m6i.xlarge", "0.3980000000")]
+        prices = self.prices([answer(PRICE_LIST, {"PriceList": linux}), answer(WINDOWS_LIST, {"PriceList": windows})])
+        for system, hourly in ((System.LINUX, 0.214), (System.WINDOWS, 0.398)):
+            usage = {"EU-BoxUsage:m6i.xlarge": PriceDimension(hourly, "Hrs")}
+            self.assertEqual(prices.usage("eu-west-1", system), usage)
+        self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR, System.LINUX), 0.107)
+        self.assertEqual(len(self.runner.runs), 2)

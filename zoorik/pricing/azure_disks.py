@@ -8,11 +8,12 @@ which is kept apart from its price.
 import math
 import re
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Tuple
+from typing import Dict, Mapping, Optional, Set, Tuple
 
 from zoorik.cloud.fields import Record
 from zoorik.errors import PriceNotFound
 from zoorik.format import cents
+from zoorik.pricing.billed import one_price
 from zoorik.pricing.disks import DiskSpec
 from zoorik.pricing.machines import HOURS_PER_MONTH
 from zoorik.pricing.retail import retail_items
@@ -89,6 +90,8 @@ class RegionDiskPrices:
     ultra: Mapping[str, Graduated]
     # US dollars for 10,000 operations of a Standard SSD, by its redundancy.
     operations: Mapping[str, float]
+    # The price of each meter a disk is charged on, by the id a bill names it by, in lowercase.
+    meters: Mapping[str, float]
 
 
 @dataclass(frozen=True)
@@ -101,6 +104,8 @@ class DiskItem:
     price: float
     # The usage a graduated price starts at; 0 for a meter with one price.
     tier_minimum: float
+    # The name a bill gives the meter; None when the list gives none.
+    meter_id: Optional[str]
 
 
 def disk_item(record: Record) -> DiskItem:
@@ -111,6 +116,7 @@ def disk_item(record: Record) -> DiskItem:
         unit=record.text("unitOfMeasure"),
         price=record.number("unitPrice"),
         tier_minimum=record.number("tierMinimumUnits"),
+        meter_id=record.optional_text("meterId"),
     )
 
 
@@ -171,6 +177,13 @@ class AzureDiskPrices:
             raise PriceNotFound(f"no list price for a Standard SSD's operations in {region}")
         return price
 
+    def meters(self, region: str) -> Mapping[str, float]:
+        """Give the price of each meter the region's disks are charged on, by the id a bill names it by, in lowercase.
+
+        A meter whose first units are free, such as Premium SSD v2's IOPS, has no one price.
+        """
+        return self._regions.get(region).meters
+
     def _read(self, region: str) -> RegionDiskPrices:
         """Read every managed-disk meter of a region.
 
@@ -181,6 +194,7 @@ class AzureDiskPrices:
         query = f"armRegionName eq '{region}' and priceType eq 'Consumption' and ({products})"
         tiers: Dict[str, float] = {}
         operations: Dict[str, float] = {}
+        meters: Dict[str, Set[float]] = {}
         provisioned: Dict[str, Dict[str, Dict[float, float]]] = {product: {} for product in PROVISIONED_PRODUCTS}
         for item in map(disk_item, retail_items(self._http, query)):
             tier = tier_price(item)
@@ -192,7 +206,10 @@ class AzureDiskPrices:
             meter = provisioned_meter(item)
             if meter is not None:
                 provisioned[item.product].setdefault(meter, {})[item.tier_minimum] = item.price
-        return RegionDiskPrices(tiers, provisioned["Azure Premium SSD v2"], provisioned["Ultra Disks"], operations)
+            if (tier is not None or meter is not None) and item.meter_id is not None:
+                meters.setdefault(item.meter_id.lower(), set()).add(item.price)
+        v2, ultra = provisioned["Azure Premium SSD v2"], provisioned["Ultra Disks"]
+        return RegionDiskPrices(tiers, v2, ultra, operations, one_price(meters))
 
 
 def tier_price(item: DiskItem) -> Optional[Tuple[str, float]]:

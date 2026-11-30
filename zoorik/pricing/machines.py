@@ -7,11 +7,12 @@ region's zones, of each zone's latest price. What a 1-year commitment lowers a p
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Iterable, List, Mapping, Optional, Protocol, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Set, Tuple
 
 from zoorik.cloud.aws import EC2_PRICES, AwsCli, PriceDimension
 from zoorik.cloud.fields import Record, listed
 from zoorik.errors import PriceNotFound
+from zoorik.pricing.billed import one_price
 from zoorik.pricing.retail import retail_items, savings_plan_items
 from zoorik.system.clock import Clock
 from zoorik.system.http import HttpClient
@@ -108,6 +109,8 @@ class MachineItem:
     price: float
     # The length of a reservation, whose price is for the whole of it; None for pay-as-you-go.
     reservation: Optional[str]
+    # The name a bill gives the meter; None when the list gives none.
+    meter_id: Optional[str]
 
 
 def machine_item(record: Record) -> MachineItem:
@@ -119,6 +122,7 @@ def machine_item(record: Record) -> MachineItem:
         unit=record.text("unitOfMeasure"),
         price=record.number("unitPrice"),
         reservation=record.optional_text("reservationTerm"),
+        meter_id=record.optional_text("meterId"),
     )
 
 
@@ -152,11 +156,40 @@ def item_capacity(item: MachineItem) -> Capacity:
 
 
 @dataclass(frozen=True)
-class AzureMachines:
-    """One region's machine list prices per hour on Azure, by each machine type's name in lowercase."""
+class MachineMeter:
+    """What a meter of machines at their regular price charges an hour: the system in it, and the price without one."""
 
-    hourly: Mapping[Tuple[str, Capacity, System], float]
+    system: System
+    linux: float
+
+
+# Regular and spot prices, by each machine type's name in lowercase.
+AzureHourly = Mapping[Tuple[str, Capacity, System], float]
+
+
+def machine_meters(items: Sequence[MachineItem], hourly: AzureHourly) -> Dict[str, MachineMeter]:
+    """Give each meter of machines at their regular price, by its id in lowercase.
+
+    The sizes that share a meter have one price.
+    """
+    found: Dict[str, Set[MachineMeter]] = {}
+    for item in items:
+        system = price_system(item)
+        linux = hourly.get((item.sku.lower(), Capacity.REGULAR, System.LINUX))
+        regular = item_capacity(item) is Capacity.REGULAR
+        if system is not None and linux is not None and regular and item.meter_id is not None:
+            found.setdefault(item.meter_id.lower(), set()).add(MachineMeter(system, linux))
+    return one_price(found)
+
+
+@dataclass(frozen=True)
+class AzureMachines:
+    """One region's machine list prices per hour on Azure."""
+
+    hourly: AzureHourly
+    # What an hour of a 1-year reservation costs, by each machine type's name in lowercase.
     reserved: Mapping[str, float]
+    meters: Mapping[str, MachineMeter]
 
 
 class AzureMachinePrices:
@@ -192,6 +225,10 @@ class AzureMachinePrices:
             raise no_commitment(machine_type, region)
         return Committed(regular, hourly)
 
+    def meters(self, region: str) -> Mapping[str, MachineMeter]:
+        """Give the region's meters of machines at their regular price, by the id a bill names them by, in lowercase."""
+        return self._regions.get(region).meters
+
     def _read_region(self, region: str) -> AzureMachines:
         """Read the lowest price of every machine type in the region, regular, spot and reserved for a year.
 
@@ -204,7 +241,8 @@ class AzureMachinePrices:
         )
         hourly: Dict[Tuple[str, Capacity, System], float] = {}
         reserved: Dict[str, float] = {}
-        for item in listed(retail_items(self._http, query), machine_item).read:
+        items = listed(retail_items(self._http, query), machine_item).read
+        for item in items:
             system = price_system(item)
             if system is None:
                 continue
@@ -215,7 +253,7 @@ class AzureMachinePrices:
             else:
                 price = item.price / HOURS_PER_YEAR
                 reserved[name] = min(price, reserved.get(name, price))
-        return AzureMachines(hourly, reserved)
+        return AzureMachines(hourly, reserved, machine_meters(items, hourly))
 
     def _read_plans(self, region: str) -> Dict[str, float]:
         """Read every machine type's price per hour on a 1-year savings plan, by its name in lowercase."""
@@ -237,9 +275,22 @@ class AwsMachine:
     one_year: Optional[float]
 
 
-def lowest_hourly(prices: Iterable[PriceDimension]) -> Optional[float]:
-    """Give the lowest positive price per hour; None when there is none."""
-    return min((price.usd for price in prices if price.unit == "Hrs" and price.usd > 0), default=None)
+@dataclass(frozen=True)
+class AwsMachines:
+    """One region's machine list prices on AWS with one system: by machine type, and by the usage type a bill names."""
+
+    types: Mapping[str, AwsMachine]
+    usage: Mapping[str, PriceDimension]
+
+
+def hourly_prices(prices: Iterable[PriceDimension]) -> List[PriceDimension]:
+    """Give the positive prices per hour."""
+    return [price for price in prices if price.unit == "Hrs" and price.usd > 0]
+
+
+def lowest(prices: Iterable[PriceDimension]) -> Optional[float]:
+    """Give the lowest price; None when there is none."""
+    return min((price.usd for price in prices), default=None)
 
 
 class AwsMachinePrices:
@@ -249,7 +300,7 @@ class AwsMachinePrices:
         """Read prices through aws; spot prices are those in effect at clock's time."""
         self._aws = aws
         self._clock = clock
-        self._listed: Memo[Tuple[str, System], Dict[str, AwsMachine]] = Memo(self._read_list)
+        self._listed: Memo[Tuple[str, System], AwsMachines] = Memo(self._read_list)
         self._spot: Memo[Tuple[str, System], Dict[str, float]] = Memo(self._read_spot)
 
     def read(self, region: str) -> None:
@@ -261,7 +312,7 @@ class AwsMachinePrices:
         if capacity is Capacity.SPOT:
             price = self._spot.get((region, system)).get(machine_type)
         else:
-            machine = self._listed.get((region, system)).get(machine_type)
+            machine = self._listed.get((region, system)).types.get(machine_type)
             price = None if machine is None else machine.on_demand
         if price is None:
             raise missing(machine_type, region, capacity, system)
@@ -272,12 +323,16 @@ class AwsMachinePrices:
 
         A 1-year EC2 Instance Savings Plan with nothing paid upfront costs the same.
         """
-        machine = self._listed.get((region, system)).get(machine_type)
+        machine = self._listed.get((region, system)).types.get(machine_type)
         if machine is None or machine.one_year is None:
             raise no_commitment(machine_type, region)
         return Committed(machine.on_demand, machine.one_year)
 
-    def _read_list(self, key: Tuple[str, System]) -> Dict[str, AwsMachine]:
+    def usage(self, region: str, system: System) -> Mapping[str, PriceDimension]:
+        """Give the on-demand price of each usage type of the region's machines, as a bill names it."""
+        return self._listed.get((region, system)).usage
+
+    def _read_list(self, key: Tuple[str, System]) -> AwsMachines:
         """Read the lowest positive prices per hour of every machine type in the region, with one system.
 
         A product that names no machine type prices nothing.
@@ -285,17 +340,16 @@ class AwsMachinePrices:
         region, system = key
         on_demand: Dict[str, List[PriceDimension]] = {}
         one_year: Dict[str, List[PriceDimension]] = {}
+        usage: Dict[str, Set[PriceDimension]] = {}
         for product in self._aws.price_products(EC2_PRICES, (("regionCode", region), *ON_DEMAND_TERMS[system])):
-            machine_type = product.attributes.get("instanceType")
+            machine_type, regular = product.attributes.get("instanceType"), hourly_prices(product.on_demand)
             if machine_type is not None:
-                on_demand.setdefault(machine_type, []).extend(product.on_demand)
-                one_year.setdefault(machine_type, []).extend(product.one_year)
-        prices = {kind: lowest_hourly(found) for kind, found in on_demand.items()}
-        return {
-            kind: AwsMachine(price, lowest_hourly(one_year[kind]))
-            for kind, price in prices.items()
-            if price is not None
-        }
+                on_demand.setdefault(machine_type, []).extend(regular)
+                one_year.setdefault(machine_type, []).extend(hourly_prices(product.one_year))
+            usage.setdefault(product.attributes.get("usagetype", ""), set()).update(regular)
+        prices = {kind: lowest(found) for kind, found in on_demand.items()}
+        types = {kind: AwsMachine(price, lowest(one_year[kind])) for kind, price in prices.items() if price is not None}
+        return AwsMachines(types, one_price(usage))
 
     def _read_spot(self, key: Tuple[str, System]) -> Dict[str, float]:
         """Read each machine type's spot price: the average over the region's zones of each zone's latest price."""

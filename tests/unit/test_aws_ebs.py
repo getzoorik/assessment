@@ -6,7 +6,7 @@ from typing import Dict, Mapping, Optional, Sequence
 
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, aws
-from zoorik.cloud.aws import AwsCli
+from zoorik.cloud.aws import AwsCli, PriceDimension
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import PriceNotFound
 from zoorik.pricing.aws_ebs import EBS_CHARGES, AwsEbsPrices, EbsRate, Served, ebs_rate, iops_band
@@ -109,6 +109,34 @@ class AwsEbsPricesTest(CloudTestCase):
         for spec, monthly in cases:
             self.assertEqual(self.prices.monthly(REGION, spec), monthly, spec)
         self.assertEqual(len(self.runner.runs), 3)
+
+    def test_a_usage_type_has_its_own_price_and_unit(self) -> None:
+        """Those of volumes do, each in its unit; a snapshot's and one with two prices have none. Nothing is read twice.
+
+        Here only the products whose usage type the list gives are served: gp3's GB, IOPS and throughput, and sc1's GB.
+        """
+        storage = [
+            product({"volumeApiName": "gp3", "usagetype": "EU-EBS:VolumeUsage.gp3"}, "GB-Mo", "0.0880000000"),
+            product({"volumeApiName": "sc1", "usagetype": "EU-EBS:VolumeUsage.sc1"}, "GB-Mo", "0.0168000000"),
+            product({"volumeApiName": "sc1", "usagetype": "EU-EBS:VolumeUsage.sc1"}, "GB-Mo", "0.0170000000"),
+            product({"usagetype": "EU-EBS:SnapshotUsage"}, "GB-Mo", "0.0500000000"),
+        ]
+        host, runner = self.host(
+            [
+                family_call("Storage", storage),
+                family_call("System Operation", OPERATIONS[:1]),
+                family_call("Provisioned Throughput", THROUGHPUT),
+            ]
+        )
+        prices = AwsEbsPrices(AwsCli(host, StartedCommands()))
+        found = {
+            "EU-EBS:VolumeUsage.gp3": PriceDimension(0.088, "GB-Mo"),
+            "EBS:VolumeP-IOPS.gp3": PriceDimension(0.0055, "IOPS-Mo"),
+            "EBS:VolumeP-Throughput.gp3": PriceDimension(40.96, "GiBps-mo"),
+        }
+        self.assertEqual(prices.usage(REGION), found)
+        self.assertEqual(prices.monthly(REGION, volume("gp3", 100, iops=3000, mbps=125)), 8.8)
+        self.assertEqual(len(runner.runs), 3)
 
     def test_an_iops_price_that_names_no_usage_leaves_only_its_type_unpriced(self) -> None:
         """The price could be any io2 band's, so io2 is not priced; the region's other types keep their prices."""

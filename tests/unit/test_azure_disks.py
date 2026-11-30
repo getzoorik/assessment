@@ -102,6 +102,21 @@ class AzureDiskPricesTest(unittest.TestCase):
         self.prices.monthly("westeurope", disk("Standard_LRS", 20))
         self.assertEqual(self.server.urls, [URL])
 
+    def test_a_meter_has_the_price_its_disks_are_charged(self) -> None:
+        """A tier's meter and the capacity's have one price. One with free units has two, so none is its own.
+
+        A disk's mount and its operations are no part of its list price. A bill names a meter in either case.
+        """
+        meters = ("P10", "P30", "Z10", "MOUNT", "S4", "OPS", "GIB", "IOPS", "IOPS", "MBPS", "MBPS")
+        items = [{**each, "meterId": f"AA-{meter}"} for each, meter in zip(ITEMS, meters)]
+        server = PriceServer({URL: {"Items": items}})
+        prices = AzureDiskPrices(server)
+        found = {"aa-p10": 19.71, "aa-p30": 135.17, "aa-z10": 29.57, "aa-s4": 1.54, "aa-gib": 0.0001}
+        self.assertEqual(prices.meters("westeurope"), found)
+        self.assertEqual(prices.monthly("westeurope", disk("Premium_LRS", 100)), 19.71)
+        self.assertEqual(server.urls, [URL])
+        self.assertEqual(self.prices.meters("westeurope"), {})
+
     def test_a_disk_with_no_price_says_why(self) -> None:
         """Each reason a disk has no price is its own PriceNotFound."""
         cases = [

@@ -56,7 +56,8 @@ zoorik/
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
-                   Prices API), machines.py, disks.py, azure_disks.py, aws_ebs.py and disk_limits.py
+                   Prices API), machines.py, disks.py, azure_disks.py, aws_ebs.py, disk_limits.py and billed.py (prices
+                   by the name a bill gives what it charges for)
   kubernetes/      the Kubernetes part: discovery.py (which clusters, and how each is read), collect.py (pools,
                    machines and pods), placement.py (where a pod may run), packing.py, catalogue.py (the machine
                    types a region offers), allocatable.py (what a type the cluster doesn't run gives its pods),
