@@ -135,6 +135,18 @@ class ManagedTest(unittest.TestCase):
             with self.subTest(metric=metric):
                 self.assertTrue(managed(replace(made(), metrics=("Resource", metric))))
 
+    def test_one_told_never_to_scale_down_waits_for_who_told_it(self) -> None:
+        """With a minimum of 4 and 4 copies, a minimum of 2 leaves all 4; every other policy lets it scale down."""
+        raw = autoscaler("shop", "web")
+        for policy, waits in (("Disabled", True), ("Max", False), ("Min", False), (None, False)):
+            raw["spec"]["behavior"] = {"scaleUp": {"selectPolicy": "Disabled"}, "scaleDown": {"selectPolicy": policy}}
+            with self.subTest(policy=policy):
+                self.assertEqual(managed(kept_autoscaler(raw)), waits)
+        for behavior in (None, {}, {"scaleUp": {"selectPolicy": "Disabled"}}):
+            raw["spec"]["behavior"] = behavior
+            with self.subTest(behavior=behavior):
+                self.assertFalse(managed(kept_autoscaler(raw)))
+
 
 class AutoscaledTest(unittest.TestCase):
     """autoscaled: each app's autoscalers as one."""

@@ -336,6 +336,7 @@ class ScriptTest(InvokeTestCase):
             autoscaler("shop", "api"),
             autoscaler("shop", "cart", labels={"app": "cart"}, annotations=None, managedFields=None),
         ]
+        autoscalers[1]["spec"]["behavior"] = {"scaleDown": {"selectPolicy": "Disabled"}}
         cluster = Cluster({**SMALL.objects, AUTOSCALERS.name: autoscalers}, SAMPLES)
         self.run_in_folder(cluster, SHORT_WINDOW)
         read = self.invoke(self.logs, SHORT_WINDOW)

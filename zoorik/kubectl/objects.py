@@ -55,6 +55,8 @@ WRITTEN_SPEC = "f:spec"
 WRITTEN_MINIMUM = "f:minReplicas"
 # An autoscaler that gives no minimum keeps at least one copy.
 DEFAULT_MINIMUM = 1
+# The policy of an autoscaler told never to scale down.
+DISABLED = "Disabled"
 
 
 @dataclass(frozen=True)
@@ -286,6 +288,7 @@ AUTOSCALER = Fields(
                 "scaleTargetRef": Fields({"kind": WHOLE, "name": WHOLE}),
                 "minReplicas": WHOLE,
                 "metrics": Each(Fields({"type": WHOLE})),
+                "behavior": Fields({"scaleDown": Fields({"selectPolicy": WHOLE})}),
             }
         ),
     }
@@ -700,6 +703,7 @@ class Autoscaler:
     writers: Tuple[Writer, ...]
     # The types of its metrics, such as Resource.
     metrics: Tuple[str, ...]
+    scales_down: bool
 
 
 # The API leaves an empty map or list out of an object, so one that is missing is empty.
@@ -994,6 +998,13 @@ def _writer(record: Record) -> Writer:
     return Writer(_text(record, "manager"), _text(record, "operation"), _present(spec, WRITTEN_MINIMUM))
 
 
+def _scales_down(spec: Record) -> bool:
+    """Tell whether an autoscaler may scale down, as one that says nothing about it may."""
+    behavior = spec.optional_record("behavior")
+    down = None if behavior is None else behavior.optional_record("scaleDown")
+    return _text(down, "selectPolicy") != DISABLED
+
+
 def read_autoscaler(record: Record) -> Autoscaler:
     """Read one HorizontalPodAutoscaler, as slim kept it."""
     metadata, spec = record.record("metadata"), record.record("spec")
@@ -1009,6 +1020,7 @@ def read_autoscaler(record: Record) -> Autoscaler:
         owned=bool(_records(metadata, "ownerReferences")),
         writers=tuple(_writer(item) for item in _records(metadata, "managedFields")),
         metrics=tuple(_text(item, "type") for item in _records(spec, "metrics")),
+        scales_down=_scales_down(spec),
     )
 
 

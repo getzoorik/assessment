@@ -166,7 +166,7 @@ class SlimTest(unittest.TestCase):
         )
 
     def test_an_autoscaler_keeps_only_its_allowed_fields(self) -> None:
-        """An autoscaler keeps its target, its minimum and its metrics' types, and who wrote it.
+        """An autoscaler keeps its target, its minimum, its metrics' types, its policy to scale down and who wrote it.
 
         Of a tool's label or annotation only that it is there, of an owner nothing, and of a program's fields only
         whether the minimum is one.
@@ -180,6 +180,10 @@ class SlimTest(unittest.TestCase):
             ownerReferences=[owner("ScaledObject", "web")],
             managedFields=[writer("helm"), writer("kubectl", "Apply", {"f:metadata": {"f:labels": {}}}), CONTROLLER],
         )
+        raw["spec"]["behavior"] = {
+            "scaleUp": {"selectPolicy": "Max"},
+            "scaleDown": {"selectPolicy": "Disabled", "stabilizationWindowSeconds": 300},
+        }
         self.assertEqual(
             slim(raw, AUTOSCALER, "horizontalpodautoscalers[0]"),
             {
@@ -198,6 +202,7 @@ class SlimTest(unittest.TestCase):
                     "scaleTargetRef": {"kind": "Rollout", "name": "web"},
                     "minReplicas": 2,
                     "metrics": [{"type": "Resource"}],
+                    "behavior": {"scaleDown": {"selectPolicy": "Disabled"}},
                 },
             },
         )
@@ -570,6 +575,7 @@ class ReadTest(unittest.TestCase):
             owned=False,
             writers=writers,
             metrics=("Resource",),
+            scales_down=True,
         )
         self.assertEqual(self.read.scaling, Scaling((read,), None))
 
@@ -577,7 +583,7 @@ class ReadTest(unittest.TestCase):
         """With no minReplicas it keeps 1 copy, as the API has it; a writer or a metric may leave its name out."""
         target = {"kind": "Deployment", "name": "web"}
         raw: Json = {"metadata": {"namespace": "shop", "managedFields": [{}]}, "spec": {"scaleTargetRef": target}}
-        bare = Autoscaler("shop", "Deployment", "web", 1, "", False, False, (Writer("", "", False),), ())
+        bare = Autoscaler("shop", "Deployment", "web", 1, "", False, False, (Writer("", "", False),), (), True)
         self.assertEqual(kept_autoscaler(raw), bare)
         raw["spec"]["metrics"] = [{}]
         self.assertEqual(kept_autoscaler(raw), replace(bare, metrics=("",)))
