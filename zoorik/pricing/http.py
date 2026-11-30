@@ -4,15 +4,19 @@ import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Callable, Optional
+from dataclasses import dataclass
+from typing import Callable, Optional, Union
 
 from zoorik import __version__
 from zoorik.cloud.fields import parse_json
 from zoorik.errors import PriceListUnreachable
 from zoorik.system.clock import Clock
 
-# A failure that may pass is tried 3 times: it waits 2 s after the first try and 4 s after the second.
+# A failure that may pass is tried 3 times: it waits 2 s after the first try and 4 s after the second, or the seconds
+# a throttled answer names.
 RETRY_WAITS = (2.0, 4.0)
+# The header a throttled answer names those seconds in: the Azure price list's own, else the standard one.
+WAIT_HEADERS = ("x-ms-ratelimit-retailprices-retry-after", "Retry-After")
 TIMEOUT = 60.0
 USER_AGENT = f"zoorik-assessment/{__version__}"
 TOO_MANY_REQUESTS = 429
@@ -28,9 +32,20 @@ def urlopen_body(request: urllib.request.Request, timeout: float) -> bytes:
     return body
 
 
-def may_pass(status: int) -> bool:
-    """Tell whether an HTTP error may pass on a later try: the server throttled the request, or failed itself."""
-    return status == TOO_MANY_REQUESTS or status >= SERVER_ERRORS
+@dataclass(frozen=True)
+class MayPass:
+    """A failure that may pass on a later try, and the seconds its answer says to wait; None when it names none."""
+
+    wait: Optional[float]
+
+
+def may_pass(error: urllib.error.HTTPError) -> Optional[MayPass]:
+    """Give the failure when it may pass: the server throttled the request, or failed itself; None for any other."""
+    if error.code == TOO_MANY_REQUESTS:
+        named = [error.headers.get(header, "") for header in WAIT_HEADERS]
+        # A header may also hold a date, or nothing.
+        return MayPass(next((float(seconds) for seconds in named if seconds.isdecimal()), None))
+    return MayPass(None) if error.code >= SERVER_ERRORS else None
 
 
 class UrllibHttpClient:
@@ -45,26 +60,26 @@ class UrllibHttpClient:
         """GET url and give its body, parsed as JSON."""
         source = f"the public price list ({urllib.parse.urlsplit(url).hostname})"
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        for wait in RETRY_WAITS:
-            body = self._try(request, source)
-            if body is not None:
-                return parse_json(body.decode("utf-8", errors="replace"), source)
-            self._clock.sleep(wait)
-        body = self._try(request, source)
-        if body is None:
-            raise PriceListUnreachable(f"{source} is not reachable")
-        return parse_json(body.decode("utf-8", errors="replace"), source)
+        for wait in (*RETRY_WAITS, None):
+            answer = self._try(request, source)
+            if isinstance(answer, bytes):
+                return parse_json(answer.decode("utf-8", errors="replace"), source)
+            # After the last try there is nothing to wait for.
+            if wait is not None:
+                self._clock.sleep(wait if answer.wait is None else answer.wait)
+        raise PriceListUnreachable(f"{source} is not reachable")
 
-    def _try(self, request: urllib.request.Request, source: str) -> Optional[bytes]:
-        """Send request once: give its body, or None after a failure that may pass; raise any other failure."""
+    def _try(self, request: urllib.request.Request, source: str) -> Union[bytes, MayPass]:
+        """Send request once: give its body, or the failure when it may pass; raise any other failure."""
         try:
             return self._fetch(request, TIMEOUT)
         except urllib.error.HTTPError as error:
             # The error holds the server's open answer; closing it frees the connection now, not at garbage collection.
             error.close()
-            if may_pass(error.code):
-                return None
-            raise PriceListUnreachable(f"{source} refused the request (HTTP {error.code})") from None
+            failure = may_pass(error)
+            if failure is None:
+                raise PriceListUnreachable(f"{source} refused the request (HTTP {error.code})") from None
+            return failure
         except (urllib.error.URLError, http.client.HTTPException, OSError):
             # The connection could not be made, broke off or timed out, which may pass.
-            return None
+            return MayPass(None)
