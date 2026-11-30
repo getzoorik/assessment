@@ -63,9 +63,9 @@ zoorik/
                    shares.py, model.py, assessment.py and steps/ (the saving steps, in order)
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
                    inside a VM), pools.py, model.py and assessment.py
-  report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
-                   disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
-                   (--anonymize) and document.py
+  report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), parts.py (both parts' rows),
+                   kubernetes_pages.py, disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py,
+                   names.py (--anonymize) and document.py
 tests/
   unit/            the unit tests, plus test_layers.py and test_names.py
   replay/          record and replay: the fake cloud, the scenarios and the goldens

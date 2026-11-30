@@ -6,6 +6,9 @@ from typing import Iterable, Tuple
 
 from zoorik.format import cents, half_up
 
+# How a row of the first part is saved, as its todo says: a product makes the change, or the cost goes with that change.
+DIRECT, COMES_WITH_IT = "direct", "comes with it"
+
 
 class Kind(Enum):
     """A kind of name the report shows, by the prefix its hash takes."""
@@ -48,7 +51,10 @@ class Item:
 
 @dataclass(frozen=True)
 class Saving:
-    """A saving: its row, what it assumes ("" for nothing), what to do for it, its items, and what it lacks."""
+    """A saving: its row, what it assumes ("" for nothing), what to do for it, its items, and what it lacks.
+
+    In the first part, what to do is how it is saved: DIRECT or COMES_WITH_IT.
+    """
 
     row: str
     assumption: str
