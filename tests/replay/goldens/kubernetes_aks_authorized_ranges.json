@@ -55,56 +55,64 @@
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 292,
       "name": "Smaller pods",
-      "row": "smaller pods, spare machines and one big pool"
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "Direct."
      },
      {
       "after": 292,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 292,
       "name": "Spare machines",
-      "row": "smaller pods, spare machines and one big pool"
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "Direct."
      },
      {
       "after": 292,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 292,
       "name": "One big pool",
-      "row": "smaller pods, spare machines and one big pool"
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "Direct."
      },
      {
       "after": 292,
       "assumption": "",
       "before": 292,
       "name": "Cheaper machine types",
-      "row": "cheaper machine types"
+      "row": "cheaper machine types",
+      "todo": "Direct."
      },
      {
       "after": 292,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 292,
       "name": "One big pool",
-      "row": "smaller pods, spare machines and one big pool"
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "Direct."
      },
      {
       "after": 270,
       "assumption": "the pods that nothing recreates are created again on other machines",
       "before": 292,
       "name": "Pods that nothing recreates",
-      "row": "pods that nothing recreates"
+      "row": "pods that nothing recreates",
+      "todo": "Indirect: create these pods again once; their machines then go."
      },
      {
       "after": 270,
       "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
       "before": 270,
       "name": "Fewer copies at quiet times",
-      "row": "fewer copies at quiet times"
+      "row": "fewer copies at quiet times",
+      "todo": "Direct."
      },
      {
       "after": 270,
       "assumption": "the machines running at quiet times, 12 h a day, on spot",
       "before": 270,
       "name": "Spot",
-      "row": "spot"
+      "row": "spot",
+      "todo": "Direct."
      }
     ],
     "usage": null,

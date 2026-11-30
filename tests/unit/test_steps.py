@@ -7,7 +7,7 @@ from typing import List
 
 from tests.unit.fleet import TYPE, machine, pool, state
 from zoorik.kubernetes.model import ClusterState, Machine, Phase, Rate, StepResult
-from zoorik.kubernetes.steps import Pipeline, Step, fleet_month, line_months, month
+from zoorik.kubernetes.steps import DIRECT, Pipeline, Step, fleet_month, line_months, month
 from zoorik.pricing.machines import Capacity
 
 # $158.30 a month: 730 x (0.20 + 0.01) + 5.
@@ -31,6 +31,7 @@ class FirstOnSpot:
 
     name = row = "Spot"
     assumption = ""
+    todo = DIRECT
 
     def apply(self, before: ClusterState) -> ClusterState:
         """Give the state with its first machine on spot."""
@@ -43,6 +44,7 @@ class Without:
 
     name = row = "Fewer machines"
     assumption = ""
+    todo = DIRECT
 
     def apply(self, before: ClusterState) -> ClusterState:
         """Give the state without its last machine."""
@@ -54,6 +56,7 @@ class At:
 
     name = row = "Commitment"
     assumption = ""
+    todo = DIRECT
 
     def __init__(self, hourly: float) -> None:
         """Price each machine at hourly."""
@@ -127,7 +130,9 @@ class TailTest(unittest.TestCase):
 
     def test_a_step_is_measured_on_what_the_tail_leaves(self) -> None:
         """Five at $146, one of them on spot at 36.50: 584 + 37 = $621. With four, 438 + 37 = $475: $146 saved."""
-        self.assertEqual(self.run_with_spot(Without()), [StepResult("Fewer machines", "Fewer machines", "", 621, 475)])
+        self.assertEqual(
+            self.run_with_spot(Without()), [StepResult("Fewer machines", "Fewer machines", "", DIRECT, 621, 475)]
+        )
 
     def test_the_state_left_is_the_one_before_the_tail(self) -> None:
         """The four machines are regular, for the next pipeline to start from."""

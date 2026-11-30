@@ -8,7 +8,7 @@ on spot or closed stays as it is, and one whose type has no spot price stays at 
 from dataclasses import replace
 
 from zoorik.kubernetes.model import ClusterState, Machine, Phase
-from zoorik.kubernetes.steps import QUIET_HOURS
+from zoorik.kubernetes.steps import DIRECT, QUIET_HOURS
 
 ROW = "spot"
 ASSUMPTION = "the machines running at quiet times, 12 h a day, on spot"
@@ -20,6 +20,7 @@ class Spot:
     name = "Spot"
     row = ROW
     assumption = ASSUMPTION
+    todo = DIRECT
 
     def apply(self, state: ClusterState) -> ClusterState:
         """Give the state with each machine of the quiet times that can run spot at its spot price then."""

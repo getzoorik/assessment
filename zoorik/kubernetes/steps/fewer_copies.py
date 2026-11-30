@@ -14,7 +14,7 @@ from typing import Dict, List, Sequence, Set, Tuple
 from zoorik.kubectl.api import Scaling
 from zoorik.kubectl.objects import ADDON_MODE, Autoscaler
 from zoorik.kubernetes.model import ClusterState, Phase, Pod, Workload
-from zoorik.kubernetes.steps import QUIET_HOURS, month
+from zoorik.kubernetes.steps import DIRECT, QUIET_HOURS, month
 from zoorik.kubernetes.steps.packed import open_machines, packed
 from zoorik.kubernetes.steps.smaller_pods import RECONCILE
 
@@ -32,6 +32,7 @@ class FewerCopies:
     name = "Fewer copies at quiet times"
     row = ROW
     assumption = ASSUMPTION
+    todo = DIRECT
 
     def __init__(self, scaling: Scaling) -> None:
         """Count copies with the cluster's autoscalers."""

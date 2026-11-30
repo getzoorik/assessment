@@ -189,12 +189,14 @@ class ClusterState:
 
 @dataclass(frozen=True)
 class StepResult:
-    """What one step left: the cost a month before and after it, in whole dollars, and the page-1 row it counts in."""
+    """What one step left: the cost a month before and after it, in whole dollars, and the row it counts in."""
 
     name: str
     row: str
     # The assumption its figure rests on, stated beside it; "" for none.
     assumption: str
+    # What the customer does for its saving.
+    todo: str
     before: int
     after: int
 

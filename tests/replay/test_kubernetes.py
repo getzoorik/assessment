@@ -33,7 +33,7 @@ from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
 from zoorik.kubectl.objects import VOLUMES
-from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, aws_clusters, azure_clusters
+from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, aws_clusters, azure_clusters, part_one
 from zoorik.kubernetes.discovery import INVOKE_OFF, NO_INVOKE, NO_NAME, PRIVATE_ENDPOINT, STOPPED_REASON, Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
@@ -213,6 +213,40 @@ class QuietHoursTest(unittest.TestCase):
         self.assertEqual(
             (apps.pool, apps.quiet, apps.spot, apps.spot_note),
             ("apps", 3, None, "no spot price for Standard_D4s_v5 in westeurope"),
+        )
+
+
+class PartOneTest(unittest.TestCase):
+    """The rows the steps count in, on the clusters of the scenarios."""
+
+    def test_the_rows_of_each_scenario_add_up_to_its_saving(self) -> None:
+        """Each step's saving is the cost before it less the cost after it, so the rows add up to the whole dollar."""
+        for scenario in SCENARIOS:
+            with self.subTest(scenario.name):
+                result = run(scenario).result
+                self.assertEqual(sum(row.month for row in part_one(result)), result.saving)
+
+    def test_a_row_says_what_it_assumes_and_what_the_customer_does(self) -> None:
+        """The quiet-hours cluster saves 292 + 146 on its machines, 73 with fewer copies and 117 on spot."""
+        rows = part_one(result_of("aks-quiet-hours"))
+        any_pool = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
+        again = "the pods that nothing recreates are created again on other machines"
+        copies = "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day"
+        spot = "the machines running at quiet times, 12 h a day, on spot"
+        self.assertEqual(
+            [(row.row, row.assumption, row.todo, row.month) for row in rows],
+            [
+                ("smaller pods, spare machines and one big pool", any_pool, "Direct.", 438),
+                ("cheaper machine types", "", "Direct.", 0),
+                (
+                    "pods that nothing recreates",
+                    again,
+                    "Indirect: create these pods again once; their machines then go.",
+                    0,
+                ),
+                ("fewer copies at quiet times", copies, "Direct.", 73),
+                ("spot", spot, "Direct.", 117),
+            ],
         )
 
 

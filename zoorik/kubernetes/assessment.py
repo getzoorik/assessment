@@ -48,6 +48,7 @@ from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot
 from zoorik.pricing.machines import Capacity, MachinePrices
+from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.workers import parallel
 
 # How each cloud's lines name the scope its clusters are listed in.
@@ -433,3 +434,19 @@ def assess(
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
     )
+
+
+def part_one(result: KubernetesResult) -> Tuple[Saving, ...]:
+    """Give the rows the steps count in, in their order, each with what it saves on each cluster."""
+    steps = {step.row: step for cluster in result.clusters for step in cluster.steps}
+    return tuple(
+        Saving(row, step.assumption, step.todo, counted(saved(cluster, row) for cluster in result.clusters))
+        for row, step in steps.items()
+    )
+
+
+def saved(cluster: ClusterResult, row: str) -> Item:
+    """Give what a cluster saves in a row: the sum of its steps, in whole dollars, so the rows add up exactly."""
+    where = cluster.cluster
+    dollars = sum(step.saving for step in cluster.steps if step.row == row)
+    return Item(Kind.CLUSTER, where.name, Place(where.cloud, where.account, where.region), "", dollars)

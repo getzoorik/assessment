@@ -24,7 +24,7 @@ from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONT
 from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, StepResult, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
+from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.pricing.machines import Capacity
@@ -644,6 +644,7 @@ class StepThatAddsMachines:
     name = "Adds a machine"
     row = "test"
     assumption = ""
+    todo = DIRECT
 
     def apply(self, before: ClusterState) -> ClusterState:
         """Add one more machine like the first."""
@@ -658,7 +659,7 @@ class PipelineTest(unittest.TestCase):
         """A step whose state costs more than the one before it leaves the state as it was, and saves $0."""
         today = worked_figure()
         after, steps = Pipeline([StepThatAddsMachines()]).run(today)
-        self.assertEqual((after, steps), (today, (StepResult("Adds a machine", "test", "", 730, 730),)))
+        self.assertEqual((after, steps), (today, (StepResult("Adds a machine", "test", "", DIRECT, 730, 730),)))
 
     def test_a_workload_whose_raise_a_machine_has_no_room_for_is_packed_at_todays_requests(self) -> None:
         """Every pod peaks at 3000m, so would ask 3900m: three on m1 ask 11,700m of its 4000m, so all keep 100m.

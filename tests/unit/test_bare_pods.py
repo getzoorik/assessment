@@ -9,7 +9,7 @@ from tests.unit.test_part_search import cheaper, offer
 from zoorik.kubernetes.collect import DEVICE_CLAIM, LOCAL_VOLUME, NO_CONTROLLER
 from zoorik.kubernetes.model import ClusterState, Pod
 from zoorik.kubernetes.steps import Pipeline, Step, month
-from zoorik.kubernetes.steps.bare_pods import ASSUMPTION, ROW, BarePods
+from zoorik.kubernetes.steps.bare_pods import ASSUMPTION, ROW, TODO, BarePods
 from zoorik.kubernetes.steps.packed import OneBigPool
 
 
@@ -40,6 +40,8 @@ class BarePodsTest(unittest.TestCase):
         self.assertEqual((result.name, result.row, result.assumption), ("Pods that nothing recreates", ROW, ASSUMPTION))
         self.assertEqual(ROW, "pods that nothing recreates")
         self.assertEqual(ASSUMPTION, "the pods that nothing recreates are created again on other machines")
+        self.assertEqual(result.todo, TODO)
+        self.assertEqual(TODO, "Indirect: create these pods again once; their machines then go.")
 
     def test_they_stay_where_they_are_created(self) -> None:
         """Both are created on m1, and keep it from then on: each has its reason to stay again, in its new place."""

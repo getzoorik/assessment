@@ -14,7 +14,7 @@ from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Pod, Resources
 from zoorik.kubernetes.packing import Job, pack
 from zoorik.kubernetes.placement import Placed, demand_of, empty_room, overheads
-from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, fleet_month
+from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, fleet_month
 
 # Cheapest first: a machine's month per share of the pods' demand, or, for a machine with no room for that demand, last.
 Rank = Tuple[int, Fraction, str]
@@ -111,6 +111,7 @@ class SpareMachines:
     name = "Spare machines"
     row = SHARED_ROW
     assumption = SHARED_ASSUMPTION
+    todo = DIRECT
 
     def apply(self, state: ClusterState) -> ClusterState:
         """Pack each pool in turn, by pool id."""
@@ -125,6 +126,7 @@ class OneBigPool:
     name = "One big pool"
     row = SHARED_ROW
     assumption = SHARED_ASSUMPTION
+    todo = DIRECT
 
     def __init__(self, today: Sequence[Machine]) -> None:
         """Pack onto today's open machines too, some of which an earlier step may have removed."""

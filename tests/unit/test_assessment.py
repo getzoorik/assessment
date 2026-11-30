@@ -7,18 +7,29 @@ from typing import Dict, List, Optional, Tuple
 from tests.unit.fleet import TYPE, api_pod, disk, machine, pool, state
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
-from zoorik.cloud.keys import AZURE
+from zoorik.cloud.keys import AWS, AZURE
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Storage
 from zoorik.kubectl.objects import CsiNode, PersistentVolumeClaim
 from zoorik.kubernetes.allocatable import TypeRoom
-from zoorik.kubernetes.assessment import Price, PriceKey, Reading, assess, equipped, line_results, rated, types_of
+from zoorik.kubernetes.assessment import (
+    Price,
+    PriceKey,
+    Reading,
+    assess,
+    equipped,
+    line_results,
+    part_one,
+    rated,
+    types_of,
+)
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import collect
-from zoorik.kubernetes.model import ClusterId, Rate
+from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
 from zoorik.pricing.machines import Capacity
+from zoorik.savings import Item, Kind, Place, Saving
 
 REGION = "westeurope"
 CLUSTER = ClusterId(AZURE, "sub-one", REGION, "cluster-one")
@@ -190,6 +201,60 @@ class AssessTest(unittest.TestCase):
         planned = {Part(Capacity.SPOT, "amd64"): (Candidate(kind(name), room, {"zone-1": frozenset()}),)}
         result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned(planned, ()))
         return [(each.name, each.before, each.after) for each in result.steps if each.saving]
+
+
+class PartOneTest(unittest.TestCase):
+    """part_one gives the rows the steps count in, as values."""
+
+    def test_each_row_has_the_clusters_it_saves_on_and_the_rows_add_up(self) -> None:
+        """Packing saves 30 + 20 = $50 on one and $80 on two, spot $5 on one: 55 + 80 = $135, as before less after.
+
+        The largest comes first in a row, a cluster the row saves nothing on isn't in it, and a row that saves nothing
+        has no items.
+        """
+        one = cluster_result(
+            ClusterId(AZURE, "sub-one", "westeurope", "cluster-one"),
+            StepResult("Spare machines", "packing", "any pool", "Direct.", 100, 70),
+            StepResult("Cheaper machine types", "types", "", "Direct.", 70, 70),
+            StepResult("One big pool", "packing", "any pool", "Direct.", 70, 50),
+            StepResult("Spot", "spot", "12 hours", "Indirect.", 50, 45),
+        )
+        two = cluster_result(
+            ClusterId(AWS, "acct-two", "eu-west-1", "cluster-two"),
+            StepResult("Spare machines", "packing", "any pool", "Direct.", 200, 120),
+            StepResult("Cheaper machine types", "types", "", "Direct.", 120, 120),
+            StepResult("One big pool", "packing", "any pool", "Direct.", 120, 120),
+            StepResult("Spot", "spot", "12 hours", "Indirect.", 120, 120),
+        )
+        first = Place(AZURE, "sub-one", "westeurope")
+        second = Place(AWS, "acct-two", "eu-west-1")
+        savings = part_one(KubernetesResult((one, two), (), (), {}))
+        self.assertEqual(
+            savings,
+            (
+                Saving(
+                    "packing",
+                    "any pool",
+                    "Direct.",
+                    (
+                        Item(Kind.CLUSTER, "cluster-two", second, "", 80),
+                        Item(Kind.CLUSTER, "cluster-one", first, "", 50),
+                    ),
+                ),
+                Saving("types", "", "Direct.", ()),
+                Saving("spot", "12 hours", "Indirect.", (Item(Kind.CLUSTER, "cluster-one", first, "", 5),)),
+            ),
+        )
+        self.assertEqual(sum(each.month for each in savings), 135)
+
+    def test_without_a_cluster_there_is_no_row(self) -> None:
+        """No cluster was assessed, so no step ran."""
+        self.assertEqual(part_one(KubernetesResult((), (), (), {})), ())
+
+
+def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
+    """Give what the part found on a cluster that went through steps, and nothing else of it."""
+    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None)
 
 
 class LineResultsTest(unittest.TestCase):

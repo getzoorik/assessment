@@ -19,12 +19,14 @@ from zoorik.kubernetes.model import WEEK, ClusterState, LineKey, Machine, Rate, 
 # what it rests on.
 SHARED_ROW = "smaller pods, spare machines and one big pool"
 SHARED_ASSUMPTION = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
+# What the customer does for a step that needs nothing of them.
+DIRECT = "Direct."
 # The quiet hours of the week: 12 a day.
 QUIET_HOURS = WEEK // 2
 
 
 class Step(Protocol):
-    """A saving step: its name, the page-1 row it counts in, the assumption it rests on, and the state it leaves."""
+    """A saving step: its name, the row it counts in, what that assumes and asks for, and the state it leaves."""
 
     @property
     def name(self) -> str:
@@ -37,6 +39,10 @@ class Step(Protocol):
     @property
     def assumption(self) -> str:
         """State the assumption the step's figure rests on, for the report to show beside it; "" for none."""
+
+    @property
+    def todo(self) -> str:
+        """Say what the customer does for the step's saving, for the report to show beside it."""
 
     def apply(self, state: ClusterState) -> ClusterState:
         """Give the state the step leaves."""
@@ -94,6 +100,6 @@ class Pipeline:
             after = month(self.settled(changed))
             if after > before:
                 changed, after = state, before
-            results.append(StepResult(step.name, step.row, step.assumption, before, after))
+            results.append(StepResult(step.name, step.row, step.assumption, step.todo, before, after))
             state, before = changed, after
         return state, tuple(results)

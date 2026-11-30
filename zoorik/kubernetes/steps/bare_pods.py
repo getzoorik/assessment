@@ -13,6 +13,7 @@ from zoorik.kubernetes.steps import Pipeline, Step
 
 ROW = "pods that nothing recreates"
 ASSUMPTION = "the pods that nothing recreates are created again on other machines"
+TODO = "Indirect: create these pods again once; their machines then go."
 
 
 class BarePods:
@@ -21,6 +22,7 @@ class BarePods:
     name = "Pods that nothing recreates"
     row = ROW
     assumption = ASSUMPTION
+    todo = TODO
 
     def __init__(self, again: Sequence[Step]) -> None:
         """Run again's steps on the cluster whose bare pods may move."""
