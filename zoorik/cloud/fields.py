@@ -200,6 +200,12 @@ class Record:
             return {str(name): str(item) for name, item in value.items()}
         raise self._wrong(key, "an object of texts")
 
+    def known_texts(self, key: str) -> Dict[str, str]:
+        """Read the texts an object holds under names, such as tags, leaving out anything else; none when it's unset."""
+        value = self._fields.get(key)
+        items = value.items() if isinstance(value, dict) else ()
+        return {str(name): item for name, item in items if isinstance(item, str)}
+
     def _present(self, key: str, value: Optional[Value]) -> Value:
         """Give a required field's value; a missing or null one is unexpected."""
         if value is None:

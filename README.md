@@ -89,7 +89,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once.
 
 **Azure:**
-- **Azure Resource Graph:** your VMs and managed disks, and which resource groups another Azure service manages, and which disks were attached or detached in the last 14 days. The VMs in a resource group that an AKS cluster manages are its nodes.
+- **Azure Resource Graph:** your VMs, with their tags and how each is bought, placed and set up; your managed disks, with their tags and what holds each; which resource groups another Azure service manages; and which disks were attached or detached, and which VMs and scale sets took another size, in the last 14 days. The VMs in a resource group that an AKS cluster manages are its nodes.
 - **Azure Compute:**
   - each VM size's data-disk slots;
   - each VM size's uncached disk IOPS and throughput limits;

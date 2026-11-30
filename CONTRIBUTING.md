@@ -51,8 +51,8 @@ zoorik/
                    HttpClient protocol), clock.py, prompt.py, workers.py, memo.py, env.py (the environment's facts)
                    and runtime.py
   cloud/           az and aws: cli.py (one CLI call, its JSON, the retry when throttled, the reasons), azure.py,
-                   aws.py, keys.py (each cloud's key and names), fields.py, shell.py (which Cloud Shell) and
-                   started.py (what the run started in the cloud)
+                   aws.py, keys.py (each cloud's key and names), fields.py, premium_v2.py (where Azure takes Premium
+                   SSD v2), shell.py (which Cloud Shell) and started.py (what the run started in the cloud)
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
@@ -64,6 +64,7 @@ zoorik/
   metrics/         what VMs and their disks did in the last 14 days: model.py, azure.py and aws.py
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
                    pools.py, model.py and assessment.py
+  account/         the account part: azure_inventory.py (the account's disks and VMs) and model.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
@@ -76,11 +77,11 @@ Pages never work out figures, and figures never draw. Values are frozen dataclas
 
 ## The layers, and what enforces each rule
 
-Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes` and `disks`; `kubectl`, `pricing` and `metrics`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
+Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes`, `disks` and `account`; `kubectl`, `pricing` and `metrics`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
 
 | Rule | Enforced by |
 |---|---|
-| Each layer imports only the layers below it; nothing imports `cli.py`; `kubernetes` and `disks` never import each other | import-linter's layers contract in `pyproject.toml` |
+| Each layer imports only the layers below it; nothing imports `cli.py`; `kubernetes`, `disks` and `account` never import each other | import-linter's layers contract in `pyproject.toml` |
 | Only the runtime, `cloud/` and `kubectl/` import the command runner | import-linter, a protected contract |
 | Only the runtime, `cloud/` and `pricing/` import the HTTP protocol | import-linter, a protected contract |
 | Only `cli.py` imports the runtime and the HTTP client in `pricing/http.py` | import-linter, a protected contract |
@@ -146,7 +147,7 @@ A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds i
 ## Regions, prices and limits
 
 - **Regions** come from the cloud at run time, and prices are looked up by region, so most new regions need no code. If a report says there is no list price in a region, first check that the public price list has that region.
-- **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/disks/facts.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
+- **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/cloud/premium_v2.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
 - **Disk sizes and limits:** the Premium SSD sizes and performance and the Premium SSD v2 and gp3 limits in `zoorik/disks/pools.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. The pool sizing constants at the top of that file are the disk method's own; please open an issue before changing one.
 
 ## Code style

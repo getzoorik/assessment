@@ -7,7 +7,7 @@ from typing import Mapping, Optional, Tuple
 from zoorik.cloud.aws import AttachedVolume, Ec2Instance, InstanceType
 from zoorik.cloud.azure import ComputeSku, RegionSkus
 from zoorik.cloud.keys import AZURE
-from zoorik.disks.facts import azure_limits, ebs_limits, positive, v2_offered
+from zoorik.disks.facts import azure_limits, ebs_limits, positive
 from zoorik.disks.model import AzureLimits, DataDisk, EbsLimits, Vm
 
 
@@ -40,7 +40,7 @@ def vm(
 
 
 class AzureLimitsTest(unittest.TestCase):
-    """azure_limits and v2_offered."""
+    """azure_limits."""
 
     def test_a_size_listed_in_the_region_gives_its_slots_and_speeds(self) -> None:
         """The size is found whatever the case of its name; bytes a second become MB/s of 10^6 bytes."""
@@ -65,20 +65,18 @@ class AzureLimitsTest(unittest.TestCase):
                 expected = AzureLimits(16, 12800, 290, premium, False)
                 self.assertEqual(azure_limits(vm(), region(size({**SLOTS_AND_SPEEDS, **listed}))), expected)
 
-    def test_premium_ssd_v2_goes_where_the_vm_runs(self) -> None:
-        """In the VM's zone; without a zone, only in the regions that take nonzonal disks, where it is offered."""
-        self.assertTrue(v2_offered(vm(zone="1"), region(v2=premium_v2(("1", "2")))))
-        self.assertFalse(v2_offered(vm(zone="3"), region(v2=premium_v2(("1", "2")))))
-        for where in ("westus", "westeurope", "centralindia"):
-            self.assertTrue(v2_offered(vm(zone=None, where=where), region(v2=premium_v2(()))), where)
-        self.assertFalse(v2_offered(vm(zone=None, where="westmoon"), region(v2=premium_v2(()))))
-        self.assertFalse(v2_offered(vm(zone=None, where="westus"), region(v2=premium_v2((), offered=False))))
-        self.assertFalse(v2_offered(vm(), region()))
-
-    def test_a_vm_in_an_availability_set_takes_no_premium_ssd_v2(self) -> None:
-        """In no zone of a region that takes nonzonal disks, with and without zones of its own."""
-        for where in ("westus", "westeurope"):
-            self.assertFalse(v2_offered(vm(zone=None, where=where, in_set=True), region(v2=premium_v2(()))), where)
+    def test_premium_ssd_v2_is_offered_where_the_vm_is(self) -> None:
+        """By the VM's zone and region, and never in an availability set."""
+        for where, v2 in (
+            (vm(zone="1"), True),
+            (vm(zone="3"), False),
+            (vm(zone=None), True),
+            (vm(zone=None, where="westmoon"), False),
+            (vm(zone=None, in_set=True), False),
+        ):
+            with self.subTest(zone=where.zone, region=where.region, in_set=where.in_set):
+                limits = azure_limits(where, region(D8S, v2=premium_v2(("1", "2"))))
+                self.assertIs(isinstance(limits, AzureLimits) and limits.v2, v2)
 
 
 def instance(devices: Tuple[str, ...], interfaces: int = 1) -> Tuple[Ec2Instance, Tuple[DataDisk, ...]]:

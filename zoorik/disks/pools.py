@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.disks.facts import PREMIUM_V2
+from zoorik.cloud.premium_v2 import PREMIUM_V2
 from zoorik.disks.model import AzureLimits, EbsLimits
 from zoorik.format import GIB, MIB_PER_GIB, SECONDS_PER_MINUTE, half_up
 from zoorik.metrics.model import Hourly, Load

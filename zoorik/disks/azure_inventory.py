@@ -4,18 +4,18 @@ The VMs of AKS clusters are left out: the Kubernetes part counts them, so each c
 can't be read is named, and a disk whose record can't be read is one its VM has no record of.
 """
 
-import re
 from dataclasses import replace
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.azure import (
     AzureCli,
     AzureScope,
     DataDiskRef,
     DiskRecord,
-    ManagedGroup,
     RegionSkus,
     VmRecord,
+    cluster_node,
+    managing_types,
     region_of,
 )
 from zoorik.cloud.fields import Listed
@@ -26,11 +26,6 @@ from zoorik.disks.model import DataDisk, Disk, Inventory, NotAssessed, ScopeRead
 from zoorik.errors import AssessmentError
 from zoorik.system.workers import parallel
 
-# The resource type whose resource groups hold AKS node VMs, in lowercase: Azure compares resource types without case.
-CLUSTER_NODES = "microsoft.containerservice/managedclusters"
-PROVIDER_TYPE = re.compile(r"/providers/([^/]+/[^/]+)", re.IGNORECASE)
-# The type of a resource group whose managedBy names none. It is no AKS cluster's: those name their type.
-UNKNOWN = "unknown"
 NOT_READABLE = "Resource Graph cannot read it (no Reader access?)"
 UNMANAGED = "unmanaged (VHD) disk; not priced"
 NO_RECORD = "disk details not readable"
@@ -98,20 +93,6 @@ class AzureInventory:
     def _skus(self, key: Tuple[str, str]) -> RegionSkus:
         """Read the Compute SKUs of one subscription and region."""
         return self._cli.compute_skus(*key)
-
-
-def managing_types(groups: Sequence[ManagedGroup]) -> Dict[Tuple[str, str], str]:
-    """Give the resource type that runs each managed resource group, by its subscription and lowercase name."""
-    types: Dict[Tuple[str, str], str] = {}
-    for group in groups:
-        match = PROVIDER_TYPE.search(group.managed_by)
-        types[(group.subscription, group.name.lower())] = UNKNOWN if match is None else match.group(1)
-    return types
-
-
-def cluster_node(managed_by: Optional[str]) -> bool:
-    """Tell whether a VM is an AKS cluster's node, from the resource type that runs its resource group."""
-    return managed_by is not None and managed_by.lower() == CLUSTER_NODES
 
 
 def rows_of(subscription: str, rows: Union[Listed[VmRecord], Listed[DiskRecord]]) -> int:

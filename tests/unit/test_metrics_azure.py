@@ -15,6 +15,7 @@ from tests.replay.disks import (
     monitor,
     monitor_args,
     series,
+    set_id,
     vm_id,
     vm_metrics,
     vm_row,
@@ -178,6 +179,25 @@ class BatchesTest(AzureUseCase):
         calls = [listing()[0], az_call(graph_args(azure_cloud.VM_QUERY), {"data": rows})]
         use = self.use(*calls, *monitor({"vm-one": {}}))
         self.assertEqual(use.disk(DISK, key("vm-one"), 0, metric_window(self.clock)), {})
+
+    def test_the_vms_of_uniform_scale_sets_are_listed_and_read_apart(self) -> None:
+        """They are a type of their own to Azure Monitor, and the other VMs' listing isn't read for them."""
+        vm = f"{set_id('web')}/virtualMachines/0"
+        listed = az_call(graph_args(azure_cloud.SET_VM_QUERY), {"data": [vm_row("web_0", [], id=vm)]})
+        ask = monitor_args(
+            [],
+            DATA_METRICS,
+            metricnamespace="Microsoft.Compute/virtualMachineScaleSets/virtualMachines",
+            aggregation="Maximum,Average",
+            filter="LUN eq '*'",
+            top="500",
+        )
+        found = series(DATA_METRICS[0], {0: [point(HOUR_ONE, maximum=7)]})
+        values = {"values": [{**vm_metrics("web_0", [found]), "resourceid": vm.lower()}]}
+        call = az_call([*ask[:-1], json.dumps({"resourceids": [vm.lower()]})], values)
+        use = self.use(listing()[0], listed, AZURE_CLOUD, changes(), call)
+        hourly = use.disk(DISK, MetricKey(vm, SUB, REGION), 0, metric_window(self.clock))
+        self.assertEqual(hourly, {HOUR_ONE: Load(7, 0, 0, 0)})
 
     def test_a_vm_azure_monitor_leaves_out_or_fails_on_leaves_out_only_itself(self) -> None:
         """One VM isn't in the answer and one has a metric with an error; the third is measured."""

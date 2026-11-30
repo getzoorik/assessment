@@ -9,12 +9,16 @@ from typing import Dict, FrozenSet, List, Optional, Tuple, Type
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, az, failing
 from zoorik.cloud.azure import (
+    AUTOSCALE_QUERY,
     CHANGES_QUERY,
     CLUSTERS_TIMEOUT,
+    CONTAINERS_QUERY,
     DISK_QUERY,
     GRAPH_URL,
     MANAGED_GROUPS_QUERY,
     RUN_COMMAND_TIMEOUT,
+    SCALE_SET_QUERY,
+    SET_VM_QUERY,
     SKUS_TIMEOUT,
     SUBSCRIPTIONS_QUERY,
     VM_QUERY,
@@ -23,6 +27,7 @@ from zoorik.cloud.azure import (
     AzureCli,
     Changes,
     ComputeSku,
+    Container,
     DataDiskRef,
     DiskRecord,
     ManagedGroup,
@@ -31,8 +36,14 @@ from zoorik.cloud.azure import (
     MetricSeries,
     OtherDirectory,
     ResourceMetrics,
+    ScaleSet,
     Subscription,
+    Terms,
+    VmFacts,
     VmRecord,
+    cluster_node,
+    in_uniform_set,
+    managing_types,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
@@ -55,6 +66,29 @@ def no_subscriptions(tenant: str) -> Dict[str, object]:
     return account(tenant, "N/A(tenant level account)", tenant)
 
 
+def bare_terms() -> Dict[str, object]:
+    """Give what a VM's and a scale set's rows say of its terms: nothing."""
+    return dict.fromkeys(("priority", "licence", "host", "reservation", "proximity"), "")
+
+
+# What a row that says nothing gives.
+NO_FACTS = VmFacts(
+    tags={},
+    created="",
+    scale_set="",
+    terms=Terms("", "", "", "", ""),
+    security="",
+    host_encryption=False,
+    generation="",
+    controller="",
+    ultra=False,
+    interfaces=None,
+    os_disk="",
+    os_cached=False,
+    os_on_host=False,
+)
+
+
 def vm_row(name: str, **changes: object) -> Dict[str, object]:
     """Make a VM's Resource Graph row: a running Linux VM in zone 2 with no data disks, with changes."""
     row: Dict[str, object] = {
@@ -69,6 +103,16 @@ def vm_row(name: str, **changes: object) -> Dict[str, object]:
         "power": "PowerState/running",
         "availabilitySet": "",
         "dataDisks": [],
+        "osDisk": None,
+        "created": "",
+        **bare_terms(),
+        "scaleSet": "",
+        "security": "",
+        "hostEncryption": "",
+        "generation": "",
+        "controller": "",
+        "ultra": "",
+        "interfaces": None,
     }
     row.update(changes)
     return row
@@ -87,6 +131,15 @@ def disk_row(disk: str, **changes: object) -> Dict[str, object]:
         "mbps": None,
         "ade": "",
         "maxShares": None,
+        "resourceGroup": "group-one",
+        "state": "Attached",
+        "holder": "",
+        "osType": "",
+        "created": "",
+        "bursting": "",
+        "sector": None,
+        "image": "",
+        "encryption": "",
     }
     row.update(changes)
     return row
@@ -526,7 +579,12 @@ class ResourceGraphTest(CloudTestCase):
         first, second = found.read
         self.assertEqual((first.zones, first.location, first.in_set), (("2",), "westeurope", False))
         self.assertEqual(
-            first.data_disks, (DataDiskRef(0, DISK_ID, 128), DataDiskRef(1, None, 64), DataDiskRef(2, "", 32))
+            first.data_disks,
+            (
+                DataDiskRef(0, DISK_ID, 128, cached=False, own=True),
+                DataDiskRef(1, None, 64, cached=False, own=True),
+                DataDiskRef(2, "", 32, cached=False, own=True),
+            ),
         )
         self.assertEqual(
             second,
@@ -542,7 +600,127 @@ class ResourceGraphTest(CloudTestCase):
                 os_type="Windows",
                 power="",
                 data_disks=(),
+                facts=NO_FACTS,
             ),
+        )
+
+    def facts(self, **changes: object) -> VmFacts:
+        """Read the facts of a VM whose row has changes."""
+        (vm,) = self.vms(vm_row("vm-one", **changes)).read
+        return vm.facts
+
+    def test_a_vm_says_how_it_is_bought_and_what_it_may_become(self) -> None:
+        """Each fact from its own field; a true is a text in either case, as Resource Graph writes it."""
+        found = self.facts(
+            tags={"env": "dev", "cost": 5},
+            created="2025-01-15T08:00:00Z",
+            scaleSet="/sets/one",
+            priority="Spot",
+            licence="Windows_Server",
+            host="/hosts/one",
+            reservation="/reservations/one",
+            proximity="/placements/one",
+            security="TrustedLaunch",
+            hostEncryption="true",
+            generation="V2",
+            controller="NVMe",
+            ultra="True",
+            interfaces=2,
+        )
+        expected = VmFacts(
+            tags={"env": "dev"},
+            created="2025-01-15T08:00:00Z",
+            scale_set="/sets/one",
+            terms=Terms("Spot", "Windows_Server", "/hosts/one", "/reservations/one", "/placements/one"),
+            security="TrustedLaunch",
+            host_encryption=True,
+            generation="V2",
+            controller="NVMe",
+            ultra=True,
+            interfaces=2,
+            os_disk="",
+            os_cached=False,
+            os_on_host=False,
+        )
+        self.assertEqual(found, expected)
+
+    def test_a_vm_says_how_its_os_disk_is_kept(self) -> None:
+        """A managed disk by its id; one that isn't managed, or whose id is left out, has none; one on the host."""
+        for os_disk, expected in (
+            ({"managedDisk": {"id": DISK_ID}, "caching": "ReadWrite"}, (DISK_ID, True, False)),
+            ({"managedDisk": {"storageAccountType": "Premium_LRS"}, "caching": "None"}, ("", False, False)),
+            ({"vhd": {"uri": "https://example.test/disk.vhd"}, "caching": "ReadOnly"}, ("", True, False)),
+            ({"diffDiskSettings": {"option": "Local"}, "caching": "ReadOnly"}, ("", True, True)),
+        ):
+            facts = self.facts(osDisk=os_disk)
+            with self.subTest(os_disk):
+                self.assertEqual((facts.os_disk, facts.os_cached, facts.os_on_host), expected)
+
+    def test_a_data_disk_says_how_it_is_cached_and_whether_it_is_its_vms_own(self) -> None:
+        """Only a disk that was attached to the VM isn't its own; a disk with no caching setting isn't cached."""
+        for caching, created, cached, own in (
+            ("ReadOnly", "Attach", True, False),
+            ("ReadWrite", "Empty", True, True),
+            ("None", "FromImage", False, True),
+            (None, None, False, True),
+        ):
+            disk = {"lun": 3, "managedDisk": {"id": DISK_ID}, "caching": caching, "createOption": created}
+            (vm,) = self.vms(vm_row("vm-one", dataDisks=[disk])).read
+            with self.subTest(caching):
+                self.assertEqual(vm.data_disks, (DataDiskRef(3, DISK_ID, None, cached, own),))
+
+    def test_the_vms_of_uniform_scale_sets_are_read_once(self) -> None:
+        """They are in a table of their own, with the same fields."""
+        row = vm_row("web_0", id="/sets/web/virtualMachines/0")
+        host, runner = self.host([graph_call(SET_VM_QUERY, ["sub-one"], {"data": [row]})])
+        cli = AzureCli(host, StartedCommands())
+        for _ in range(2):
+            (vm,) = cli.set_virtual_machines(("sub-one",)).read
+            self.assertEqual((vm.id, vm.name), ("/sets/web/virtualMachines/0", "web_0"))
+        self.assertEqual(len(runner.runs), 1)
+
+    def test_scale_sets_are_read_by_their_ids(self) -> None:
+        """In lowercase, with their VMs' terms; one that can't be read is left out."""
+        terms = {"priority": "Spot", "licence": "RHEL_BYOS", "host": "/h", "reservation": "/r", "proximity": "/p"}
+        row = {"id": "/Sets/Web", "size": "Standard_D4s_v5", "tags": {"env": "qa"}, **terms}
+        rows = [row, {**row, "id": "/Sets/Odd", "size": None}]
+        host, _ = self.host([graph_call(SCALE_SET_QUERY, ["sub-one"], {"data": rows})])
+        web = ScaleSet("/sets/web", "Standard_D4s_v5", {"env": "qa"}, Terms(*terms.values()))
+        self.assertEqual(AzureCli(host, StartedCommands()).scale_sets(("sub-one",)), {"/sets/web": web})
+
+    def test_only_an_autoscale_setting_that_is_on_counts(self) -> None:
+        """One that doesn't say is on, as Azure takes it."""
+        rows = [
+            {"target": f"/sets/{name}", "enabled": said}
+            for name, said in (("on", "true"), ("off", "false"), ("unset", ""), ("capital", "False"))
+        ]
+        host, _ = self.host([graph_call(AUTOSCALE_QUERY, ["sub-one"], {"data": rows})])
+        self.assertEqual(AzureCli(host, StartedCommands()).autoscaled(("sub-one",)), {"/sets/on", "/sets/unset"})
+
+    def test_subscriptions_and_resource_groups_are_read_with_their_tags(self) -> None:
+        """A resource group by its type, in either case; one that can't be read is left out."""
+        subscription = {
+            "type": "microsoft.resources/subscriptions",
+            "subscriptionId": "sub-one",
+            "name": "Alpha",
+            "tags": {"env": "prod"},
+            "offer": "MSDNDevTest_2014-09-01",
+        }
+        group = {
+            "type": "Microsoft.Resources/subscriptions/resourceGroups",
+            "subscriptionId": "sub-one",
+            "name": "group-one",
+            "tags": None,
+            "offer": None,
+        }
+        rows = [subscription, group, {**group, "name": None}]
+        host, _ = self.host([graph_call(CONTAINERS_QUERY, ["sub-one"], {"data": rows})])
+        self.assertEqual(
+            AzureCli(host, StartedCommands()).containers(("sub-one",)),
+            [
+                Container("sub-one", False, "Alpha", {"env": "prod"}, "MSDNDevTest_2014-09-01"),
+                Container("sub-one", True, "group-one", {}, ""),
+            ],
         )
 
     def test_a_vm_row_that_cannot_be_read_leaves_out_only_itself(self) -> None:
@@ -582,26 +760,81 @@ class ResourceGraphTest(CloudTestCase):
             AzureCli(host, StartedCommands()).managed_groups(["sub-one"])
 
     def test_disks_and_managed_groups_are_read(self) -> None:
-        """A disk's performance figures are None where it has none; managed groups name their manager."""
-        disk = disk_row(DISK_ID, location="West Europe")
+        """Once each: a disk's performance figures are None where it has none; managed groups name their manager."""
+        disk = disk_row(
+            DISK_ID,
+            location="West Europe",
+            tags={"env": "dev", "cost": 5},
+            state="Reserved",
+            holder=VM_ID,
+            osType="Windows",
+            created="2025-01-15T08:00:00Z",
+            bursting="true",
+            sector=4096,
+            image="/images/one",
+            encryption="EncryptionAtRestWithCustomerKey",
+        )
         group = {"subscriptionId": "sub-one", "name": "group-nodes", "managedBy": "/subscriptions/sub-one/clusters/one"}
-        host, _ = self.host(
+        host, runner = self.host(
             [
                 graph_call(DISK_QUERY, ["sub-one"], {"data": [disk]}),
                 graph_call(MANAGED_GROUPS_QUERY, ["sub-one"], {"data": [group]}),
             ]
         )
         cli = AzureCli(host, StartedCommands())
-        self.assertEqual(
-            cli.managed_disks(["sub-one"]),
-            Listed(
-                (DiskRecord(DISK_ID, "sub-one", "westeurope", "Premium_LRS", "P10", 128, None, None, False, None),), ()
-            ),
+        record = DiskRecord(
+            id=DISK_ID,
+            subscription="sub-one",
+            location="westeurope",
+            sku="Premium_LRS",
+            tier="P10",
+            size_gb=128,
+            iops=None,
+            mbps=None,
+            ade=False,
+            max_shares=None,
+            resource_group="group-one",
+            tags={"env": "dev"},
+            state="Reserved",
+            holder=VM_ID,
+            os_type="Windows",
+            created="2025-01-15T08:00:00Z",
+            bursting=True,
+            sector=4096,
+            image="/images/one",
+            encryption="EncryptionAtRestWithCustomerKey",
         )
-        self.assertEqual(
-            cli.managed_groups(["sub-one"]),
-            [ManagedGroup("sub-one", "group-nodes", "/subscriptions/sub-one/clusters/one")],
+        for _ in range(2):
+            self.assertEqual(cli.managed_disks(["sub-one"]), Listed((record,), ()))
+            self.assertEqual(
+                cli.managed_groups(["sub-one"]),
+                [ManagedGroup("sub-one", "group-nodes", "/subscriptions/sub-one/clusters/one")],
+            )
+        self.assertEqual(len(runner.runs), 2)
+
+    def test_a_managed_group_names_the_type_that_runs_it(self) -> None:
+        """By its subscription and its name in lowercase; a group whose managedBy names no type is no cluster's."""
+        found = managing_types(
+            [
+                ManagedGroup(
+                    "sub-one", "MC_One", "/subscriptions/s/providers/Microsoft.ContainerService/managedClusters/a"
+                ),
+                ManagedGroup("sub-one", "lake", "/subscriptions/s/providers/Microsoft.Databricks/workspaces/b"),
+                ManagedGroup("sub-one", "odd", "somebody"),
+            ]
         )
+        cluster = found["sub-one", "mc_one"]
+        self.assertEqual(cluster, "Microsoft.ContainerService/managedClusters")
+        self.assertEqual(found["sub-one", "lake"], "Microsoft.Databricks/workspaces")
+        self.assertEqual(found["sub-one", "odd"], "unknown")
+        self.assertEqual([cluster_node(each) for each in (cluster, "unknown", None)], [True, False, False])
+
+    def test_the_vms_of_a_uniform_scale_set_are_told_by_their_ids(self) -> None:
+        """A Uniform set's VM is a part of its set, in either case; a Flexible set's is a VM like any other."""
+        vm = "/subscriptions/s/providers/Microsoft.Compute/virtualMachineScaleSets/web/virtualMachines/0"
+        self.assertTrue(in_uniform_set(vm))
+        self.assertTrue(in_uniform_set(vm.lower()))
+        self.assertFalse(in_uniform_set(VM_ID))
 
 
 class RunCommandTest(CloudTestCase):

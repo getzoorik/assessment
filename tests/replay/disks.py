@@ -97,9 +97,19 @@ def vm_id(name: str, group: str = GROUP) -> str:
     return f"/subscriptions/{SUB}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/{name}"
 
 
+def set_id(name: str) -> str:
+    """Give a scale set's resource id."""
+    return f"/subscriptions/{SUB}/resourceGroups/{GROUP}/providers/Microsoft.Compute/virtualMachineScaleSets/{name}"
+
+
 def disk_id(name: str, group: str = GROUP) -> str:
     """Give a managed disk's resource id."""
     return f"/subscriptions/{SUB}/resourceGroups/{group}/providers/Microsoft.Compute/disks/{name}"
+
+
+def bare_terms() -> Json:
+    """Give what a VM's and a scale set's rows say of its tags and its terms: nothing special."""
+    return {"tags": None, "priority": "", "licence": "", "host": "", "reservation": "", "proximity": ""}
 
 
 def vm_row(name: str, data: Sequence[Json], **changes: object) -> Json:
@@ -116,6 +126,16 @@ def vm_row(name: str, data: Sequence[Json], **changes: object) -> Json:
         "power": "PowerState/running",
         "availabilitySet": "",
         "dataDisks": list(data),
+        "osDisk": attached(0, f"{name}-os", 30),
+        "created": "2024-01-15T08:00:00.1234567+00:00",
+        **bare_terms(),
+        "scaleSet": "",
+        "security": "",
+        "hostEncryption": "",
+        "generation": "V2",
+        "controller": "SCSI",
+        "ultra": "",
+        "interfaces": 1,
     }
     row.update(changes)
     return row
@@ -147,6 +167,16 @@ def disk_row(name: str, size_gb: int, tier: str, sku: str = "Premium_LRS", share
         "mbps": mbps,
         "ade": "",
         "maxShares": shares,
+        "resourceGroup": GROUP,
+        "tags": None,
+        "state": "Attached",
+        "holder": "",
+        "osType": "",
+        "created": "2024-01-15T08:00:00.1234567+00:00",
+        "bursting": "",
+        "sector": None,
+        "image": "",
+        "encryption": "EncryptionAtRestWithPlatformKey",
     }
 
 

@@ -53,7 +53,7 @@ type = "layers"
 layers = [
   "zoorik.cli",
   "zoorik.report",
-  "zoorik.kubernetes | zoorik.disks",
+  "zoorik.kubernetes | zoorik.disks | zoorik.account",
   "zoorik.kubectl | zoorik.pricing | zoorik.metrics",
   "zoorik.cloud",
   "zoorik.system",

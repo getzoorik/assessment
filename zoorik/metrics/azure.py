@@ -8,7 +8,15 @@ import math
 from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
-from zoorik.cloud.azure import AzureCli, AzureScope, MetricBatch, MetricPoint, MetricSeries, ResourceMetrics
+from zoorik.cloud.azure import (
+    AzureCli,
+    AzureScope,
+    MetricBatch,
+    MetricPoint,
+    MetricSeries,
+    ResourceMetrics,
+    in_uniform_set,
+)
 from zoorik.cloud.cli import Window
 from zoorik.errors import AssessmentError, CommandFailed, NotMeasured
 from zoorik.format import SECONDS_PER_MINUTE
@@ -22,6 +30,7 @@ HOUR = "PT1H"
 MINUTE = "PT1M"
 MINUTES_PER_HOUR = 60
 VIRTUAL_MACHINES = "Microsoft.Compute/virtualMachines"
+SET_VIRTUAL_MACHINES = "Microsoft.Compute/virtualMachineScaleSets/virtualMachines"
 CPU = "Percentage CPU"
 MEMORY = "Available Memory Bytes"
 SENT = "Network Out Total"
@@ -79,7 +88,7 @@ class AzureUse:
         """Read the metrics of the VMs of scope's subscriptions through cli."""
         self._cli = cli
         self._scope = tuple(sub.id for sub in scope.subscriptions)
-        self._batches: Memo[None, Dict[str, Batch]] = Memo(self._cut)
+        self._batches: Memo[str, Dict[str, Batch]] = Memo(self._cut)
         self._machines: Reads[MachineUse] = Memo(self._read_machines)
         self._disks: Reads[DiskUse] = Memo(self._read_disks)
 
@@ -106,16 +115,21 @@ class AzureUse:
     def _one(self, reads: Reads[Use], vm: MetricKey, window: Window) -> Use:
         """Give what reads gave a VM, with the VMs read in the same call."""
         name = vm.id.lower()
-        found = reads.get((self._batches.get(None)[name], window))[name]
+        namespace = SET_VIRTUAL_MACHINES if in_uniform_set(name) else VIRTUAL_MACHINES
+        found = reads.get((self._batches.get(namespace)[name], window))[name]
         if isinstance(found, AssessmentError):
             raise found
         return found
 
-    def _cut(self, _: None) -> Dict[str, Batch]:
-        """Give each VM the batch it is read in: the VMs of its subscription, region and type, VMS_A_CALL at a time."""
+    def _cut(self, namespace: str) -> Dict[str, Batch]:
+        """Give each VM of a type the batch it is read in: those of its subscription and region, VMS_A_CALL at a time.
+
+        The VMs of Uniform scale sets are a type of their own.
+        """
+        listing = self._cli.virtual_machines if namespace == VIRTUAL_MACHINES else self._cli.set_virtual_machines
         places: Dict[Tuple[str, str, str], List[str]] = {}
-        for vm in self._cli.virtual_machines(self._readable()).read:
-            places.setdefault((vm.subscription, vm.location, VIRTUAL_MACHINES), []).append(vm.id.lower())
+        for vm in listing(self._readable()).read:
+            places.setdefault((vm.subscription, vm.location, namespace), []).append(vm.id.lower())
         batches: Dict[str, Batch] = {}
         for place, vms in places.items():
             for part in parts(sorted(vms), VMS_A_CALL):
