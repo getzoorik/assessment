@@ -253,8 +253,10 @@ def same_platform(pod: Pod, labels: Mapping[str, str]) -> bool:
 
 
 def host_ports(pod: ApiPod) -> FrozenSet[HostPort]:
-    """Name the host ports the pod's containers take on their machine."""
-    return frozenset(port for container in pod.containers for port in container.host_ports)
+    """Name the host ports the pod's containers and sidecars take on their machine, as the scheduler counts them."""
+    ports = {port for container in pod.containers for port in container.host_ports}
+    ports.update(port for init in pod.init_containers if init.sidecar for port in init.host_ports)
+    return frozenset(ports)
 
 
 @dataclass

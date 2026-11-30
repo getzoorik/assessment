@@ -413,8 +413,8 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(
             report.init_containers,
             (
-                InitContainer("setup", {"cpu": 200}, {}, sidecar=False),
-                InitContainer("log-shipper", {"cpu": 50, "memory": 32 * MEBIBYTE}, {}, sidecar=True),
+                InitContainer("setup", {"cpu": 200}, {}, (), sidecar=False),
+                InitContainer("log-shipper", {"cpu": 50, "memory": 32 * MEBIBYTE}, {}, (), sidecar=True),
             ),
         )
         self.assertEqual(self.pods["agent-x2k4p"].containers[0].host_ports, (HostPort(9100, "TCP"),))
@@ -490,6 +490,24 @@ class ReadTest(unittest.TestCase):
             ],
         )
         self.assertEqual(read_pod(Record(kept, "pod")).claims, ("data-db-0", "db-0-scratch"))
+
+    def test_an_init_containers_host_ports_are_read(self) -> None:
+        """Of an init container's ports, sidecar or not, those on the node are kept, as a container's are."""
+        ports = [
+            {"containerPort": 8080, "hostPort": 8080, "protocol": "TCP"},
+            {"containerPort": 9100, "protocol": "TCP"},
+        ]
+        inits = [container("setup", ports=ports), container("proxy", ports=ports, restartPolicy="Always")]
+        kept = slim(pod("shop", "web-0", "node-one", [container("web")], spec={"initContainers": inits}), POD, "pod")
+        host = {"hostPort": 8080, "protocol": "TCP"}
+        self.assertEqual([item["ports"] for item in kept["spec"]["initContainers"]], [[host], [host]])
+        self.assertEqual(
+            read_pod(Record(kept, "pod")).init_containers,
+            (
+                InitContainer("setup", {}, {}, (HostPort(8080, "TCP"),), sidecar=False),
+                InitContainer("proxy", {}, {}, (HostPort(8080, "TCP"),), sidecar=True),
+            ),
+        )
 
     def test_an_autoscaler_is_read(self) -> None:
         """An autoscaler names its target."""

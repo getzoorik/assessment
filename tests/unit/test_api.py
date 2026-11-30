@@ -161,3 +161,23 @@ class AllowlistTest(unittest.TestCase):
         }
         spare = steps(read(objects, [], {}))[1]
         self.assertEqual((spare.before, spare.after), (292, 292))
+
+    def test_a_sidecars_host_port_keeps_two_of_its_pods_apart(self) -> None:
+        """Two machines run one pod each, and both pods' sidecars take port 8080 of their machine: $292, kept.
+
+        Each pod asks 1 core of 4 and no port of its own, so without the sidecars one machine would hold both: $292 to
+        $146.
+        """
+        ports = [{"containerPort": 8080, "hostPort": 8080, "protocol": "TCP"}]
+        spec = {"initContainers": [container("proxy", ports=ports, restartPolicy="Always")]}
+        owners = [owner("StatefulSet", "web")]
+        objects: Dict[str, List[Json]] = {
+            **{kind.name: [] for kind in (*KINDS, *OPTIONAL_KINDS)},
+            "nodes": [node("node-0", "westeurope-1"), node("node-1", "westeurope-1")],
+            "pods": [
+                pod("shop", f"web-{n}", f"node-{n}", [container("web", {"cpu": "1"})], owners=owners, spec=spec)
+                for n in range(2)
+            ],
+        }
+        spare = steps(read(objects, [], {}))[1]
+        self.assertEqual((spare.before, spare.after), (292, 292))

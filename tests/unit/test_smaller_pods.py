@@ -150,8 +150,8 @@ class PodShapesTest(unittest.TestCase):
     def test_sidecars_are_sized_and_other_init_containers_keep_their_requests(self) -> None:
         """The sidecar runs beside app, so both are sized; setup starts alone at 2000m, which stays the pod's CPU."""
         app = Container("app", {"cpu": 1000, "memory": 512 * MEBIBYTE}, {}, ())
-        setup = InitContainer("setup", {"cpu": 2000}, {}, False)
-        shipper = InitContainer("shipper", {"cpu": 500, "memory": 256 * MEBIBYTE}, {}, True)
+        setup = InitContainer("setup", {"cpu": 2000}, {}, (), False)
+        shipper = InitContainer("shipper", {"cpu": 500, "memory": 256 * MEBIBYTE}, {}, (), True)
         pod = with_containers("web-1", app, init_containers=(setup, shipper))
         found = {**peak("web-1", "app", 100, 100 * MEBIBYTE), **peak("web-1", "shipper", 100, 100 * MEBIBYTE)}
         after = resized([pod], found)

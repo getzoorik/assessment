@@ -88,8 +88,8 @@ class RequestTest(unittest.TestCase):
         source = replace(
             api_pod("job-1", 500, 256 * MEBIBYTE),
             init_containers=(
-                InitContainer("shipper", {"cpu": 100}, {}, True),
-                InitContainer("setup", {"cpu": 900, "memory": 64 * MEBIBYTE}, {}, False),
+                InitContainer("shipper", {"cpu": 100}, {}, (), True),
+                InitContainer("setup", {"cpu": 900, "memory": 64 * MEBIBYTE}, {}, (), False),
             ),
             overhead={"cpu": 250},
         )
@@ -182,6 +182,16 @@ class FitTest(unittest.TestCase):
         self.assertTrue(fits(placed(ported, "m1"), target))
         taken = Room(dict(target.allocatable), {HostPort(9100, "TCP")})
         self.assertFalse(fits_machine(placed(ported, "m1"), target, taken))
+
+    def test_a_sidecars_host_port_counts_and_another_init_containers_does_not(self) -> None:
+        """A sidecar keeps its port while the pod runs; another init container has ended, so its port is free."""
+        target = machine("m1")
+        taken = Room(dict(target.allocatable), {HostPort(9100, "TCP")})
+        for sidecar in (True, False):
+            with self.subTest(sidecar=sidecar):
+                init = InitContainer("proxy", {}, {}, (HostPort(9100, "TCP"),), sidecar)
+                pod = placed(replace(api_pod("a"), init_containers=(init,)), "m1")
+                self.assertEqual(fits_machine(pod, target, taken), not sidecar)
 
     def test_the_machine_runs_the_os_and_architecture_of_the_pods_machine_today(self) -> None:
         """A Linux pod on amd64 doesn't go on a Windows machine or an arm64 one."""

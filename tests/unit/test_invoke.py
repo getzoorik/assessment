@@ -43,7 +43,7 @@ from zoorik.kubectl.invoke import (
     script,
     sections_of,
 )
-from zoorik.kubectl.objects import AUTOSCALERS, KINDS, OPTIONAL_KINDS
+from zoorik.kubectl.objects import AUTOSCALERS, KINDS, OPTIONAL_KINDS, HostPort
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, NO_DATA, SampleWindow, Usage, peaks, top_table, usage_of
 
 # Azure gives back at most 512 KB of a command invoke's logs.
@@ -257,19 +257,29 @@ class ScriptTest(InvokeTestCase):
             + [sample, "sleep 30", sample, "sleep 30", sample],
         )
 
-    def test_the_script_keeps_the_volumes_the_direct_read_keeps(self) -> None:
-        """A claim's volume and an ephemeral volume are kept, one with both fields once, and a ConfigMap's isn't."""
+    def test_the_script_keeps_the_volumes_and_host_ports_the_direct_read_keeps(self) -> None:
+        """A claim's volume and an ephemeral volume are kept, one with both fields once, and a ConfigMap's isn't.
+
+        Of a sidecar's ports, the one on the node is kept.
+        """
         volumes = [
             {"name": "data", "persistentVolumeClaim": {"claimName": "data-db-0"}},
             {"name": "scratch", "ephemeral": {"volumeClaimTemplate": {"spec": {"storageClassName": "managed-csi"}}}},
             {"name": "both", "persistentVolumeClaim": {"claimName": "both-db-0"}, "ephemeral": {}},
             {"name": "config", "configMap": {"name": "db-config"}},
         ]
-        pods = [pod("shop", "db-0", "node-two", [container("db")], spec={"volumes": volumes})]
+        ports = [
+            {"containerPort": 8080, "hostPort": 8080, "protocol": "TCP"},
+            {"containerPort": 9100, "protocol": "TCP"},
+        ]
+        proxy = container("proxy", ports=ports, restartPolicy="Always")
+        spec = {"initContainers": [proxy], "volumes": volumes}
+        pods = [pod("shop", "db-0", "node-two", [container("db")], spec=spec)]
         cluster = Cluster({**SMALL.objects, "pods": pods}, SAMPLES)
         self.run_in_folder(cluster, SHORT_WINDOW)
         read = self.invoke(self.logs, SHORT_WINDOW)
         self.assertEqual(read.pods[0].claims, ("data-db-0", "db-0-scratch", "both-db-0"))
+        self.assertEqual(read.pods[0].init_containers[0].host_ports, (HostPort(8080, "TCP"),))
         self.assertEqual(read, self.direct(cluster, SHORT_WINDOW))
 
     def test_a_label_no_placement_term_uses_is_dropped_the_same_way(self) -> None:

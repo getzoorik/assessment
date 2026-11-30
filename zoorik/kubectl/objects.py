@@ -136,6 +136,7 @@ class Kind:
 # Only the controller owner reference is read: the one object that recreates the pod or owns the object.
 OWNERS = Each(Fields({"kind": WHOLE, "name": WHOLE, "controller": WHOLE}), where=("controller",))
 RESOURCE_LISTS = Fields({"requests": WHOLE, "limits": WHOLE})
+HOST_PORTS = Each(Fields({"hostPort": WHOLE, "protocol": WHOLE}), where=("hostPort",))
 AFFINITY_TERM = Fields(
     {
         key: WHOLE
@@ -164,16 +165,10 @@ POD = Fields(
                 "nodeName": WHOLE,
                 "overhead": WHOLE,
                 "resources": RESOURCE_LISTS,
-                "containers": Each(
-                    Fields(
-                        {
-                            "name": WHOLE,
-                            "resources": RESOURCE_LISTS,
-                            "ports": Each(Fields({"hostPort": WHOLE, "protocol": WHOLE}), where=("hostPort",)),
-                        }
-                    )
+                "containers": Each(Fields({"name": WHOLE, "resources": RESOURCE_LISTS, "ports": HOST_PORTS})),
+                "initContainers": Each(
+                    Fields({"name": WHOLE, "resources": RESOURCE_LISTS, "ports": HOST_PORTS, "restartPolicy": WHOLE})
                 ),
-                "initContainers": Each(Fields({"name": WHOLE, "resources": RESOURCE_LISTS, "restartPolicy": WHOLE})),
                 "nodeSelector": WHOLE,
                 "affinity": Fields(
                     {
@@ -436,11 +431,12 @@ class Container:
 
 @dataclass(frozen=True)
 class InitContainer:
-    """An init container's requests and limits, and whether it is a sidecar."""
+    """An init container's requests, limits and host ports, as a container's, and whether it is a sidecar."""
 
     name: str
     requests: Mapping[str, int]
     limits: Mapping[str, int]
+    host_ports: Tuple[HostPort, ...]
     sidecar: bool
 
 
@@ -712,6 +708,11 @@ def _spread(record: Record) -> SpreadConstraint:
     )
 
 
+def _host_ports(record: Record) -> Tuple[HostPort, ...]:
+    """Read the host ports of one container or init container."""
+    return tuple(HostPort(port.integer("hostPort"), port.text("protocol")) for port in _records(record, "ports"))
+
+
 def _container(record: Record) -> Container:
     """Read one container: its requests as stored, never taken from its limits."""
     lists = record.optional_record("resources")
@@ -719,9 +720,7 @@ def _container(record: Record) -> Container:
         name=record.text("name"),
         requests=_resources(lists, "requests"),
         limits=_resources(lists, "limits"),
-        host_ports=tuple(
-            HostPort(port.integer("hostPort"), port.text("protocol")) for port in _records(record, "ports")
-        ),
+        host_ports=_host_ports(record),
     )
 
 
@@ -732,6 +731,7 @@ def _init_container(record: Record) -> InitContainer:
         name=record.text("name"),
         requests=_resources(lists, "requests"),
         limits=_resources(lists, "limits"),
+        host_ports=_host_ports(record),
         sidecar=record.optional_text("restartPolicy") == SIDECAR_POLICY,
     )
 
