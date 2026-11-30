@@ -328,7 +328,7 @@ Only Linux machines are priced. A machine whose labels don't give its type, or t
 No step above changes these. Each is its own row, at list prices over 730 hours a month.
 
 **Cluster fees.** The report states the assumption beside the figure: the standard or Free control plane is enough.
-- **AKS:** a non-production cluster on the Standard tier could be on the Free tier. An Automatic cluster can't be on the Free tier, and neither can one of more than 1,000 machines. A cluster on the Premium tier is under support fees instead. A stopped cluster is under neither: Azure only lets it be started or deleted.
+- **AKS:** a non-production cluster on the Standard tier could be on the Free tier, once the cost analysis add-on, if it is on, is turned off. An Automatic cluster can't be on the Free tier, and neither can one of more than 1,000 machines. A cluster on the Premium tier is under support fees instead. A stopped cluster is under neither: Azure only lets it be started or deleted.
 - **EKS:** a cluster with a provisioned control plane could have the standard one, which its own hourly fee includes. EKS takes it back only while its database (etcd) holds at most 8 GB, so a cluster whose database was larger in the last 14 days is left out, and one whose database's size wasn't read is named.
 - A cluster is non-production when its tags or name say so, or else those of its resource group, or else those of its subscription, the nearest first, or else when its subscription has a Dev/Test offer. One that says nothing is production, and so is one that says both at the same level. A cluster on the Standard tier that says nothing itself is named when the tags of its resource group or its subscription can't be read.
 

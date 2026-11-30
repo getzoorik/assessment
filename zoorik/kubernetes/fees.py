@@ -9,7 +9,7 @@ from zoorik.savings import Item, Kind, Place, Saving, counted
 
 CLUSTER_FEES = "Cluster fees"
 SMALLER_CONTROL_PLANE = "the standard or Free control plane is enough"
-CHANGE_TIER = "Change the cluster's pricing tier."
+CHANGE_TIER = "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on)."
 SUPPORT_FEES = "Support fees"
 UPGRADE = "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support)."
 

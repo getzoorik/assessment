@@ -62,7 +62,7 @@ class ClusterFeesTest(unittest.TestCase):
             (
                 "Cluster fees",
                 "the standard or Free control plane is enough",
-                "Change the cluster's pricing tier.",
+                "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
                 (),
             ),
         )
