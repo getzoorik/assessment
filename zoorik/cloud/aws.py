@@ -6,6 +6,7 @@ documents that it may leave it out. A machine, disk or price of a list that can'
 """
 
 import json
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
@@ -515,7 +516,7 @@ class AwsCli:
         """Read the account's Elastic Load Balancing quotas in a region, by name."""
         answer = self._cli.read(["aws", "elbv2", "describe-account-limits", "--region", region])
         limits = Record(answer, "aws elbv2 describe-account-limits").records("Limits")
-        return {limit.text("Name"): int(_decimal(limit, "Max")) for limit in limits}
+        return dict(listed(limits, lambda limit: (limit.text("Name"), int(_decimal(limit, "Max")))).read)
 
     def balancer_attributes(self, region: str, balancer: str) -> FrozenSet[Tuple[str, str]]:
         """Read a load balancer's attributes: each one's key and value."""
@@ -640,9 +641,12 @@ def _decimal(record: Record, key: str) -> float:
     """Read a number that AWS gives as text, such as a price."""
     text = record.text(key)
     try:
-        return float(text)
+        number = float(text)
     except ValueError:
-        raise UnexpectedResponse(f"unexpected answer: {record.path}.{key} is not a number") from None
+        number = math.nan
+    if not math.isfinite(number):
+        raise UnexpectedResponse(f"unexpected answer: {record.path}.{key} is not a number")
+    return number
 
 
 def _instance(record: Record) -> Ec2Instance:

@@ -668,6 +668,14 @@ class LoadBalancersTest(CloudTestCase):
         found = self.cli(answer(self.elb("describe-account-limits"), limits)).balancer_limits("eu-west-1")
         self.assertEqual(found, {"rules-per-application-load-balancer": 100})
 
+    def test_a_quota_that_is_not_a_number_is_not_among_them(self) -> None:
+        """Nor is one that isn't a finite number; the others are read."""
+        for most in ("many", "nan", "inf", "1e400", "9" * 5000, "", None, 100):
+            with self.subTest(str(most)[:9]):
+                limits = {"Limits": [{"Name": "rules", "Max": most}, {"Max": "1"}, {"Name": "targets", "Max": "1000"}]}
+                found = self.cli(answer(self.elb("describe-account-limits"), limits)).balancer_limits("eu-west-1")
+                self.assertEqual(found, {"targets": 1000})
+
     def test_attributes_are_read(self) -> None:
         """A load balancer's and a listener's, each with its key and value."""
         listed = {"Attributes": [{"Key": "idle_timeout.timeout_seconds", "Value": "60"}]}
