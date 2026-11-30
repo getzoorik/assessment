@@ -154,6 +154,13 @@ class AzureInventoryTest(CloudTestCase):
         self.assertEqual([disk.note for disk in vm.data], ["", NO_RECORD, NO_RECORD])
         self.assertEqual(inventory.read, (ScopeRead("subscription-one", 1, 2),))
 
+    def test_a_vm_whose_power_azure_does_not_report_is_taken_as_running(self) -> None:
+        """Resource Graph gives no state, or one it doesn't know; a deallocated VM isn't running."""
+        powers = ("PowerState/running", "", "PowerState/unknown", "PowerState/deallocated")
+        rows = [vm_row(f"vm-{power}", [attached(0, "data-one", 512)], power=power) for power in powers]
+        inventory, _ = self.read([*azure_inventory(rows, [disk_row("data-one", 512, "P20")]), skus()])
+        self.assertEqual([vm.running for vm in inventory.vms], [True, True, True, False])
+
     def test_a_managed_by_that_names_no_resource_type_leaves_out_only_its_groups_vms(self) -> None:
         """They are left to a service that isn't known; a cluster's node is told apart whatever the case of its type."""
         data = [attached(0, "data-one", 512)]

@@ -206,6 +206,14 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(unreachable(replace(vm("i-01", one), cloud=AWS, channel=NO_SSM)), NO_SSM)
         self.assertIsNone(unreachable(vm("vm-one", one)))
 
+    def test_a_vm_whose_power_is_not_reported_is_read(self) -> None:
+        """Only a state that isn't running stops the read; none at all, or one Azure doesn't know, says nothing."""
+        one = vm("vm-one", attached(0, disk("data-one")))
+        cases = {"": None, "Unknown": None, "Stopped": "VM is not running", "Starting": "VM is not running"}
+        for power, why in cases.items():
+            with self.subTest(power):
+                self.assertEqual(unreachable(replace(one, power=power)), why)
+
 
 class AssessTest(unittest.TestCase):
     """assess: a VM's reasons, used space and saving."""

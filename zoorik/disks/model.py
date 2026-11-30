@@ -111,7 +111,7 @@ class Vm:
     zone: Optional[str]
     size: str
     os_type: str
-    # Such as Running or Stopped.
+    # Such as Running or Stopped; empty or Unknown where Azure doesn't report it.
     power: str
     data: Tuple[DataDisk, ...]
     # The resource type that runs its resource group, such as Microsoft.Databricks/workspaces, or "unknown" where the
@@ -130,8 +130,8 @@ class Vm:
 
     @property
     def running(self) -> bool:
-        """Tell whether the VM is running."""
-        return self.power == "Running"
+        """Tell whether the VM is running, as far as its cloud reports: it isn't only where the cloud says so."""
+        return self.power in ("Running", "", "Unknown")
 
 
 @dataclass(frozen=True)

@@ -120,7 +120,7 @@ An AKS cluster whose API server is private, or limited to authorized IP ranges, 
 
 The disk saving needs the used space on each data disk, and only the VM itself can report that.
 
-The run first finds the running Linux VMs that have data disks and pass its first checks. If there are any, it lists them, prints the command below, says how long it will take, and asks once for each cloud:
+The run first finds the Linux VMs that are running, or whose state Azure doesn't report, that have data disks and pass its first checks. If there are any, it lists them, prints the command below, says how long it will take, and asks once for each cloud:
 
 ```
 Read disk usage inside 3 VMs with Azure Run Command? [y/N]
