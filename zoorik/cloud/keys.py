@@ -17,6 +17,9 @@ PLATFORM_NAMESPACES = frozenset(
         "tigera-operator",
         "app-routing-system",
         "aks-command",
+        "aks-istio-system",
+        "aks-istio-ingress",
+        "aks-istio-egress",
         "amazon-guardduty",
         "amazon-cloudwatch",
     }

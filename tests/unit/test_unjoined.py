@@ -190,9 +190,13 @@ class NoAppsTest(unittest.TestCase):
             ("tigera-operator", True),
             ("app-routing-system", True),
             ("aks-command", True),
+            ("aks-istio-system", True),
+            ("aks-istio-ingress", True),
+            ("aks-istio-egress", True),
             ("amazon-guardduty", True),
             ("amazon-cloudwatch", True),
             ("payment-system", False),
+            ("istio-system", False),
             ("default", False),
         ):
             with self.subTest(namespace):
