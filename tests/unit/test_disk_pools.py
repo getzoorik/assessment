@@ -4,7 +4,7 @@ import unittest
 from typing import List, Tuple
 
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.disks.model import AzureLimits, EbsLimits, Load
+from zoorik.disks.model import AzureLimits, EbsLimits
 from zoorik.disks.pools import (
     MEGABYTE,
     TOO_BUSY,
@@ -32,6 +32,7 @@ from zoorik.disks.pools import (
     tier_up,
 )
 from zoorik.format import GIB
+from zoorik.metrics.model import Load
 from zoorik.pricing.disks import DiskSpec
 
 D8S = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, premium=True, v2=True)

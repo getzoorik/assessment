@@ -6,7 +6,7 @@ can't be read is named, and a disk whose record can't be read is one its VM has 
 
 import re
 from dataclasses import replace
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.azure import (
     AzureCli,
@@ -55,39 +55,38 @@ class AzureInventory:
         readable, unread = self._readable()
         if not readable:
             return Inventory((), (), (), tuple(unread), names)
-        ids = [sub_id for sub_id in names if sub_id in readable]
         try:
-            disks = self._cli.managed_disks(ids)
-            records = self._cli.virtual_machines(ids)
+            disks = self._cli.managed_disks(readable)
+            records = self._cli.virtual_machines(readable)
         except AssessmentError as error:
-            unread += [Unread(AZURE, names[sub_id], f"Resource Graph: {error}") for sub_id in ids]
+            unread += [Unread(AZURE, names[sub_id], f"Resource Graph: {error}") for sub_id in readable]
             return Inventory((), (), (), tuple(unread), names)
-        read = tuple(ScopeRead(names[sub_id], rows_of(sub_id, records), rows_of(sub_id, disks)) for sub_id in ids)
+        read = tuple(ScopeRead(names[sub_id], rows_of(sub_id, records), rows_of(sub_id, disks)) for sub_id in readable)
         with_data = [record for record in records.read if record.data_disks]
         try:
-            services = managing_types(self._cli.managed_groups(ids))
+            services = managing_types(self._cli.managed_groups(readable))
         except AssessmentError as error:
             reason = f"could not tell which VMs are cluster nodes: {error}"
             unsure = tuple(NotAssessed(AZURE, vm.subscription, vm.location, vm.name, reason) for vm in with_data)
-            return Inventory((), (*unsure, *unreadable_vms(records, ids, {})), read, tuple(unread), names)
+            return Inventory((), (*unsure, *unreadable_vms(records, readable, {})), read, tuple(unread), names)
         by_id = {disk.id.lower(): disk for disk in disks.read}
         vms = [
             make_vm(record, services.get((record.subscription, record.resource_group.lower())), by_id)
             for record in with_data
         ]
         kept = [vm for vm in vms if not cluster_node(vm.managed_by)]
-        unreadable = unreadable_vms(records, ids, services)
+        unreadable = unreadable_vms(records, readable, services)
         return Inventory(tuple(self._with_limits(kept, progress)), unreadable, read, tuple(unread), names)
 
-    def _readable(self) -> Tuple[FrozenSet[str], List[Unread]]:
+    def _readable(self) -> Tuple[Tuple[str, ...], List[Unread]]:
         """Give the subscriptions Resource Graph can read, and name the others with the reason."""
         subscriptions = self._scope.subscriptions
         if not subscriptions:
-            return frozenset(), []
+            return (), []
         try:
-            readable = self._cli.readable_subscriptions([sub.id for sub in subscriptions])
+            readable = self._cli.readable_subscriptions(tuple(sub.id for sub in subscriptions))
         except AssessmentError as error:
-            return frozenset(), [Unread(AZURE, sub.name, f"Resource Graph: {error}") for sub in subscriptions]
+            return (), [Unread(AZURE, sub.name, f"Resource Graph: {error}") for sub in subscriptions]
         return readable, [Unread(AZURE, sub.name, NOT_READABLE) for sub in subscriptions if sub.id not in readable]
 
     def _with_limits(self, vms: Sequence[Vm], progress: Progress) -> List[Vm]:

@@ -3,7 +3,7 @@
 import unittest
 from typing import Callable, List, Tuple
 
-from zoorik.cloud.fields import Listed, Record, listed, parse_json, records_of, texts_of
+from zoorik.cloud.fields import Listed, Record, listed, numbers_of, parse_json, records_of, texts_of
 from zoorik.errors import AccessDenied, UnexpectedResponse
 
 ANSWER = {
@@ -47,7 +47,10 @@ class ParseTest(unittest.TestCase):
             records_of([{"name": "a"}, "b"], "az aks list")
         with self.assertRaisesRegex(UnexpectedResponse, r"regions is not a list of texts$"):
             texts_of(["eu-west-1", 2], "regions")
+        with self.assertRaisesRegex(UnexpectedResponse, r"values is not a list of numbers$"):
+            numbers_of([1, True], "values")
         self.assertEqual(texts_of(["eu-west-1"], "regions"), ["eu-west-1"])
+        self.assertEqual(numbers_of([1, 0.5], "values"), [1.0, 0.5])
 
 
 class ListedTest(unittest.TestCase):

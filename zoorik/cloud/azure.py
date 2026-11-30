@@ -36,7 +36,11 @@ AZURE_REASONS = (
         AccessDenied,
         "no permission to use Run Command (Microsoft.Compute/virtualMachines/runCommand/action)",
     ),
-    Reason(r"failed to connect to msi", NotSignedIn, "Cloud Shell sign-in issue; run az login, then run this again"),
+    Reason(
+        r"failed to connect to msi|msi token audience",
+        NotSignedIn,
+        "Cloud Shell sign-in issue; run az login, then run this again",
+    ),
     Reason(r"aadsts", NotSignedIn, "Entra ID sign-in failed; run az login, then run this again"),
     Reason(r"please run 'az login'", NotSignedIn, "not signed in to Azure; run az login"),
     Reason(r"az login", NotSignedIn, "Azure sign-in has expired; run az login"),
@@ -77,6 +81,14 @@ GRAPH_URL = "/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01
 GRAPH_BATCH = 1000
 SKUS_API = "2021-07-01"
 METRICS_API = "2023-10-01"
+# Where each Azure cloud, by its name in az, answers Azure Monitor's batch reads, a region's name before it.
+METRICS_HOSTS = {
+    "AzureCloud": "metrics.monitor.azure.com",
+    "AzureUSGovernment": "metrics.monitor.azure.us",
+    "AzureChinaCloud": "metrics.monitor.azure.cn",
+}
+# The most series of one metric that Azure Monitor gives of one resource; a VM has at most 64 data disks.
+SERIES_A_RESOURCE = 500
 # Run Command's answer marks where the script's output starts and where its errors start.
 STDOUT_MARK = "[stdout]"
 STDERR_MARK = "[stderr]"
@@ -104,6 +116,15 @@ DISK_QUERY = """resources
     iops = tolong(properties.diskIOPSReadWrite), mbps = tolong(properties.diskMBpsReadWrite),
     ade = tobool(properties.encryptionSettingsCollection.enabled), maxShares = toint(properties.maxShares)
 | order by id asc"""
+# Resource Graph keeps each change of a resource's properties for 14 days.
+CHANGES_QUERY = """resourcechanges
+| extend changed = properties.changes, kind = tolower(tostring(properties.targetResourceType))
+| where (kind == 'microsoft.compute/disks' and isnotnull(changed['managedBy']))
+    or (kind == 'microsoft.compute/virtualmachines' and isnotnull(changed['properties.hardwareProfile.vmSize']))
+    or (kind == 'microsoft.compute/virtualmachinescalesets' and isnotnull(changed['sku.name']))
+| project id = tolower(tostring(properties.targetResourceId)), heldBy = tostring(changed['managedBy'].previousValue)
+| distinct id, heldBy
+| order by id asc, heldBy asc"""
 MANAGED_GROUPS_QUERY = """resourcecontainers
 | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and isnotempty(managedBy)
 | project subscriptionId, name, managedBy
@@ -231,12 +252,59 @@ class ManagedGroup:
 
 
 @dataclass(frozen=True)
-class MetricPoint:
-    """One hour of one Azure Monitor metric: its busiest minute (Maximum), None for an hour with no data."""
+class Changes:
+    """What changed in the last 14 days, by the resources' ids in lowercase."""
 
-    metric: str
+    # Disks attached or detached, and VMs and scale sets that took another size.
+    changed: FrozenSet[str]
+    # The disks among them that a VM let go.
+    detached: FrozenSet[str]
+
+
+@dataclass(frozen=True)
+class MetricBatch:
+    """One read of Azure Monitor: metrics of up to 50 resources of one subscription, region and type."""
+
+    subscription: str
+    region: str
+    # The resource type, such as Microsoft.Compute/virtualMachines.
+    namespace: str
+    # The resources' ids, which Azure Monitor takes in lowercase.
+    resources: Tuple[str, ...]
+    metrics: Tuple[str, ...]
+    aggregations: Tuple[str, ...]
+    # How long each point is, such as PT1H.
+    interval: str
+    # The dimension whose values come apart; empty for metrics that have none.
+    dimension: str
+
+
+@dataclass(frozen=True)
+class MetricPoint:
+    """One point of an Azure Monitor metric; a figure is None where it wasn't asked for, or there is no data."""
+
     stamp: str
     maximum: Optional[float]
+    minimum: Optional[float]
+    average: Optional[float]
+    count: Optional[float]
+
+
+@dataclass(frozen=True)
+class MetricSeries:
+    """An Azure Monitor metric's points of one resource, for one value of the dimension asked ("" without one)."""
+
+    metric: str
+    value: str
+    points: Tuple[MetricPoint, ...]
+
+
+@dataclass(frozen=True)
+class ResourceMetrics:
+    """What Azure Monitor gave of one resource, and the code of the failure where it couldn't give a metric."""
+
+    series: Tuple[MetricSeries, ...]
+    error: str
 
 
 @dataclass(frozen=True)
@@ -340,6 +408,10 @@ class AzureCli:
         self._clock = host.clock
         self._temp_root = host.temp_root
         self._started = started
+        self._metrics_host: Memo[None, str] = Memo(self._read_metrics_host)
+        self._readable: Memo[Tuple[str, ...], Tuple[str, ...]] = Memo(self._read_readable)
+        self._vms: Memo[Tuple[str, ...], Listed[VmRecord]] = Memo(self._read_vms)
+        self._changes: Memo[Tuple[str, ...], Changes] = Memo(self._read_changes)
         self._skus: Memo[Tuple[str, str], RegionSkus] = Memo(self._read_skus)
 
     def scope(self) -> AzureScope:
@@ -435,14 +507,17 @@ class AzureCli:
                 return result
         raise CommandTimedOut("no answer in time")
 
-    def readable_subscriptions(self, subscriptions: Sequence[str]) -> FrozenSet[str]:
-        """Name the subscriptions Resource Graph can read, of those given."""
-        rows = self._graph(SUBSCRIPTIONS_QUERY, subscriptions)
-        return frozenset(row.text("subscriptionId") for row in rows)
+    def readable_subscriptions(self, subscriptions: Tuple[str, ...]) -> Tuple[str, ...]:
+        """Name the subscriptions Resource Graph can read, of those given and in their order; read once per run."""
+        return self._readable.get(subscriptions)
 
-    def virtual_machines(self, subscriptions: Sequence[str]) -> Listed[VmRecord]:
-        """Read every VM of the subscriptions, through Resource Graph, each row apart."""
-        return listed(self._graph(VM_QUERY, subscriptions), _vm)
+    def virtual_machines(self, subscriptions: Tuple[str, ...]) -> Listed[VmRecord]:
+        """Read every VM of the subscriptions, through Resource Graph, each row apart; read once per run."""
+        return self._vms.get(subscriptions)
+
+    def changes(self, subscriptions: Tuple[str, ...]) -> Changes:
+        """Read what changed in the subscriptions in the last 14 days, through Resource Graph; read once per run."""
+        return self._changes.get(subscriptions)
 
     def managed_disks(self, subscriptions: Sequence[str]) -> Listed[DiskRecord]:
         """Read every managed disk of the subscriptions, through Resource Graph, each row apart."""
@@ -463,29 +538,51 @@ class AzureCli:
             raise UnexpectedResponse("unexpected answer: az vm run-command invoke gave no [stdout] part")
         return message.split(STDOUT_MARK, 1)[1].split(STDERR_MARK, 1)[0]
 
-    def monitor_maxima(self, resource: str, metrics: Sequence[str], window: Window) -> List[MetricPoint]:
-        """Read the busiest minute (Maximum) of each hour of the window, for each Azure Monitor metric of resource."""
-        query = urllib.parse.urlencode(
-            {
-                "api-version": METRICS_API,
-                "metricnames": ",".join(metrics),
-                "timespan": f"{utc_text(window.start)}/{utc_text(window.end)}",
-                "interval": "PT1H",
-                "aggregation": "Maximum",
-            },
-            quote_via=urllib.parse.quote,
-        )
-        answer = Record(self._rest("get", f"{resource}/providers/Microsoft.Insights/metrics?{query}"), "Azure Monitor")
-        return [
-            MetricPoint(metric.record("name").text("value"), point.text("timeStamp"), point.optional_number("maximum"))
-            for metric in answer.records("value")
-            for series in metric.records("timeseries")
-            for point in _records(series, "data")
-        ]
+    def metric_batch(self, batch: MetricBatch, window: Window) -> Dict[str, ResourceMetrics]:
+        """Read metrics of several resources over the window, and give each one's by its id in lowercase."""
+        query = {
+            "api-version": METRICS_API,
+            "metricnamespace": batch.namespace,
+            "metricnames": ",".join(batch.metrics),
+            "starttime": utc_text(window.start),
+            "endtime": utc_text(window.end),
+            "interval": batch.interval,
+            "aggregation": ",".join(batch.aggregations),
+        }
+        if batch.dimension:
+            query.update({"filter": f"{batch.dimension} eq '*'", "top": str(SERIES_A_RESOURCE)})
+        host = self._metrics_host.get(None)
+        path = f"{batch.region}.{host}/subscriptions/{batch.subscription}/metrics:getBatch"
+        url = f"https://{path}?{urllib.parse.urlencode(query, quote_via=urllib.parse.quote)}"
+        body = json.dumps({"resourceids": list(batch.resources)})
+        argv = ["az", "rest", "--method", "post", "--resource", f"https://{host}", "--url", url, "--body", body]
+        values = Record(self._cli.read(argv), "Azure Monitor").records("values")
+        return {value.text("resourceid").lower(): _resource_metrics(value, batch.dimension) for value in values}
 
     def compute_skus(self, subscription: str, region: str) -> RegionSkus:
         """Read the VM sizes and disk types the subscription may use in region; read once per run."""
         return self._skus.get((subscription, region))
+
+    def _read_metrics_host(self, _: None) -> str:
+        """Give where the signed-in cloud answers Azure Monitor's batch reads."""
+        name = Record(self._cli.read(["az", "cloud", "show"]), "az cloud show").text("name")
+        if name not in METRICS_HOSTS:
+            raise CommandFailed(f"Azure Monitor's address in {name} is not known")
+        return METRICS_HOSTS[name]
+
+    def _read_readable(self, subscriptions: Tuple[str, ...]) -> Tuple[str, ...]:
+        """Read which of the subscriptions Resource Graph can read."""
+        readable = {row.text("subscriptionId") for row in self._graph(SUBSCRIPTIONS_QUERY, subscriptions)}
+        return tuple(subscription for subscription in subscriptions if subscription in readable)
+
+    def _read_vms(self, subscriptions: Tuple[str, ...]) -> Listed[VmRecord]:
+        """Read every VM of the subscriptions, each row apart."""
+        return listed(self._graph(VM_QUERY, subscriptions), _vm)
+
+    def _read_changes(self, subscriptions: Tuple[str, ...]) -> Changes:
+        """Read what changed in the subscriptions: a disk with an earlier owner was detached from it."""
+        rows = [(row.text("id"), row.text("heldBy")) for row in self._graph(CHANGES_QUERY, subscriptions)]
+        return Changes(frozenset(thing for thing, _ in rows), frozenset(thing for thing, holder in rows if holder))
 
     def _read_skus(self, key: Tuple[str, str]) -> RegionSkus:
         """Read the Compute SKUs of one subscription and region, following every page.
@@ -631,6 +728,40 @@ def _disk(row: Record) -> DiskRecord:
         mbps=row.optional_integer("mbps"),
         ade=row.optional_flag("ade"),
         max_shares=row.optional_integer("maxShares"),
+    )
+
+
+def _resource_metrics(record: Record, dimension: str) -> ResourceMetrics:
+    """Read one resource of Azure Monitor's batch answer: its metrics' series, and the first metric's failure."""
+    series: List[MetricSeries] = []
+    error = ""
+    for metric in record.records("value"):
+        code = metric.optional_text("errorCode")
+        if code is not None and code != "Success":
+            error = error or code
+        name = metric.record("name").text("value")
+        for found in _records(metric, "timeseries"):
+            points = tuple(_metric_point(point) for point in _records(found, "data"))
+            series.append(MetricSeries(name, _dimension_value(found, dimension), points))
+    return ResourceMetrics(tuple(series), error)
+
+
+def _dimension_value(series: Record, dimension: str) -> str:
+    """Give a series' value of the dimension, whose name Azure Monitor writes in either case; "" where it has none."""
+    for metadata in _records(series, "metadatavalues"):
+        if metadata.record("name").text("value").lower() == dimension.lower():
+            return metadata.text("value")
+    return ""
+
+
+def _metric_point(record: Record) -> MetricPoint:
+    """Read one point of an Azure Monitor metric."""
+    return MetricPoint(
+        stamp=record.text("timeStamp"),
+        maximum=record.optional_number("maximum"),
+        minimum=record.optional_number("minimum"),
+        average=record.optional_number("average"),
+        count=record.optional_number("count"),
     )
 
 

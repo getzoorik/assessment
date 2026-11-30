@@ -4,6 +4,7 @@ import json
 import os
 from datetime import datetime, timezone
 from typing import Dict, List, Sequence
+from unittest import mock
 
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.cloud.aws import (
@@ -13,18 +14,19 @@ from zoorik.cloud.aws import (
     AttachedVolume,
     AwsCli,
     AwsScope,
-    Datapoint,
+    CloudWatchSeries,
     EbsVolume,
     Ec2Instance,
     EksCluster,
     Invocation,
+    Maxima,
     PriceDimension,
     SpotPrice,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
 from zoorik.cloud.started import StartedCommands
-from zoorik.errors import AccessDenied, NotSignedIn, UnexpectedResponse
+from zoorik.errors import AccessDenied, CommandFailed, NotSignedIn, UnexpectedResponse
 
 SIGNED_OUT = 'Unable to locate credentials. You can configure credentials by running "aws configure".'
 IDENTITY = aws("sts", "get-caller-identity", "--region", "us-east-1")
@@ -448,37 +450,110 @@ class SystemsManagerTest(CloudTestCase):
 class MetricsAndPricesTest(CloudTestCase):
     """CloudWatch, the Price List and spot price history."""
 
-    def test_the_maximum_of_each_hour_is_read(self) -> None:
-        """Each datapoint gives its hour and its Maximum; an hour with no data may come without one."""
+    WINDOW = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
+    HOURS = ("2026-01-04T09:00:00+00:00", "2026-01-04T10:00:00+00:00")
+
+    def result(self, query: str, *values: float, status: str = "Complete") -> Dict[str, object]:
+        """Make one result of get-metric-data: a query's figures of the first hours."""
+        stamps = list(self.HOURS[: len(values)])
+        return {"Id": query, "Label": "", "Timestamps": stamps, "Values": list(values), "StatusCode": status}
+
+    def maxima(self, series: Sequence[CloudWatchSeries], *results: Dict[str, object]) -> List[Maxima]:
+        """Read series whose one call answers results."""
+        queries = json.dumps(
+            [
+                {
+                    "Id": f"m{index}",
+                    "MetricStat": {
+                        "Metric": {
+                            "Namespace": one.namespace,
+                            "MetricName": one.metric,
+                            "Dimensions": [{"Name": name, "Value": value} for name, value in one.dimensions],
+                        },
+                        "Period": 3600,
+                        "Stat": "Maximum",
+                    },
+                }
+                for index, one in enumerate(series)
+            ],
+            separators=(",", ":"),
+        )
         argv = aws(
             "cloudwatch",
-            "get-metric-statistics",
-            "--namespace",
-            "AWS/EBS",
-            "--metric-name",
-            "VolumeReadOps",
-            "--dimensions",
-            "Name=VolumeId,Value=vol-one",
+            "get-metric-data",
             "--start-time",
             "2026-01-04T09:00:00Z",
             "--end-time",
             "2026-01-05T09:00:00Z",
-            "--period",
-            "3600",
-            "--statistics",
-            "Maximum",
+            "--metric-data-queries",
+            queries,
             "--region",
             "eu-west-1",
         )
-        points = [
-            {"Timestamp": "2026-01-04T09:00:00Z", "Maximum": 600.0, "Unit": "Count"},
-            {"Timestamp": "2026-01-04T10:00:00Z", "Unit": "Count"},
+        host, _ = self.host([answer(argv, {"MetricDataResults": list(results)})])
+        return AwsCli(host, StartedCommands()).maxima("eu-west-1", series, self.WINDOW)
+
+    def test_the_maximum_of_each_hour_is_read_for_each_series(self) -> None:
+        """The series come in the order asked, with the hours of every page; one with no data has no hour."""
+        series = [CloudWatchSeries("AWS/EBS", name, (("VolumeId", "vol-one"),)) for name in ("a", "b", "c")]
+        page = {**self.result("m0", 30.0), "Timestamps": [self.HOURS[1]]}
+        results = [self.result("m2", 7), self.result("m0", 600.0), self.result("m1"), page]
+        first, second = self.HOURS
+        self.assertEqual(self.maxima(series, *results), [{first: 600.0, second: 30.0}, {}, {first: 7.0}])
+
+    def test_a_series_cloudwatch_couldnt_read_gives_the_reason(self) -> None:
+        """It fails on one series and leaves one out of its answer; the third is read."""
+        series = [CloudWatchSeries("AWS/EBS", name, (("VolumeId", "vol-one"),)) for name in ("a", "b", "c")]
+        failed, missing, good = self.maxima(
+            series, self.result("m0", 1.0, status="InternalError"), self.result("m2", 1.0, status="PartialData")
+        )
+        self.assertIsInstance(failed, CommandFailed)
+        self.assertEqual(str(failed), "CloudWatch gave no figures (InternalError)")
+        self.assertIsInstance(missing, CommandFailed)
+        self.assertEqual(str(missing), "CloudWatch gave no figures")
+        self.assertEqual(good, {self.HOURS[0]: 1.0})
+
+    def split(self, series: Sequence[CloudWatchSeries]) -> List[List[str]]:
+        """Give the commands that read series, whose answers don't come."""
+        cli = mock.Mock(read=mock.Mock(return_value={"MetricDataResults": []}))
+        with mock.patch("zoorik.cloud.aws.CloudCli", return_value=cli):
+            AwsCli(self.host([])[0], StartedCommands()).maxima("eu-west-1", series, self.WINDOW)
+        return [call.args[0] for call in cli.read.call_args_list]
+
+    def test_series_are_read_100_a_call(self) -> None:
+        """201 series are calls of 100, 100 and 1, each with ids of its own."""
+        volumes = [CloudWatchSeries("AWS/EBS", "VolumeWriteBytes", (("VolumeId", f"vol-{n:017}"),)) for n in range(201)]
+        commands = [json.loads(argv[argv.index("--metric-data-queries") + 1]) for argv in self.split(volumes)]
+        self.assertEqual([len(queries) for queries in commands], [100, 100, 1])
+        self.assertEqual([queries[0]["Id"] for queries in commands], ["m0", "m0", "m0"])
+        asked = [query["MetricStat"]["Metric"]["Dimensions"][0]["Value"] for call in commands for query in call]
+        self.assertEqual(asked, [f"vol-{n:017}" for n in range(201)])
+
+    def test_a_calls_command_line_fits_on_windows(self) -> None:
+        """Series with long dimensions are fewer a call, so the line stays below Windows's 32,767 characters."""
+        dimensions = tuple((f"DimensionNumber{n}", "a-value-of-some-length") for n in range(8))
+        agents = [CloudWatchSeries("CWAgent", "mem_used_percent", dimensions) for _ in range(100)]
+        commands = self.split(agents)
+        self.assertGreater(len(commands), 1)
+        # A quote of the JSON takes a backslash of its own on the line.
+        lengths = [sum(len(arg) + arg.count('"') + 3 for arg in argv) for argv in commands]
+        self.assertLess(max(lengths), 32_767)
+
+    def test_a_metrics_series_are_listed_with_their_dimensions(self) -> None:
+        """A series that isn't as the API documents it leaves out only itself."""
+        argv = aws(
+            *("cloudwatch", "list-metrics", "--namespace", "CWAgent", "--metric-name", "mem_used_percent"),
+            *("--region", "eu-west-1"),
+        )
+        dimensions = [{"Name": "InstanceId", "Value": "i-01"}, {"Name": "ImageId", "Value": "ami-01"}]
+        metrics = [
+            {"Namespace": "CWAgent", "MetricName": "mem_used_percent", "Dimensions": dimensions},
+            {"Namespace": "CWAgent", "MetricName": "mem_used_percent"},
         ]
-        host, _ = self.host([answer(argv, {"Datapoints": points})])
-        window = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
+        host, _ = self.host([answer(argv, {"Metrics": metrics})])
         self.assertEqual(
-            AwsCli(host, StartedCommands()).volume_maxima("eu-west-1", "vol-one", "VolumeReadOps", window),
-            [Datapoint("2026-01-04T09:00:00Z", 600.0), Datapoint("2026-01-04T10:00:00Z", None)],
+            AwsCli(host, StartedCommands()).metric_series("eu-west-1", "CWAgent", "mem_used_percent"),
+            (CloudWatchSeries("CWAgent", "mem_used_percent", (("InstanceId", "i-01"), ("ImageId", "ami-01"))),),
         )
 
     def test_price_products_are_parsed_with_their_on_demand_prices(self) -> None:

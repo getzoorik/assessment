@@ -4,30 +4,8 @@ from dataclasses import dataclass
 from typing import Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.format import cents, half_up
+from zoorik.metrics.model import Hourly
 from zoorik.pricing.disks import DiskSpec
-
-
-@dataclass(frozen=True)
-class Load:
-    """Disk activity: IOPS and throughput, in all and of writes alone; throughput's unit is said where it is used."""
-
-    iops: float
-    throughput: float
-    write_iops: float
-    write_throughput: float
-
-    def plus(self, other: "Load") -> "Load":
-        """Add another load to this one, figure by figure."""
-        return Load(
-            self.iops + other.iops,
-            self.throughput + other.throughput,
-            self.write_iops + other.write_iops,
-            self.write_throughput + other.write_throughput,
-        )
-
-
-# The busiest minute of each hour of the metric window, by the hour's time stamp, with throughput in bytes per second.
-Hourly = Mapping[str, Load]
 
 
 @dataclass(frozen=True)

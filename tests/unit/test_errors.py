@@ -17,6 +17,7 @@ class ErrorsTest(unittest.TestCase):
                 "ClusterUnreadable",
                 "CommandFailed",
                 "CommandTimedOut",
+                "NotMeasured",
                 "NotSignedIn",
                 "PriceListUnreachable",
                 "PriceNotFound",

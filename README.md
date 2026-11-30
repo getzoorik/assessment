@@ -89,18 +89,18 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once.
 
 **Azure:**
-- **Azure Resource Graph:** your VMs and managed disks, and which resource groups another Azure service manages. The VMs in a resource group that an AKS cluster manages are its nodes.
+- **Azure Resource Graph:** your VMs and managed disks, and which resource groups another Azure service manages, and which disks were attached or detached in the last 14 days. The VMs in a resource group that an AKS cluster manages are its nodes.
 - **Azure Compute:**
   - each VM size's data-disk slots;
   - each VM size's uncached disk IOPS and throughput limits;
   - which zones offer Premium SSD v2 to your subscription.
-- **Azure Monitor:** 14 days of IOPS and throughput for the data disks the pool would replace, on each VM whose disk usage was read, as each hour's busiest minute. The metrics are Composite Disk Read/Write Operations/sec and Bytes/sec, with the Maximum aggregation.
+- **Azure Monitor:** 14 days of IOPS and throughput for the data disks the pool would replace, on each VM whose disk usage was read, as each hour's busiest minute. The metrics are the VM's Data Disk Read/Write Operations/Sec and Bytes/sec at each disk's LUN, with the Maximum aggregation, 20 VMs at a time, through Azure Monitor's batch read. The disks' own metrics are not used, since they are averages of whole hours.
 - **prices.azure.com:** the public list prices of managed disks.
 
 **AWS, in each enabled region:**
 - **EC2:** your instances and EBS volumes, and the EBS limits of each instance type with data volumes (volume slots, baseline IOPS and throughput, whether its volumes are NVMe devices). An instance tagged `eks:cluster-name`, `eks:eks-cluster-name` or `aws:eks:cluster-name`, or tagged `kubernetes.io/cluster/<name>` for an EKS cluster of its region, is an EKS node.
 - **Systems Manager:** which instances its agent manages.
-- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points. These requests count toward CloudWatch's free tier of 1 million API requests a month.
+- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. CloudWatch charges $0.01 for each 1,000 metrics read, so 250 volumes cost 1 cent.
 - **The AWS Price List API:** EBS list prices, through `aws pricing get-products`.
 
 ## What it changes
@@ -209,7 +209,7 @@ npx zoorik assess --anonymize
 When a cluster, a subscription, a region or a VM can't be read, the run goes on, and the report lists it under Not in the saving yet, with the reason.
 
 **Azure:**
-- Reader on the subscriptions.
+- Reader on the subscriptions. It also covers Azure Monitor's batch read.
 - The *Azure Kubernetes Service Cluster User Role* on each cluster read with kubectl.
 - For `command invoke`, also `Microsoft.ContainerService/managedClusters/runcommand/action` and `Microsoft.ContainerService/managedClusters/commandResults/read`.
 - For the read inside VMs, `Microsoft.Compute/virtualMachines/runCommand/action`. Virtual Machine Contributor has it.
@@ -217,7 +217,7 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 **AWS:**
 - `ec2:DescribeRegions`;
 - for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
-- for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricStatistics`;
+- for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricData`;
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
 - an EKS access entry for the identity on each cluster.
@@ -318,7 +318,7 @@ The run estimates a saving for each Linux VM whose disk usage was read: the data
 
 1. **Used space** is the space used on the data-disk mounts the pool takes. A shared disk (an Azure disk attached to several VMs, or an AWS Multi-Attach volume) is never pooled; it stays as it is.
    - Mounts that share a data disk, directly or through others (several file systems on one disk, or one over several disks), move together, as one group.
-   - A group stays on its disks when one of its mounts is `/` or has no used space reported, or when one of its disks is shared or has no details, list price or metrics. The pool takes the other groups. If no group is left, the VM is not estimated.
+   - A group stays on its disks when one of its mounts is `/` or has no used space reported, or when one of its disks is shared or has no details, list price or metrics. An Azure disk that was detached from a VM in the last 14 days counts as one without metrics: they don't follow it to its new place. The pool takes the other groups. If no group is left, the VM is not estimated.
 2. **Pool size:**
    - **Azure:** used + 20% of used (at least 50 GB), rounded up. Each mount is first rounded up to a whole GB.
    - **AWS:** used × 1.03 (btrfs's own space), held at most 90% full and with at least 10 GB free, rounded up to whole GB. One reading has no growth or burst to add.

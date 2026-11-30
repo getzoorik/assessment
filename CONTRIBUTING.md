@@ -61,8 +61,9 @@ zoorik/
                    machines and pods), placement.py (where a pod may run), packing.py, catalogue.py (the machine
                    types a region offers), allocatable.py (what a type the cluster doesn't run gives its pods),
                    shares.py, model.py, assessment.py and steps/ (the saving steps, in order)
-  disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
-                   inside a VM), pools.py, model.py and assessment.py
+  metrics/         what VMs and their disks did in the last 14 days: model.py, azure.py and aws.py
+  disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
+                   pools.py, model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
@@ -75,7 +76,7 @@ Pages never work out figures, and figures never draw. Values are frozen dataclas
 
 ## The layers, and what enforces each rule
 
-Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes` and `disks`; `kubectl` and `pricing`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
+Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes` and `disks`; `kubectl`, `pricing` and `metrics`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
 
 | Rule | Enforced by |
 |---|---|
@@ -137,7 +138,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `MachineCatalogue`: the machine types a region offers | `zoorik/kubernetes/catalogue.py` |
 | `VmInventory`: the VMs and their data disks | `zoorik/disks/assessment.py` |
 | `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |
-| `DiskMetrics`: a disk's busiest minute of each hour | `zoorik/disks/metrics.py` |
+| `UseMetrics`: what a VM did, and a disk's busiest minute of each hour | `zoorik/metrics/model.py` |
 | `DiskPrices`: a disk's monthly list price | `zoorik/pricing/disks.py` |
 
 A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds its commands), an implementation of each protocol, and the wiring in `cli.py`, which alone builds the concrete classes. Prices must be public list prices, read through a public URL or the cloud's own CLI. Add replay scenarios for it, and its permissions to "Access it needs" in the README.

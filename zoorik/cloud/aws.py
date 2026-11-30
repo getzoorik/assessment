@@ -8,7 +8,7 @@ documents that it may leave it out. A machine, disk or price of a list that can'
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
 from zoorik.cloud.fields import Listed, Record, listed, parse_json, texts_of
@@ -76,8 +76,13 @@ SSM_COMMENT = "Zoorik disk assessment: reads disk usage"
 # How long the script may run on the instance, and how long Systems Manager may take to deliver it.
 SSM_EXECUTION_SECONDS = 120
 SSM_DELIVERY_SECONDS = 300
-# CloudWatch figures are read per hour.
+# CloudWatch figures are read per hour, METRICS_A_CALL series in a call. On Windows a command line holds at most
+# 32,767 characters, and each quote of the queries' JSON takes two.
 CLOUDWATCH_PERIOD = 3600
+METRICS_A_CALL = 100
+QUERIES_LENGTH = 24_000
+# How CloudWatch says it couldn't read a series.
+SERIES_FAILED = ("InternalError", "Forbidden")
 SPOT_PRODUCT = "Linux/UNIX"
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
@@ -168,6 +173,11 @@ class InstanceType:
     max_interfaces: int
     ipv4_per_interface: int
 
+    @property
+    def nitro(self) -> bool:
+        """Tell whether the type attaches EBS volumes as NVMe devices: a Nitro instance type."""
+        return self.ebs_nvme == "required"
+
 
 @dataclass(frozen=True)
 class Invocation:
@@ -181,12 +191,16 @@ class Invocation:
 
 
 @dataclass(frozen=True)
-class Datapoint:
-    """One hour of one CloudWatch metric: its Maximum."""
+class CloudWatchSeries:
+    """One series of a CloudWatch metric, by its dimensions."""
 
-    stamp: str
-    # None for an hour with no data.
-    maximum: Optional[float]
+    namespace: str
+    metric: str
+    dimensions: Tuple[Tuple[str, str], ...]
+
+
+# A series' Maximum of each hour that has data, by the hour's time stamp, or why CloudWatch couldn't read it.
+Maxima = Union[Mapping[str, float], AssessmentError]
 
 
 @dataclass(frozen=True)
@@ -333,31 +347,24 @@ class AwsCli:
             stdout=record.optional_text("StandardOutputContent") or "",
         )
 
-    def volume_maxima(self, region: str, volume: str, metric: str, window: Window) -> List[Datapoint]:
-        """Read the Maximum of each hour of the window, for one CloudWatch metric of an EBS volume."""
-        argv = [
-            "aws",
-            "cloudwatch",
-            "get-metric-statistics",
-            "--namespace",
-            "AWS/EBS",
-            "--metric-name",
-            metric,
-            "--dimensions",
-            f"Name=VolumeId,Value={volume}",
-            "--start-time",
-            utc_text(window.start),
-            "--end-time",
-            utc_text(window.end),
-            "--period",
-            str(CLOUDWATCH_PERIOD),
-            "--statistics",
-            "Maximum",
-            "--region",
-            region,
-        ]
-        points = Record(self._cli.read(argv), "aws cloudwatch get-metric-statistics").records("Datapoints")
-        return [Datapoint(point.text("Timestamp"), point.optional_number("Maximum")) for point in points]
+    def maxima(self, region: str, series: Sequence[CloudWatchSeries], window: Window) -> List[Maxima]:
+        """Read the Maximum of each hour of the window of each CloudWatch series, METRICS_A_CALL series at a time."""
+        found: List[Maxima] = []
+        for queries in _query_parts(series):
+            argv = ["aws", "cloudwatch", "get-metric-data", "--start-time", utc_text(window.start)]
+            argv += ["--end-time", utc_text(window.end), "--metric-data-queries", f"[{','.join(queries)}]"]
+            answer = Record(self._cli.read([*argv, "--region", region]), "aws cloudwatch get-metric-data")
+            results: Dict[str, List[Record]] = {}
+            for result in answer.records("MetricDataResults"):
+                results.setdefault(result.text("Id"), []).append(result)
+            found += [_maxima(results.get(f"m{index}", [])) for index in range(len(queries))]
+        return found
+
+    def metric_series(self, region: str, namespace: str, metric: str) -> Tuple[CloudWatchSeries, ...]:
+        """Read the series of a CloudWatch metric that a region has had data for in the last two weeks."""
+        argv = ["aws", "cloudwatch", "list-metrics", "--namespace", namespace, "--metric-name", metric]
+        answer = Record(self._cli.read([*argv, "--region", region]), "aws cloudwatch list-metrics")
+        return listed(answer.records("Metrics"), _series).read
 
     def price_products(self, service: str, terms: Sequence[Tuple[str, str]]) -> List[PriceProduct]:
         """Read a service's products of the Price List that match every term, a field and its value."""
@@ -436,6 +443,47 @@ def _decimal(record: Record, key: str) -> float:
         return float(text)
     except ValueError:
         raise UnexpectedResponse(f"unexpected answer: {record.path}.{key} is not a number") from None
+
+
+def _query_parts(series: Sequence[CloudWatchSeries]) -> List[List[str]]:
+    """Write each series' query, in parts of at most METRICS_A_CALL queries and QUERIES_LENGTH characters."""
+    parts: List[List[str]] = []
+    length = 0
+    for one in series:
+        if not parts or len(parts[-1]) == METRICS_A_CALL or length > QUERIES_LENGTH:
+            parts.append([])
+            length = 0
+        parts[-1].append(_query(len(parts[-1]), one))
+        length += len(parts[-1][-1])
+    return parts
+
+
+def _query(index: int, series: CloudWatchSeries) -> str:
+    """Write the query of one series' Maximum of each hour, with its id in the call."""
+    metric = {
+        "Namespace": series.namespace,
+        "MetricName": series.metric,
+        "Dimensions": [{"Name": name, "Value": value} for name, value in series.dimensions],
+    }
+    stat = {"Metric": metric, "Period": CLOUDWATCH_PERIOD, "Stat": "Maximum"}
+    return json.dumps({"Id": f"m{index}", "MetricStat": stat}, separators=(",", ":"))
+
+
+def _maxima(results: Sequence[Record]) -> Maxima:
+    """Read one series' results, one for each page that holds some of its hours; with no result, it wasn't read."""
+    hours: Dict[str, float] = {}
+    for result in results:
+        status = result.text("StatusCode")
+        if status in SERIES_FAILED:
+            return CommandFailed(f"CloudWatch gave no figures ({status})")
+        hours.update(zip(result.texts("Timestamps"), result.numbers("Values")))
+    return hours if results else CommandFailed("CloudWatch gave no figures")
+
+
+def _series(record: Record) -> CloudWatchSeries:
+    """Read one series of aws cloudwatch list-metrics."""
+    dimensions = tuple((item.text("Name"), item.text("Value")) for item in record.records("Dimensions"))
+    return CloudWatchSeries(record.text("Namespace"), record.text("MetricName"), dimensions)
 
 
 def _instance(record: Record) -> Ec2Instance:

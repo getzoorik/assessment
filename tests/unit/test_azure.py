@@ -2,12 +2,14 @@
 
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Dict, FrozenSet, List, Optional, Tuple, Type
 
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, az, failing
 from zoorik.cloud.azure import (
+    CHANGES_QUERY,
     CLUSTERS_TIMEOUT,
     DISK_QUERY,
     GRAPH_URL,
@@ -19,12 +21,16 @@ from zoorik.cloud.azure import (
     AccessProfile,
     AksCluster,
     AzureCli,
+    Changes,
     ComputeSku,
     DataDiskRef,
     DiskRecord,
     ManagedGroup,
+    MetricBatch,
     MetricPoint,
+    MetricSeries,
     OtherDirectory,
+    ResourceMetrics,
     Subscription,
     VmRecord,
 )
@@ -437,7 +443,7 @@ class ResourceGraphTest(CloudTestCase):
 
     def test_pages_are_followed(self) -> None:
         """Each page's skip token asks for the next page, until a page has none, or an empty one."""
-        subscriptions = ["sub-one", "sub-two"]
+        subscriptions = ["sub-two", "sub-one"]
         host, _ = self.host(
             [
                 graph_call(
@@ -451,9 +457,8 @@ class ResourceGraphTest(CloudTestCase):
                 ),
             ]
         )
-        self.assertEqual(
-            AzureCli(host, StartedCommands()).readable_subscriptions(subscriptions), frozenset(subscriptions)
-        )
+        readable = AzureCli(host, StartedCommands()).readable_subscriptions(("sub-two", "sub-one"))
+        self.assertEqual(readable, ("sub-two", "sub-one"))
 
     def test_subscriptions_go_1000_to_a_query(self) -> None:
         """A query over 1,001 subscriptions is made twice: for the first 1,000, then for the last one."""
@@ -464,13 +469,37 @@ class ResourceGraphTest(CloudTestCase):
                 graph_call(SUBSCRIPTIONS_QUERY, subscriptions[1000:], {"data": []}),
             ]
         )
-        self.assertEqual(AzureCli(host, StartedCommands()).readable_subscriptions(subscriptions), frozenset(["sub-0"]))
+        cli = AzureCli(host, StartedCommands())
+        self.assertEqual([cli.readable_subscriptions(tuple(subscriptions)) for _ in range(2)], [("sub-0",)] * 2)
         self.assertEqual(len(runner.runs), 2)
+
+    def test_vms_are_read_once(self) -> None:
+        """Both parts of the run ask for the VMs; Resource Graph is asked once."""
+        host, runner = self.host([graph_call(VM_QUERY, ["sub-one"], {"data": [vm_row("vm-one")]})])
+        cli = AzureCli(host, StartedCommands())
+        self.assertIs(cli.virtual_machines(("sub-one",)), cli.virtual_machines(("sub-one",)))
+        self.assertEqual(len(runner.runs), 1)
+
+    def test_what_changed_is_read_once_and_a_disk_with_an_earlier_holder_was_detached(self) -> None:
+        """A VM and a set changed size, one disk was attached only, one was moved, and one let go."""
+        rows = [
+            {"id": "disk-attached", "heldBy": ""},
+            {"id": "disk-let-go", "heldBy": VM_ID},
+            {"id": "disk-moved", "heldBy": ""},
+            {"id": "disk-moved", "heldBy": VM_ID},
+            {"id": "set-resized", "heldBy": ""},
+            {"id": "vm-resized", "heldBy": ""},
+        ]
+        host, _ = self.host([graph_call(CHANGES_QUERY, ["sub-one"], {"data": rows})])
+        cli = AzureCli(host, StartedCommands())
+        changed = frozenset({"disk-attached", "disk-let-go", "disk-moved", "set-resized", "vm-resized"})
+        expected = Changes(changed, frozenset({"disk-let-go", "disk-moved"}))
+        self.assertEqual([cli.changes(("sub-one",)) for _ in range(2)], [expected] * 2)
 
     def vms(self, *rows: object) -> Listed[VmRecord]:
         """Read the VMs of Resource Graph's rows."""
         host, _ = self.host([graph_call(VM_QUERY, ["sub-one"], {"data": list(rows)})])
-        return AzureCli(host, StartedCommands()).virtual_machines(["sub-one"])
+        return AzureCli(host, StartedCommands()).virtual_machines(("sub-one",))
 
     def test_vms_are_read_with_their_data_disks(self) -> None:
         """A VM in no zone has zones None, one in an availability set says so, and no list of data disks is none.
@@ -590,29 +619,105 @@ class RunCommandTest(CloudTestCase):
 
 
 class MonitorTest(CloudTestCase):
-    """Azure Monitor metrics."""
+    """Azure Monitor's batch reads."""
 
-    def test_the_busiest_minute_of_each_hour_is_read(self) -> None:
-        """Each hour gives its Maximum; an hour with no data gives None, and a series without points gives none."""
+    BATCH = MetricBatch(
+        subscription="sub-one",
+        region="westeurope",
+        namespace="Microsoft.Compute/virtualMachines",
+        resources=(VM_ID.lower(),),
+        metrics=("Data Disk Read Operations/Sec", "Data Disk Write Bytes/sec"),
+        aggregations=("Maximum", "Average"),
+        interval="PT1H",
+        dimension="LUN",
+    )
+    WINDOW = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
+
+    def argv(
+        self, host: str = "metrics.monitor.azure.com", dimension: str = "&filter=LUN%20eq%20%27%2A%27&top=500"
+    ) -> List[str]:
+        """Give the call that reads BATCH over WINDOW."""
         url = (
-            DISK_ID + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01"
-            "&metricnames=Composite%20Disk%20Read%20Operations%2Fsec%2CComposite%20Disk%20Write%20Operations%2Fsec"
-            "&timespan=2026-01-04T09%3A00%3A00Z%2F2026-01-05T09%3A00%3A00Z&interval=PT1H&aggregation=Maximum"
+            f"https://westeurope.{host}/subscriptions/sub-one/metrics:getBatch?api-version=2023-10-01"
+            "&metricnamespace=Microsoft.Compute%2FvirtualMachines"
+            "&metricnames=Data%20Disk%20Read%20Operations%2FSec%2CData%20Disk%20Write%20Bytes%2Fsec"
+            "&starttime=2026-01-04T09%3A00%3A00Z&endtime=2026-01-05T09%3A00%3A00Z&interval=PT1H"
+            f"&aggregation=Maximum%2CAverage{dimension}"
         )
-        series = {
-            "data": [{"timeStamp": "2026-01-04T09:00:00Z", "maximum": 120}, {"timeStamp": "2026-01-04T10:00:00Z"}]
+        body = json.dumps({"resourceids": [VM_ID.lower()]})
+        return az("rest", "--method", "post", "--resource", f"https://{host}", "--url", url, "--body", body)
+
+    def cli(self, *calls: Call, cloud: str = "AzureCloud") -> AzureCli:
+        """Read calls, signed in to an Azure cloud."""
+        host, _ = self.host([answer(az("cloud", "show"), {"name": cloud}), *calls])
+        return AzureCli(host, StartedCommands())
+
+    def test_each_resources_series_are_read_by_the_dimension_asked(self) -> None:
+        """Each point gives what was asked of it, or None where there is no data; its resource's id is in lowercase."""
+        points = [
+            {"timeStamp": "2026-01-04T09:00:00Z", "maximum": 120, "average": 40.5},
+            {"timeStamp": "2026-01-04T10:00:00Z", "minimum": 1, "count": 60},
+        ]
+        values = [{"name": {"value": "Microsoft.ResourceId"}, "value": VM_ID}, {"name": {"value": "Lun"}, "value": "3"}]
+        metric = {
+            "name": {"value": "Data Disk Read Operations/Sec"},
+            "errorCode": "Success",
+            "timeseries": [{}, {"metadatavalues": values, "data": points}],
         }
-        metric = {"name": {"value": "Composite Disk Read Operations/sec"}, "timeseries": [{}, series]}
-        host, _ = self.host([rest_get(url, {"value": [metric]})])
-        window = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
-        metrics = ["Composite Disk Read Operations/sec", "Composite Disk Write Operations/sec"]
-        self.assertEqual(
-            AzureCli(host, StartedCommands()).monitor_maxima(DISK_ID, metrics, window),
-            [
-                MetricPoint("Composite Disk Read Operations/sec", "2026-01-04T09:00:00Z", 120.0),
-                MetricPoint("Composite Disk Read Operations/sec", "2026-01-04T10:00:00Z", None),
-            ],
+        cli = self.cli(answer(self.argv(), {"values": [{"resourceid": VM_ID.upper(), "value": [metric]}]}))
+        series = (
+            MetricSeries("Data Disk Read Operations/Sec", "", ()),
+            MetricSeries(
+                "Data Disk Read Operations/Sec",
+                "3",
+                (
+                    MetricPoint("2026-01-04T09:00:00Z", 120.0, None, 40.5, None),
+                    MetricPoint("2026-01-04T10:00:00Z", None, 1.0, None, 60.0),
+                ),
+            ),
         )
+        self.assertEqual(cli.metric_batch(self.BATCH, self.WINDOW), {VM_ID.lower(): ResourceMetrics(series, "")})
+
+    def test_a_metrics_failure_is_kept_by_its_code(self) -> None:
+        """A metric that says Success or nothing didn't fail; the first failure's code is kept."""
+        codes = ["Success", None, "InternalError", "Other"]
+        metrics: List[Dict[str, object]] = [
+            {"name": {"value": "Percentage CPU"}, "errorCode": code, "timeseries": []} for code in codes
+        ]
+        cli = self.cli(answer(self.argv(), {"values": [{"resourceid": VM_ID, "value": metrics}]}))
+        found = cli.metric_batch(self.BATCH, self.WINDOW)
+        self.assertEqual(found, {VM_ID.lower(): ResourceMetrics((), "InternalError")})
+
+    def test_metrics_with_no_dimension_ask_for_none(self) -> None:
+        """Nothing splits them, so no filter and no number of series is asked."""
+        cli = self.cli(answer(self.argv(dimension=""), {"values": []}))
+        self.assertEqual(cli.metric_batch(replace(self.BATCH, dimension=""), self.WINDOW), {})
+
+    def test_each_azure_cloud_answers_at_its_own_address(self) -> None:
+        """The US government's and China's clouds have their own; a cloud the run doesn't know is named."""
+        hosts = {
+            "AzureUSGovernment": "metrics.monitor.azure.us",
+            "AzureChinaCloud": "metrics.monitor.azure.cn",
+        }
+        for cloud, host in hosts.items():
+            cli = self.cli(
+                answer(self.argv(host), {"values": []}), answer(self.argv(host), {"values": []}), cloud=cloud
+            )
+            # The cloud's name is read once.
+            self.assertEqual([cli.metric_batch(self.BATCH, self.WINDOW) for _ in range(2)], [{}, {}])
+        with self.assertRaisesRegex(CommandFailed, r"^Azure Monitor's address in AzureStack is not known$"):
+            self.cli(cloud="AzureStack").metric_batch(self.BATCH, self.WINDOW)
+
+    def test_a_cloud_shell_that_gives_no_token_for_azure_monitor_says_to_sign_in(self) -> None:
+        """Cloud Shell's own sign-in gives tokens for the services it lists only; az login gives them for all."""
+        refused = (
+            "ERROR: A Cloud Shell credential problem occurred. When you report the issue with the error below, please "
+            "mention the hostname 'SandboxHost-1'\nAudience https://metrics.monitor.azure.com is not a supported MSI "
+            "token audience.\n"
+        )
+        reason = "^Cloud Shell sign-in issue; run az login, then run this again$"
+        with self.assertRaisesRegex(NotSignedIn, reason):
+            self.cli(failing(self.argv(), refused)).metric_batch(self.BATCH, self.WINDOW)
 
 
 class ComputeSkusTest(CloudTestCase):

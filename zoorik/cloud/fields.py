@@ -31,6 +31,15 @@ def texts_of(value: object, path: str) -> List[str]:
     return [str(item) for item in items]
 
 
+def numbers_of(value: object, path: str) -> List[float]:
+    """Read an answer that is a list of numbers."""
+    items = _list(value, path)
+    numbers = [float(item) for item in items if isinstance(item, (int, float)) and not isinstance(item, bool)]
+    if len(numbers) != len(items):
+        raise UnexpectedResponse(f"unexpected answer: {path} is not a list of numbers")
+    return numbers
+
+
 @dataclass(frozen=True)
 class Unreadable:
     """A record of a list that isn't as its API documents it, and why."""
@@ -160,6 +169,10 @@ class Record:
         """Read an optional list of texts."""
         value = self._fields.get(key)
         return None if value is None else texts_of(value, f"{self.path}.{key}")
+
+    def numbers(self, key: str) -> List[float]:
+        """Read a required list of numbers."""
+        return numbers_of(self._present(key, self._fields.get(key)), f"{self.path}.{key}")
 
     def keyed_records(self, key: str) -> List["Record"]:
         """Read a required object whose values are objects under ids, as the AWS Price List's terms are."""

@@ -54,7 +54,7 @@ layers = [
   "zoorik.cli",
   "zoorik.report",
   "zoorik.kubernetes | zoorik.disks",
-  "zoorik.kubectl | zoorik.pricing",
+  "zoorik.kubectl | zoorik.pricing | zoorik.metrics",
   "zoorik.cloud",
   "zoorik.system",
   "zoorik.savings | zoorik.environment",

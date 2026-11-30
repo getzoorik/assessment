@@ -118,7 +118,7 @@ def ebs_limits(instance: Ec2Instance, data: Sequence[DataDisk], kind: InstanceTy
         free_slots=free,
         uncached_iops=positive(kind.baseline_iops),
         uncached_mbps=positive(kind.baseline_mbps),
-        nitro=kind.ebs_nvme == "required",
+        nitro=kind.nitro,
     )
 
 

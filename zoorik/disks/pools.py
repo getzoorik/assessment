@@ -10,8 +10,9 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.disks.facts import PREMIUM_V2
-from zoorik.disks.model import AzureLimits, EbsLimits, Hourly, Load
+from zoorik.disks.model import AzureLimits, EbsLimits
 from zoorik.format import GIB, MIB_PER_GIB, SECONDS_PER_MINUTE, half_up
+from zoorik.metrics.model import Hourly, Load
 from zoorik.pricing.aws_ebs import GP3_BASE_IOPS, GP3_BASE_MBPS
 from zoorik.pricing.azure_disks import TIER_SIZES
 from zoorik.pricing.disks import DiskPrices, DiskSpec
