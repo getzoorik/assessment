@@ -22,7 +22,6 @@
       "quiet": 2
      }
     ],
-    "bare_pods": 0,
     "cheaper_types": [],
     "cluster": {
      "account": "sub-one",
@@ -93,6 +92,20 @@
       "before": 438,
       "name": "Cheaper machine types",
       "row": "cheaper machine types"
+     },
+     {
+      "after": 372,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 372,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool"
+     },
+     {
+      "after": 372,
+      "assumption": "the pods that nothing recreates are created again on other machines",
+      "before": 372,
+      "name": "Pods that nothing recreates",
+      "row": "pods that nothing recreates"
      },
      {
       "after": 248,

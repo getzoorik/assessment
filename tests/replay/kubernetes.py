@@ -391,8 +391,8 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     Each pod asks 770m and 1100 MiB after step 1, so five fit a machine and the twelve need three; the System pool keeps
     three of its five machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share is $142 and B's
     $150. Step 3 saves nothing more. Step 4: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve
-    need three F4s v2 at $0.17 an hour: $372, a saving of $66. Step 5: at quiet times A and B run 2 copies each, and the
-    four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is $248, a saving of $124. Step 6 saves nothing, as a
+    need three F4s v2 at $0.17 an hour: $372, a saving of $66. Step 6: at quiet times A and B run 2 copies each, and the
+    four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is $248, a saving of $124. Step 7 saves nothing, as a
     System pool stays regular. The subscription's other clusters are others.
     """
     name = "cluster-public"

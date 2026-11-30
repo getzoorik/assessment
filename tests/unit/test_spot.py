@@ -1,19 +1,21 @@
-"""Step 6, spot: the figures worked out by hand, the machines that stay regular, and all six steps in order."""
+"""Step 7, spot: the figures worked out by hand, the machines that stay regular, and all the steps in order."""
 
 import unittest
 from dataclasses import replace
-from typing import List
+from typing import List, Sequence
 
 from tests.unit.fleet import GIB, TYPE, api_pod, machine, peaks, placed, pool, state
 from tests.unit.test_fewer_copies import NOTHING, WEB, app
 from tests.unit.test_part_search import cheaper, offer
 from zoorik.kubernetes.assessment import app_results, line_results
-from zoorik.kubernetes.collect import NODE_GROUP
+from zoorik.kubernetes.collect import NO_CONTROLLER, NODE_GROUP
 from zoorik.kubernetes.model import ClusterState, Rate
 from zoorik.kubernetes.placement import empty_room, overheads
 from zoorik.kubernetes.steps import Pipeline, Step, fewer_copies, month
+from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.fewer_copies import FewerCopies
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
+from zoorik.kubernetes.steps.part_search import Offer
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import ASSUMPTION, ROW, Spot
 from zoorik.pricing.machines import Capacity
@@ -58,11 +60,18 @@ def with_spot(before: ClusterState, spot: float) -> ClusterState:
     return replace(before, machines=tuple(replace(each, rate=Rate(0.2, spot=spot)) for each in before.machines))
 
 
+def all_steps(today: ClusterState, smaller: SmallerPods, offers: Sequence[Offer]) -> List[Step]:
+    """Give the steps in their order, with smaller as the first and offers to move to."""
+    big_pool, types = OneBigPool(today.machines), cheaper(today, offers)
+    again = BarePods([big_pool, types, big_pool])
+    return [smaller, SpareMachines(), big_pool, types, big_pool, again, FewerCopies(NOTHING), Spot()]
+
+
 class WorkedFigureTest(unittest.TestCase):
     """The figures worked out by hand."""
 
     def test_the_machine_left_at_quiet_times_runs_spot_then(self) -> None:
-        """After step 5's $219, the one machine of the quiet hours at $0.08: 730 x (0.5 x 2 x 0.2 + 0.5 x 1 x 0.08).
+        """After step 6's $219, the one machine of the quiet hours at $0.08: 730 x (0.5 x 2 x 0.2 + 0.5 x 1 x 0.08).
 
         That is $175, a saving of $44.
         """
@@ -115,27 +124,23 @@ class StaysRegularTest(unittest.TestCase):
 
 
 class AllStepsTest(unittest.TestCase):
-    """The six steps in order, each on what the one before left."""
+    """The steps in order, each on what the one before left."""
 
-    def test_all_six_steps_go_from_1168_to_153(self) -> None:
-        """Steps 2 and 3 pack the 8 pods onto two A machines, $292, and step 4 moves them to two of D, $263.
+    def test_all_the_steps_go_from_1168_to_153(self) -> None:
+        """Steps 2 and 3 pack the 8 pods onto two A machines, $292: q3, which its bare pod keeps, and one of p.
 
-        8 copies drop to 2 on one at quiet times, 730 x (0.5 x 2 + 0.5) x 0.18, $197. It costs $0.06 an hour on spot,
-        730 x (0.5 x 2 x 0.18 + 0.5 x 0.06), $153. The steps add up to $1,015, the cost today less the cost after.
+        Step 4 moves the 4 pods of p's to one of D, 146 + 131 = $277, and step 5 the 4 of q3's to another, $263. The 7
+        copies drop to 2 at quiet times, which the bare pod's machine holds: 730 x (0.5 x 2 + 0.5) x 0.18, $197. It
+        costs $0.06 an hour on spot, 730 x (0.5 x 2 x 0.18 + 0.5 x 0.06), $153. The steps add up to $1,015, the cost
+        today less the cost after.
         """
-        today = with_spot(groups_on_a(), 0.07)
+        before = with_spot(groups_on_a(), 0.07)
+        bare = placed(api_pod("q3-pod", 1000, 2 * GIB, controller=None), "q3", pool("q").id, stays=NO_CONTROLLER)
+        today = replace(before, pods=(*before.pods[:-1], bare))
         spot = {TYPE_A: 0.07, TYPE_D: 0.06, TYPE_B: 0.13}
         offers = [offer(TYPE_A, 0.2, 4), offer(TYPE_D, 0.18, 4), offer(TYPE_B, 0.38, 8, 32)]
         offers = [replace(each, rate=replace(each.rate, spot=spot[each.machine_type])) for each in offers]
-        steps: List[Step] = [
-            SmallerPods({}, ()),
-            SpareMachines(),
-            OneBigPool(today.machines),
-            cheaper(today, offers),
-            FewerCopies(NOTHING),
-            Spot(),
-        ]
-        after, results = Pipeline(steps).run(today)
+        after, results = Pipeline(all_steps(today, SmallerPods({}, ()), offers)).run(today)
         figures = [(each.name, each.before, each.after, each.saving) for each in results]
         self.assertEqual(
             figures,
@@ -143,7 +148,9 @@ class AllStepsTest(unittest.TestCase):
                 ("Smaller pods", 1168, 1168, 0),
                 ("Spare machines", 1168, 438, 730),
                 ("One big pool", 438, 292, 146),
-                ("Cheaper machine types", 292, 263, 29),
+                ("Cheaper machine types", 292, 277, 15),
+                ("One big pool", 277, 277, 0),
+                ("Pods that nothing recreates", 277, 263, 14),
                 ("Fewer copies at quiet times", 263, 197, 66),
                 ("Spot", 197, 153, 44),
             ],
@@ -158,18 +165,11 @@ class AllStepsTest(unittest.TestCase):
         busy and quiet, fits its machines.
         """
         today = with_spot(app(6, cpu=1000, per_machine=3), 0.08)
-        steps: List[Step] = [
-            SmallerPods(peaks(today.pods, 1500, GIB // 2), ()),
-            SpareMachines(),
-            OneBigPool(today.machines),
-            cheaper(today, [offer(TYPE, 0.2, 4)]),
-            FewerCopies(NOTHING),
-            Spot(),
-        ]
+        steps = all_steps(today, SmallerPods(peaks(today.pods, 1500, GIB // 2), ()), [offer(TYPE, 0.2, 4)])
         states = [today]
         for step in steps:
             after, _ = Pipeline([step]).run(states[-1])
             states.append(after)
-        self.assertEqual([over_full(each) for each in states], [[]] * 7)
+        self.assertEqual([over_full(each) for each in states], [[]] * 9)
         self.assertTrue(all(pod.held for pod in states[-1].pods))
-        self.assertEqual([month(each) for each in states], [292, 292, 292, 292, 292, 219, 175])
+        self.assertEqual([month(each) for each in states], [292] * 7 + [219, 175])

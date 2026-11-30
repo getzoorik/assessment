@@ -2,7 +2,7 @@
 
 import unittest
 from dataclasses import replace
-from typing import Dict
+from typing import Dict, List, Optional, Tuple
 
 from tests.unit.fleet import TYPE, api_pod, disk, machine, pool, state
 from tests.unit.test_cheaper_types import kind
@@ -11,11 +11,13 @@ from zoorik.cloud.keys import AZURE
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Storage
 from zoorik.kubectl.objects import CsiNode, PersistentVolumeClaim
+from zoorik.kubernetes.allocatable import TypeRoom
 from zoorik.kubernetes.assessment import Price, PriceKey, Reading, assess, equipped, line_results, rated, types_of
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.model import ClusterId, Rate
-from zoorik.kubernetes.steps.cheaper_types import Planned
+from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
+from zoorik.kubernetes.steps.part_search import Part
 from zoorik.pricing.machines import Capacity
 
 REGION = "westeurope"
@@ -145,6 +147,49 @@ class AssessTest(unittest.TestCase):
         result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()))
         figures = [(each.name, each.before, each.after) for each in result.steps if each.saving]
         self.assertEqual(figures, [("Spare machines", 657, 438), ("One big pool", 438, 292)])
+
+    def test_the_big_pool_is_packed_before_the_search_and_again_after_it(self) -> None:
+        """A pod on a regular machine of 4 cores at $0.20, $146, and one on a spot machine of 4 at $0.10, $73.
+
+        Pods of 1 core each: one machine holds both, the spot one, $73, and the search moves it to two of S, 1.2 cores
+        at $0.036, 52.56 a month. Of 1 and 3.9 cores, no machine holds both until the search has moved the spot one to
+        L, 7.8 cores at $0.06, 43.8 a month: 146 + 44 = $190, and then L holds both, $44.
+        """
+        small = [("One big pool", 219, 73), ("Cheaper machine types", 73, 53)]
+        self.assertEqual(self.regular_and_spot(1000, ("S", 1200, 0.036)), small)
+        large = [("Cheaper machine types", 219, 190), ("One big pool", 190, 44)]
+        self.assertEqual(self.regular_and_spot(3900, ("L", 7800, 0.06)), large)
+
+    def test_bare_pods_are_packed_searched_and_packed_again(self) -> None:
+        """The same two clusters with bare pods: they keep their machines until step 5, which saves the same at once."""
+        bare = "Pods that nothing recreates"
+        self.assertEqual(self.regular_and_spot(1000, ("S", 1200, 0.036), controller=None), [(bare, 219, 53)])
+        self.assertEqual(self.regular_and_spot(3900, ("L", 7800, 0.06), controller=None), [(bare, 219, 44)])
+
+    def regular_and_spot(
+        self,
+        cpu: int,
+        candidate: Tuple[str, int, float],
+        controller: Optional[Tuple[str, str]] = ("ReplicaSet", "web-5d8f"),
+    ) -> List[Tuple[str, int, int]]:
+        """Give what each step saves on a pod of 1 core on a regular machine and one of cpu on a spot machine.
+
+        The spot machine may move to candidate: its name, its CPU and its price.
+        """
+        name, cores, price = candidate
+        agent_pool = "kubernetes.azure.com/agentpool"
+        spot = {agent_pool: "spot", "kubernetes.azure.com/scalesetpriority": "spot"}
+        nodes = [node("r1", {TYPE_LABEL: TYPE, agent_pool: "apps"}), node("s1", {TYPE_LABEL: TYPE, **spot})]
+        pods = [
+            api_pod("x", 1000, node="r1", controller=controller),
+            api_pod("y", cpu, node="s1", controller=controller),
+        ]
+        source = aks_read(nodes, pods)
+        listed = {**prices(0.2, 0.1), (AZURE, REGION, name, Capacity.SPOT): price}
+        room = TypeRoom({"cpu": cores, "memory": 16 * 2**30, "pods": 110}, {})
+        planned = {Part(Capacity.SPOT, "amd64"): (Candidate(kind(name), room, {"zone-1": frozenset()}),)}
+        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned(planned, ()))
+        return [(each.name, each.before, each.after) for each in result.steps if each.saving]
 
 
 class LineResultsTest(unittest.TestCase):

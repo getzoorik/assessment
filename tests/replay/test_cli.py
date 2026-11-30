@@ -359,16 +359,17 @@ class WholeEstateTest(unittest.TestCase):
     """Page 1 of the whole estate, against the figures its estate works out by hand."""
 
     def test_page_one_adds_both_parts(self) -> None:
-        """$1,109 of machines and $250 of disks are $1,359 today and $310 after: a saving of $1,049, 77%, in five rows.
+        """$1,109 of machines and $250 of disks are $1,359 today and $310 after: a saving of $1,049, 77%, in six rows.
 
         Page 1's figures, in the order it draws them: the headline's saving and share, the four figures with the
-        saving a year, the rows and their total, then what the cost today holds. Spot saves nothing on these clusters.
+        saving a year, the rows and their total, then what the cost today holds. These clusters have no bare pod, and
+        spot saves nothing on them.
         """
         page = finished(whole_estate()).pages[0]
         figure = re.compile(r"\(?\u2212?\$[\d,]+\)?,?|\(?\d+%\)?")
         figures = [line for line in page if figure.fullmatch(line)]
         expected = ["$1,049", "(77%)", "$1,359", "$310", "\u2212$1,049", "$12,588", "77%"]
-        rows = ["\u2212$642", "\u2212$66", "\u2212$124", "$0", "\u2212$217"]
+        rows = ["\u2212$642", "\u2212$66", "$0", "\u2212$124", "$0", "\u2212$217"]
         self.assertEqual(figures, [*expected, *rows, "\u2212$1,049", "($1,109)", "($250),"])
 
 

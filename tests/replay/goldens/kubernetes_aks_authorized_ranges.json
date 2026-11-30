@@ -3,11 +3,10 @@
   "Cluster cluster-ranges (westeurope): 2 nodes, 8 pods"
  ],
  "result": {
-  "after": 292,
+  "after": 270,
   "clusters": [
    {
     "apps": [],
-    "bare_pods": 2,
     "cheaper_types": [],
     "cluster": {
      "account": "sub-one",
@@ -19,19 +18,34 @@
     "gpu_machines": 0,
     "lines": [
      {
-      "after": 2,
+      "after": 1,
       "capacity": "regular",
-      "cost_after": 292,
+      "cost_after": 146,
       "cost_today": 292,
       "hourly": 0.2,
       "kind": "node pool",
       "machine_type": "Standard_D4s_v5",
       "note": "",
       "pool": "system",
-      "quiet": 2,
+      "quiet": 1,
       "spot": null,
       "spot_note": "",
       "today": 2
+     },
+     {
+      "after": 1,
+      "capacity": "regular",
+      "cost_after": 124,
+      "cost_today": 0,
+      "hourly": 0.17,
+      "kind": "node pool",
+      "machine_type": "Standard_F4s_v2",
+      "note": "",
+      "pool": "one big pool",
+      "quiet": 1,
+      "spot": null,
+      "spot_note": "",
+      "today": 0
      }
     ],
     "not_machines": 0,
@@ -66,15 +80,29 @@
      },
      {
       "after": 292,
-      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 292,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool"
+     },
+     {
+      "after": 270,
+      "assumption": "the pods that nothing recreates are created again on other machines",
+      "before": 292,
+      "name": "Pods that nothing recreates",
+      "row": "pods that nothing recreates"
+     },
+     {
+      "after": 270,
+      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
+      "before": 270,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times"
      },
      {
-      "after": 292,
+      "after": 270,
       "assumption": "the machines running at quiet times, 12 h a day, on spot",
-      "before": 292,
+      "before": 270,
       "name": "Spot",
       "row": "spot"
      }
@@ -156,7 +184,7 @@
    }
   ],
   "not_assessed": [],
-  "saving": 0,
+  "saving": 22,
   "subscriptions": {
    "sub-one": "subscription-one"
   },

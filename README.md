@@ -202,7 +202,7 @@ npx zoorik assess --anonymize
 | `--no-invoke` | Never use `az aks command invoke`. The AKS clusters only it can read are named as not assessed. |
 | `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs and mount points) behind short hashes, salted for this run. Machine types, disk types and regions stay. The terminal still shows the real names. |
 
-`zoorik assess --help` lists them, with the Kubernetes steps and the assumptions of steps 5 and 6, and `zoorik --version` prints the version.
+`zoorik assess --help` lists them, with the Kubernetes steps and the assumptions of steps 6 and 7, and `zoorik --version` prints the version.
 
 ## Access it needs
 
@@ -249,7 +249,6 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - An AKS cluster with System node pools keeps at least one of their machines, which opens first and takes every app. Every other System machine is like any other machine. A pool may reach 0 machines, whatever its autoscaler's minimum.
 
 **Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead. These pods keep their machines:
-- a pod with no controller, since nothing would recreate it;
 - a pod with a device claim, such as one for a GPU;
 - a pod whose volume is bound to its node;
 - a pod whose volume claim is not bound to a volume the run read, which is every pod with a volume claim where the cluster's volumes can't be read. Its machine takes no more volumes than the run knows on it today, since the slots the unknown one takes can't be known;
@@ -272,7 +271,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - A pod that finds no machine stays on its own, which stays too, and the rest is packed again. So does a pod that the required affinity of a pod that stays needs beside it.
 - A packing that doesn't cost less is not applied.
 
-**Step 3, one big pool.** The same, over every machine of the cluster that isn't left as it is, whatever its pool. A machine of today's that an earlier step removed may come back.
+**Step 3, one big pool.** The same, over every machine of the cluster that isn't left as it is, whatever its pool, before and after step 4. A machine of today's that an earlier step removed may come back.
 
 **Step 4, cheaper machine types.** The cluster's machines of one CPU architecture that are bought one way, regular or on spot, are a part, whatever their pools. Each part moves to the cheapest mix of machine types that the search below finds, when that costs less than the part after step 3. The packing follows step 2's rules, on new machines of each type in the part's zones.
 - A candidate type has the part's CPU architecture, doesn't burst (Azure's B-series, AWS's burstable types), has no GPU (on Azure, isn't of the N-series), and is offered to your subscription or account in at least one zone the part uses. Its new machines go only there. A pod that spreads over zones takes a type only where it is offered in all those the pod may run in.
@@ -285,28 +284,30 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - In an AKS cluster with System node pools, a new regular machine may be the System machine that stays.
 - The run doesn't read your vCPU quotas and the subnets' free addresses: a cheaper type may need a quota increase first.
 
-**Step 5, fewer copies at quiet times.** Apps with copies to spare run fewer of them for half of the hours, 12 a day, and today's count for the other half.
+**Step 5, pods that nothing recreates.** A pod with no controller keeps its machine in the steps before, since nothing would recreate it. Here it moves too, once: you create it again, and the machines are packed, searched and packed again (steps 3 and 4). A pod that something else keeps on its machine, such as a volume bound to its node, stays. The report states the assumption beside the figure: the pods that nothing recreates are created again on other machines.
+
+**Step 6, fewer copies at quiet times.** Apps with copies to spare run fewer of them for half of the hours, 12 a day, and today's count for the other half.
 - An app is a Deployment or an Argo Rollout, and its copies are its pods the run read. StatefulSets, DaemonSets and Jobs stay as they are.
 - An app with 3 or more copies and no HorizontalPodAutoscaler of its own (one whose scale target is the app, such as those KEDA creates) runs at 2 copies at quiet times. The copies kept are its first by name.
 - An app the platform puts back as it was (`addonmanager.kubernetes.io/mode: Reconcile`) stays as it is.
-- At quiet times the pods are packed onto as few of step 4's machines as hold them, by step 4's rules.
-- The saving is half of step 4's monthly cost less half of the quiet hours' monthly cost, at regular prices.
-- A cluster whose HorizontalPodAutoscalers couldn't be read gets no step 5, and the report says why.
+- At quiet times the pods are packed onto as few of step 5's machines as hold them, by step 2's rules.
+- The saving is half of step 5's monthly cost less half of the quiet hours' monthly cost, at regular prices.
+- A cluster whose HorizontalPodAutoscalers couldn't be read gets no step 6, and the report says why.
 - The report states the assumption beside the figure: each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day.
 
-**Step 6, spot.** The machines running at quiet times are counted on spot for those 12 hours a day, and step 4's machines at their regular price for the other 12. One formula holds for every cluster: a line's month costs 730 × (0.5 × its machines after step 4 × the regular price + 0.5 × its machines at quiet times × the spot price).
+**Step 7, spot.** The machines running at quiet times are counted on spot for those 12 hours a day, and step 5's machines at their regular price for the other 12. One formula holds for every cluster: a line's month costs 730 × (0.5 × its machines after step 5 × the regular price + 0.5 × its machines at quiet times × the spot price).
 - An AKS system pool stays on regular machines, and so do a line on spot today and a machine left as it is.
 - A line whose machine type has no spot price keeps its regular price in both halves, and the report names it with the reason.
 - The report states the assumption beside the figure: the machines running at quiet times, 12 h a day, on spot.
 
 **Costs.**
-- A line (a pool's machines of one type, regular or spot) costs its machines' hourly list price × 730 hours, rounded to whole dollars. From step 5, half of those hours are the quiet hours, with the line's machines then, which step 6 prices at spot. A line with no list price counts in no total, and the report names it with the reason.
+- A line (a pool's machines of one type, regular or spot) costs its machines' hourly list price × 730 hours, rounded to whole dollars. From step 6, half of those hours are the quiet hours, with the line's machines then, which step 7 prices at spot. A line with no list price counts in no total, and the report names it with the reason.
 - A step that would cost more than the state before it is not applied. So no step is negative, and the steps add up exactly to the cost today less the cost after.
 - The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1 to 3), by the CPU and memory each workload frees. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
 
 **Prices** are USD list prices:
-- **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 6. An item of the list that can't be read prices nothing;
-- **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 6, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none.
+- **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 7. An item of the list that can't be read prices nothing;
+- **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 7, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none.
 
 Only Linux machines are priced. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
 
@@ -375,7 +376,7 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
-- in an assessed cluster: machines with no list price, usage or LimitRanges that couldn't be read, pods with no controller, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
+- in an assessed cluster: machines with no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size that takes no premium disks or has fewer than 8 data-disk slots;
@@ -393,7 +394,7 @@ Every figure in the report is one of these:
 - read from the public price lists;
 - computed from those by the method above.
 
-Steps 5 and 6 also rest on an assumption each, which the report states beside their figures: how many hours a day apps run fewer copies, and that the machines of those hours run spot.
+One big pool and steps 5 to 7 also rest on an assumption each, which the report states beside their figures: that an app may run in any pool, that the pods nothing recreates are created again, how many hours a day apps run fewer copies, and that the machines of those hours run spot.
 
 When a figure can't be known, the report gives the reason instead of a number: a node pool with no list price shows Not priced and why, and a cluster or VM with no estimate is listed under Not in the saving yet, with the reason. Nothing is guessed or filled in.
 

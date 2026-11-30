@@ -1,4 +1,4 @@
-"""Step 5, fewer copies at quiet times: the figure worked out by hand, the apps that stay as they are, the limits."""
+"""Step 6, fewer copies at quiet times: the figure worked out by hand, the apps that stay as they are, the limits."""
 
 import unittest
 from dataclasses import replace

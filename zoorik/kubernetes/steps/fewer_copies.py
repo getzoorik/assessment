@@ -1,11 +1,11 @@
-"""Step 5, fewer copies at quiet times: apps with copies to spare run fewer of them 12 hours a day.
+"""Step 6, fewer copies at quiet times: apps with copies to spare run fewer of them 12 hours a day.
 
 An app is a Deployment or an Argo Rollout, and its copies are its pods the run read. An app with 3 or more copies and
 no HorizontalPodAutoscaler of its own runs at 2 copies for half of the hours. An app the platform puts back as it was
 stays as it is, and so do StatefulSets, DaemonSets and Jobs.
 
-The pods left at quiet times are packed onto as few of step 4's machines as hold them, by step 4's rules. Those
-machines run the quiet half of the hours, and step 4's the other half, all at regular prices.
+The pods left at quiet times are packed onto as few of step 5's machines as hold them, by step 2's rules. Those
+machines run the quiet half of the hours, and step 5's the other half, all at regular prices.
 """
 
 from dataclasses import replace

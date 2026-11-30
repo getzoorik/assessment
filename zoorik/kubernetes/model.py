@@ -264,8 +264,6 @@ class ClusterResult:
     steps: Tuple[StepResult, ...]
     workloads: Tuple[WorkloadResult, ...]
     apps: Tuple[AppResult, ...]
-    # The pods nothing would recreate, which stay on their nodes.
-    bare_pods: int
     # The priced machines that have a GPU, which stay as they are.
     gpu_machines: int
     # Fargate, virtual and AKS-hosted nodes, and nodes that give pods no room: not machines the run counts.
