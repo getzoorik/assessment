@@ -259,8 +259,8 @@ class RowTest(unittest.TestCase):
         """P30 $52.94 and gp2 $10.00 of both clouds: 62.94, $63; the largest comes first."""
         uses = Uses({"db": busy(EASTUS, 1800, 60), "root": busy(VIRGINIA, 900, 70)})
         todo = (
-            "Change each disk's type or speed. On Azure, stop the VM before a new type; a cluster's volume or an "
-            "Ultra Disk gets it through a snapshot."
+            "Change each disk's type or speed. On Azure, deallocate the VM before a new type; a cluster's volume or "
+            "an Ultra Disk gets it through a snapshot."
         )
         items = (
             Item(Kind.DISK, "db", EASTUS, "P30 to Premium SSD v2, 3,000 IOPS, 125 MB/s", 52.94),
@@ -375,15 +375,15 @@ class SlowerTest(unittest.TestCase):
 
     def test_the_row(self) -> None:
         """What it assumes, and what to do."""
-        _, row = rows([disk("db", spec("io1", 200, "", 8000), VIRGINIA)], NOTHING)
+        _, saving = rows([disk("db", spec("io1", 200, "", 8000), VIRGINIA)], NOTHING)
         assumption = (
             "a disk may be slower 1% of the time instead of 0.1%; on Azure a VM on its own has a 99.5% uptime promise "
             "instead of 99.9%"
         )
         todo = (
-            "Change each disk to this type, also where the row above has another one for it. On Azure, stop the VM "
-            "first."
+            "Change each disk to this type, also where the row above has another one for it. On Azure, deallocate the "
+            "VM first."
         )
         items = (Item(Kind.DISK, "db", VIRGINIA, "io1 to gp3, 8,000 IOPS, 500 MB/s", 489.0),)
-        self.assertEqual(row, Saving("Cheaper disks with a 99% speed promise", assumption, todo, items))
-        self.assertEqual(row.month, 489)
+        self.assertEqual(saving, Saving("Cheaper disks with a 99% speed promise", assumption, todo, items))
+        self.assertEqual(saving.month, 489)

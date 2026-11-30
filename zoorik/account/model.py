@@ -47,6 +47,8 @@ class DiskTrait(Enum):
     PREMIUM_VM = "premium VM"
     # Bursting on demand is on.
     BURSTING = "bursting"
+    # Its Write Accelerator is on.
+    ACCELERATED = "accelerated"
     # It can be attached to more than one VM at once.
     SHARED = "shared"
     # Its instance's type is Nitro.

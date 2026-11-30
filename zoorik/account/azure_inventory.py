@@ -225,12 +225,13 @@ def in_cluster_group(reads: Reads, row: Unreadable) -> bool:
 
 @dataclass(frozen=True)
 class Attached:
-    """Where a disk is attached: its VM, its LUN, how it is cached, and whether it comes and goes with its VM."""
+    """Where a disk is attached: its VM and LUN, what is on for it there, and whether it comes and goes with its VM."""
 
     vm: VmRecord
     lun: int
     cached: bool
     own: bool
+    accelerated: bool
 
 
 def disk_of(record: DiskRecord, known: Known) -> Optional[AccountDisk]:
@@ -273,10 +274,10 @@ def attached_to(record: DiskRecord, vms: Mapping[str, VmRecord]) -> Optional[Att
     if vm is None:
         return None
     if vm.facts.os_disk.lower() == record.id.lower():
-        return Attached(vm, OS_DISK, vm.facts.os_cached, own=True)
+        return Attached(vm, OS_DISK, vm.facts.os_cached, own=True, accelerated=vm.facts.os_accelerated)
     for ref in vm.data_disks:
         if ref.managed_disk is not None and ref.managed_disk.lower() == record.id.lower():
-            return Attached(vm, ref.lun, ref.cached, ref.own)
+            return Attached(vm, ref.lun, ref.cached, ref.own, ref.accelerated)
     return None
 
 
@@ -313,6 +314,7 @@ def traits(record: DiskRecord, place: Optional[Attached], known: Known) -> Froze
         DiskTrait.V2_OFFERED: place is not None and skus is not None and v2_offered(place.vm, skus),
         DiskTrait.PREMIUM_VM: size is not None and size.premium_io is True,
         DiskTrait.BURSTING: record.bursting,
+        DiskTrait.ACCELERATED: place is not None and place.accelerated,
         DiskTrait.SHARED: record.max_shares is not None and record.max_shares > 1,
     }
     return frozenset(trait for trait, has in found.items() if has)

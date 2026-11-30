@@ -100,10 +100,13 @@ class AzureDiskTypes:
     def slower(self, disk: AccountDisk, need: Speed, window: Window) -> List[Offer]:
         """Give the Standard SSD that a Premium SSD may become when it does what is needed without bursts.
 
-        Azure charges for its operations, so one whose average isn't known has none.
+        Azure charges for its operations, so one whose average isn't known has none. Nor has one with Write Accelerator,
+        which answers sooner.
         """
         kind = kind_of(disk)
-        if kind.family != "P" or disk.vm is None or not standard_speed(disk.spec).holds(need):
+        if kind.family != "P" or disk.vm is None or DiskTrait.ACCELERATED in disk.has:
+            return []
+        if not standard_speed(disk.spec).holds(need):
             return []
         average = self._metrics.machine(disk.vm, window).average.get(disk.lun)
         if average is None:
@@ -249,7 +252,8 @@ def steps(disk: AccountDisk) -> str:
     if disk.claim or kind_of(disk).family == "ULTRA":
         return ", through a snapshot"
     detached = ", detached from its VMs" if DiskTrait.SHARED in disk.has else ""
-    return f"{detached}{', with host caching off' if disk.cached else ''}{bursting(disk)}"
+    accelerated = ", with Write Accelerator off" if DiskTrait.ACCELERATED in disk.has else ""
+    return f"{detached}{', with host caching off' if disk.cached else ''}{accelerated}{bursting(disk)}"
 
 
 def bursting(disk: AccountDisk) -> str:

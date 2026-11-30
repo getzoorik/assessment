@@ -248,6 +248,15 @@ class DisksTest(AccountCase):
         ref = {**attached(3, "data-one", 512), "caching": "ReadOnly"}
         self.assertTrue(self.disk(data(), vms=[vm_row("vm-one", [ref])]).cached)
 
+    def test_a_disk_with_write_accelerator_says_so(self) -> None:
+        """A data disk and an OS disk, as the VM's record lists them."""
+        ref = {**attached(3, "data-one", 512), "writeAcceleratorEnabled": True}
+        self.assertIn(DiskTrait.ACCELERATED, self.disk(data(), vms=[vm_row("vm-one", [ref])]).has)
+        os_disk = {**attached(0, "vm-one-os", 30), "writeAcceleratorEnabled": True}
+        found = self.disk(data("vm-one-os", osType="Linux"), vms=[vm(osDisk=os_disk)])
+        self.assertIn(DiskTrait.ACCELERATED, found.has)
+        self.assertNotIn(DiskTrait.ACCELERATED, self.disk(data(), vms=[vm()]).has)
+
     def test_a_shared_disk_is_not_measured(self) -> None:
         """Its load is spread over its VMs; a disk that only one VM may hold isn't shared."""
         shared, alone = (self.disk(data(maxShares=shares), vms=[vm()]) for shares in (2, 1))

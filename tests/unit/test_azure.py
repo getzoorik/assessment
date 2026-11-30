@@ -85,6 +85,7 @@ NO_FACTS = VmFacts(
     interfaces=None,
     os_disk="",
     os_cached=False,
+    os_accelerated=False,
     os_on_host=False,
 )
 
@@ -581,9 +582,9 @@ class ResourceGraphTest(CloudTestCase):
         self.assertEqual(
             first.data_disks,
             (
-                DataDiskRef(0, DISK_ID, 128, cached=False, own=True),
-                DataDiskRef(1, None, 64, cached=False, own=True),
-                DataDiskRef(2, "", 32, cached=False, own=True),
+                DataDiskRef(0, DISK_ID, 128, cached=False, own=True, accelerated=False),
+                DataDiskRef(1, None, 64, cached=False, own=True, accelerated=False),
+                DataDiskRef(2, "", 32, cached=False, own=True, accelerated=False),
             ),
         )
         self.assertEqual(
@@ -640,6 +641,7 @@ class ResourceGraphTest(CloudTestCase):
             interfaces=2,
             os_disk="",
             os_cached=False,
+            os_accelerated=False,
             os_on_host=False,
         )
         self.assertEqual(found, expected)
@@ -667,7 +669,18 @@ class ResourceGraphTest(CloudTestCase):
             disk = {"lun": 3, "managedDisk": {"id": DISK_ID}, "caching": caching, "createOption": created}
             (vm,) = self.vms(vm_row("vm-one", dataDisks=[disk])).read
             with self.subTest(caching):
-                self.assertEqual(vm.data_disks, (DataDiskRef(3, DISK_ID, None, cached, own),))
+                self.assertEqual(vm.data_disks, (DataDiskRef(3, DISK_ID, None, cached, own, accelerated=False),))
+
+    def test_a_disk_says_whether_its_write_accelerator_is_on(self) -> None:
+        """The OS disk and a data disk alike; a disk with no such setting has it off."""
+        for setting, accelerated in (
+            ({"writeAcceleratorEnabled": True}, True),
+            ({"writeAcceleratorEnabled": False}, False),
+        ):
+            disk = {"lun": 3, "managedDisk": {"id": DISK_ID}, **setting}
+            (vm,) = self.vms(vm_row("vm-one", osDisk=disk, dataDisks=[disk])).read
+            with self.subTest(setting):
+                self.assertEqual((vm.facts.os_accelerated, vm.data_disks[0].accelerated), (accelerated, accelerated))
 
     def test_the_vms_of_uniform_scale_sets_are_read_once(self) -> None:
         """They are in a table of their own, with the same fields."""

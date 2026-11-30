@@ -138,12 +138,14 @@ class PremiumSsdV2Test(unittest.TestCase):
         self.assertEqual(offers(data(spec("Premium_ZRS", 128))), [])
 
     def test_the_change_says_what_it_asks_for(self) -> None:
-        """Host caching and bursting are turned off first; a cluster's volume is made anew from a snapshot."""
+        """What it can't have is turned off first; a cluster's volume is made anew from a snapshot."""
         to = "P30 to Premium SSD v2, 3,000 IOPS, 125 MB/s"
         self.assertEqual(changes(data(P30, cached=True)), [f"{to}, with host caching off"])
         self.assertEqual(changes(data(P30, DiskTrait.BURSTING)), [f"{to}, with bursting off"])
         both = data(P30, DiskTrait.BURSTING, cached=True)
         self.assertEqual(changes(both), [f"{to}, with host caching off, with bursting off"])
+        fast = data(P30, DiskTrait.BURSTING, DiskTrait.ACCELERATED)
+        self.assertEqual(changes(fast), [f"{to}, with Write Accelerator off, with bursting off"])
         volume = data(P30, DiskTrait.BURSTING, cached=True, claim="shop/data-db-0")
         self.assertEqual(changes(volume), [f"{to}, through a snapshot"])
 
@@ -252,6 +254,10 @@ class StandardSsdTest(unittest.TestCase):
         for found in (E10, V2, ULTRA):
             with self.subTest(found.sku):
                 self.assertEqual(self.slower(disk("data", found, EASTUS), 1, 1), [])
+
+    def test_one_with_write_accelerator_stays(self) -> None:
+        """No Standard SSD has it, and it answers sooner."""
+        self.assertEqual(self.slower(data(P10, DiskTrait.ACCELERATED), 1, 1), [])
 
     def test_a_disk_whose_operations_are_not_known_stays(self) -> None:
         """Its VM isn't known, or its VM's metrics have no average of it."""

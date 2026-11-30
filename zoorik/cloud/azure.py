@@ -256,6 +256,8 @@ class DataDiskRef:
     cached: bool
     # It was made with the VM, or for it, and not attached to it later.
     own: bool
+    # Its Write Accelerator is on.
+    accelerated: bool
 
 
 @dataclass(frozen=True)
@@ -296,6 +298,7 @@ class VmFacts:
     # Its OS disk's id, "" for one that isn't managed, and how it is cached and kept.
     os_disk: str
     os_cached: bool
+    os_accelerated: bool
     # The OS disk is kept on the host, and nowhere else.
     os_on_host: bool
 
@@ -920,6 +923,7 @@ def _vm_facts(row: Record, os_disk: Optional[Record]) -> VmFacts:
         interfaces=row.optional_integer("interfaces"),
         os_disk="" if managed is None else managed.optional_text("id") or "",
         os_cached=os_disk is not None and _cached(os_disk),
+        os_accelerated=os_disk is not None and _accelerated(os_disk),
         os_on_host=os_disk is not None and os_disk.optional_record("diffDiskSettings") is not None,
     )
 
@@ -933,12 +937,18 @@ def _data_disk(record: Record) -> DataDiskRef:
         size_gb=record.optional_integer("diskSizeGB"),
         cached=_cached(record),
         own=record.optional_text("createOption") != "Attach",
+        accelerated=_accelerated(record),
     )
 
 
 def _cached(record: Record) -> bool:
     """Tell whether the host caches a disk, as a VM's record lists it."""
     return record.optional_text("caching") in ("ReadOnly", "ReadWrite")
+
+
+def _accelerated(record: Record) -> bool:
+    """Tell whether a disk's Write Accelerator is on, as a VM's record lists it."""
+    return record.optional_flag("writeAcceleratorEnabled") is True
 
 
 def _scale_set(row: Record) -> ScaleSet:

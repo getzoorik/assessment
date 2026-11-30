@@ -381,7 +381,7 @@ Every attached disk that no pool replaces, OS disks, root volumes and the volume
 
 | Today | May become | When the cloud allows it | What it takes |
 |---|---|---|---|
-| Premium SSD or Standard SSD, locally redundant | Premium SSD v2 | a data disk with 512-byte sectors, not made from a gallery image, without Azure Disk Encryption or double encryption, on a VM whose size takes premium disks, where Premium SSD v2 is offered | the VM stopped and deallocated; first host caching and bursting off, Site Recovery off, and Azure Backup on its Enhanced policy. A shared disk is detached from its VMs. A cluster's volume is made anew from a snapshot |
+| Premium SSD or Standard SSD, locally redundant | Premium SSD v2 | a data disk with 512-byte sectors, not made from a gallery image, without Azure Disk Encryption or double encryption, on a VM whose size takes premium disks, where Premium SSD v2 is offered | the VM stopped and deallocated; first host caching, Write Accelerator and bursting off, Site Recovery off, and Azure Backup on its Enhanced policy. A shared disk is detached from its VMs. A cluster's volume is made anew from a snapshot |
 | Premium SSD on a higher performance tier than its size's | the same on a lower tier that does the work without bursts | always | nothing is stopped (a shared disk's VMs are); once in 12 hours |
 | Ultra Disk | Premium SSD v2 | as above, with sectors of either size, when it isn't shared | a new disk from a snapshot |
 | Premium SSD v2, Ultra Disk | the same with fewer IOPS and MB/s | always | nothing is stopped |
@@ -394,7 +394,7 @@ Every attached disk that no pool replaces, OS disks, root volumes and the volume
 
 The same disks, with a type that does the same work and answers as soon, but that its cloud promises to keep at its speed 99% of the time instead of 99.9%. The line is only what that saves beyond **Cheaper disk types**. The report states the assumption beside the figure: a disk may be slower 1% of the time instead of 0.1%, and on Azure a VM on its own has a 99.5% uptime promise instead of 99.9%.
 
-- **Azure:** a Premium SSD whose work a Standard SSD of its size and redundancy does without bursts. The VM is stopped and deallocated for the change, and bursting turned off first; a cluster's volume needs its app stopped. A Standard SSD's operations cost extra, which is taken off the saving: the last 14 days' average a second, plus one for each 256 KiB, at the region's dearest list price for them. A disk without 14 days of metrics stays.
+- **Azure:** a Premium SSD without Write Accelerator, whose work a Standard SSD of its size and redundancy does without bursts. The VM is stopped and deallocated for the change, and bursting turned off first; a cluster's volume needs its app stopped. A Standard SSD's operations cost extra, which is taken off the saving: the last 14 days' average a second, plus one for each 256 KiB, at the region's dearest list price for them. A disk without 14 days of metrics stays.
 - **AWS:** an io1 volume becomes gp3 with the IOPS and MB/s that do the work, unless several instances share it. Nothing is stopped.
 
 ## What is not in the saving

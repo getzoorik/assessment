@@ -23,8 +23,8 @@ from zoorik.system.workers import parallel, spread
 ROW = "Cheaper disk types"
 ASSUMPTION = f"the next {METRIC_DAYS} days are like the last {METRIC_DAYS}"
 TODO = (
-    "Change each disk's type or speed. On Azure, stop the VM before a new type; a cluster's volume or an Ultra Disk "
-    "gets it through a snapshot."
+    "Change each disk's type or speed. On Azure, deallocate the VM before a new type; a cluster's volume or an Ultra "
+    "Disk gets it through a snapshot."
 )
 SLOWER_ROW = "Cheaper disks with a 99% speed promise"
 SLOWER_ASSUMPTION = (
@@ -32,7 +32,7 @@ SLOWER_ASSUMPTION = (
     "of 99.9%"
 )
 SLOWER_TODO = (
-    "Change each disk to this type, also where the row above has another one for it. On Azure, stop the VM first."
+    "Change each disk to this type, also where the row above has another one for it. On Azure, deallocate the VM first."
 )
 WHAT = "attached disk"
 NOT_COUNTED = "not counted"
