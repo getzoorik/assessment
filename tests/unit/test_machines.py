@@ -208,6 +208,20 @@ class AwsMachinePricesTest(CloudTestCase):
         self.assertEqual(prices.hourly("eu-west-1", "m5.xlarge", Capacity.SPOT), 0.09)
         self.assertEqual(len(self.runner.runs), 1)
 
+    def test_a_spot_price_that_cannot_be_read_leaves_its_type_with_none(self) -> None:
+        """m5.large is (0.02 + 0.03 + 0.10) / 3 = 0.05. m5.xlarge's zone c can't be read: the other two give 0.025."""
+        zones = {"eu-west-1a": "0.02", "eu-west-1b": "0.03", "eu-west-1c": "0.10"}
+        entries = [
+            {"InstanceType": kind, "AvailabilityZone": zone, "SpotPrice": price, "Timestamp": "2026-01-05T09:00:00Z"}
+            for kind in ("m5.large", "m5.xlarge")
+            for zone, price in zones.items()
+        ]
+        entries[-1]["SpotPrice"] = "x"
+        prices = self.prices([spot_history("eu-west-1", entries)])
+        self.assertAlmostEqual(prices.hourly("eu-west-1", "m5.large", Capacity.SPOT), 0.05, places=12)
+        with self.assertRaisesRegex(PriceNotFound, r"^no spot price for m5.xlarge in eu-west-1$"):
+            prices.hourly("eu-west-1", "m5.xlarge", Capacity.SPOT)
+
     def test_a_type_with_no_spot_price_is_not_found(self) -> None:
         """A type the region's spot history doesn't name raises PriceNotFound."""
         prices = self.prices([spot_history("eu-west-2", [])])

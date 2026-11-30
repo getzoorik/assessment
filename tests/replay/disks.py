@@ -803,19 +803,23 @@ def no_ssm() -> DiskScenario:
 
 
 def unreadable_records() -> DiskScenario:
-    """Assess three instances: one whose record has no network interfaces, one whose record names no root volume.
+    """Assess four instances where a record of each of their lists can't be read.
 
-    Each of these is named, and the third's pool takes its gp2, as the self-managed node's: a saving of 40.72. The cost
-    today is that gp2's 50.
+    i-02's record has no network interfaces and i-03's names no root volume, so each is named. i-04's volume doesn't say
+    whether it is shared, so it has no record. An instance type without its vCPUs and a Systems Manager entry that names
+    no instance change nothing. i-01's pool takes its gp2, as the self-managed node's: a saving of 40.72. The cost today
+    is that gp2's 50.
     """
-    items = [instance(number, "m6i.2xlarge", [("/dev/sdf", f"vol-0{number}")]) for number in (1, 2, 3)]
+    items = [instance(number, "m6i.2xlarge", [("/dev/sdf", f"vol-0{number}")]) for number in (1, 2, 3, 4)]
     del items[1]["NetworkInterfaces"], items[2]["RootDeviceName"]
-    volumes = [root_volume(1), *(volume(f"vol-0{number}", "gp2", 500, 1500) for number in (1, 2, 3))]
+    volumes = [root_volume(1), *(volume(f"vol-0{number}", "gp2", 500, 1500) for number in (1, 2, 3, 4))]
+    del volumes[4]["MultiAttachEnabled"]
+    odd_type = {key: value for key, value in NITRO_TYPE.items() if key != "VCpuInfo"}
     printed = guest_output("V", [("vol-01", ["/data"])], {"/data": 100}, AWS_KERNEL)
     calls = [
         *region_reads(EU, items, volumes),
-        types_call(),
-        ssm_online(["i-01"]),
+        aws_call(["ec2", "describe-instance-types", "--region", EU], {"InstanceTypes": [odd_type, NITRO_TYPE]}),
+        aws_call(SSM_ONLINE_ARGS, {"InstanceInformationList": [{"PingStatus": "Online"}, {"InstanceId": "i-01"}]}),
         *ssm_read("i-01", printed),
         *cloudwatch("vol-01", (6000, 6000, 600e6, 300e6)),
         *ebs_prices(),

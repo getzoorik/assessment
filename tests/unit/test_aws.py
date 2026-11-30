@@ -21,12 +21,28 @@ from zoorik.cloud.aws import (
     SpotPrice,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
+from zoorik.cloud.fields import Listed
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, NotSignedIn, UnexpectedResponse
 
 SIGNED_OUT = 'Unable to locate credentials. You can configure credentials by running "aws configure".'
 IDENTITY = aws("sts", "get-caller-identity", "--region", "us-east-1")
 REGIONS = aws("ec2", "describe-regions", "--query", "Regions[].RegionName", "--region", "us-east-1")
+INSTANCE_TYPES = aws("ec2", "describe-instance-types", "--region", "eu-west-1")
+OFFERINGS = aws(
+    "ec2",
+    "describe-instance-type-offerings",
+    "--location-type",
+    "availability-zone",
+    "--region",
+    "eu-west-1",
+)
+NETWORK: Dict[str, object] = {
+    "MaximumNetworkInterfaces": 2,
+    "Ipv4AddressesPerInterface": 2,
+    "DefaultNetworkCardIndex": 0,
+    "NetworkCards": [{"NetworkCardIndex": 0, "MaximumNetworkInterfaces": 2}],
+}
 INSTANCES = aws(
     "ec2",
     "describe-instances",
@@ -52,6 +68,19 @@ def instance(instance_id: str, **changes: object) -> Dict[str, object]:
     }
     record.update(changes)
     return record
+
+
+def instance_type(name: str) -> Dict[str, object]:
+    """Make one type of aws ec2 describe-instance-types, with what AWS gives for every type."""
+    return {
+        "InstanceType": name,
+        "VCpuInfo": {"DefaultVCpus": 2},
+        "MemoryInfo": {"SizeInMiB": 8192},
+        "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
+        "BurstablePerformanceSupported": False,
+        "EbsInfo": {"NvmeSupport": "required"},
+        "NetworkInfo": NETWORK,
+    }
 
 
 def price_item(attributes: Dict[str, str], dimensions: List[Dict[str, object]]) -> str:
@@ -153,6 +182,12 @@ class EksTest(CloudTestCase):
 class Ec2Test(CloudTestCase):
     """EC2 instances, volumes and instance types."""
 
+    def volumes(self, records: List[Dict[str, object]]) -> Listed[EbsVolume]:
+        """Read the volumes of eu-west-1 from records."""
+        listing = aws("ec2", "describe-volumes", "--region", "eu-west-1")
+        host, _ = self.host([answer(listing, {"Volumes": records})])
+        return AwsCli(host, StartedCommands()).volumes("eu-west-1")
+
     def test_instances_are_read_and_an_untagged_instance_has_no_tags(self) -> None:
         """Tags, Platform and InstanceLifecycle, which AWS leaves out where they don't apply, read as None."""
         tagged = instance("i-one", Tags=[{"Key": "Name", "Value": "web"}], Platform="windows", InstanceLifecycle="spot")
@@ -215,24 +250,59 @@ class Ec2Test(CloudTestCase):
 
     def test_volumes_are_read(self) -> None:
         """IOPS and throughput are None where the volume type has none."""
-        volumes = {
-            "Volumes": [
-                {
-                    "VolumeId": "vol-one",
-                    "VolumeType": "gp3",
-                    "Size": 100,
-                    "Iops": 3000,
-                    "Throughput": 125,
-                    "MultiAttachEnabled": False,
-                },
-                {"VolumeId": "vol-two", "VolumeType": "st1", "Size": 500, "MultiAttachEnabled": False},
-            ]
+        gp3: Dict[str, object] = {
+            "VolumeId": "vol-one",
+            "VolumeType": "gp3",
+            "Size": 100,
+            "Iops": 3000,
+            "Throughput": 125,
+            "MultiAttachEnabled": False,
         }
-        host, _ = self.host([answer(aws("ec2", "describe-volumes", "--region", "eu-west-1"), volumes)])
+        st1: Dict[str, object] = {
+            "VolumeId": "vol-two",
+            "VolumeType": "st1",
+            "Size": 500,
+            "MultiAttachEnabled": False,
+        }
+        found = self.volumes([gp3, st1])
         self.assertEqual(
-            AwsCli(host, StartedCommands()).volumes("eu-west-1"),
-            [EbsVolume("vol-one", "gp3", 100, 3000, 125, False), EbsVolume("vol-two", "st1", 500, None, None, False)],
+            found.read,
+            (EbsVolume("vol-one", "gp3", 100, 3000, 125, False), EbsVolume("vol-two", "st1", 500, None, None, False)),
         )
+        self.assertEqual(found.unreadable, ())
+
+    def test_a_volume_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """The second of three doesn't say whether it is shared, so a pool can't take it as its instance's own."""
+        records: List[Dict[str, object]] = [
+            {"VolumeId": f"vol-{name}", "VolumeType": "gp2", "Size": 100, "MultiAttachEnabled": False}
+            for name in ("one", "two", "three")
+        ]
+        del records[1]["MultiAttachEnabled"]
+        found = self.volumes(records)
+        self.assertEqual([volume.id for volume in found.read], ["vol-one", "vol-three"])
+        (left_out,) = found.unreadable
+        self.assertEqual(left_out.reason, "its record can't be read: MultiAttachEnabled is missing")
+
+    def test_an_instance_type_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """One lists no default network card, and one gives no EBS limits."""
+        records = [instance_type(name) for name in ("m5.large", "x9.large", "x9.xlarge", "m6i.large")]
+        records[1].update(NetworkInfo={**NETWORK, "DefaultNetworkCardIndex": 1})
+        del records[2]["EbsInfo"]
+        host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": records})])
+        types = AwsCli(host, StartedCommands()).instance_types("eu-west-1")
+        self.assertEqual(sorted(types), ["m5.large", "m6i.large"])
+
+    def test_an_offering_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """The type is offered in the zones its other offerings name."""
+        offers = [
+            {"InstanceType": "m5.large", "Location": "eu-west-1a"},
+            {"InstanceType": "m5.large"},
+            {"Location": "eu-west-1b"},
+            {"InstanceType": "m5.large", "Location": "eu-west-1c"},
+        ]
+        host, _ = self.host([answer(OFFERINGS, {"InstanceTypeOfferings": offers})])
+        zones = AwsCli(host, StartedCommands()).type_zones("eu-west-1")
+        self.assertEqual(zones, {"m5.large": ("eu-west-1a", "eu-west-1c")})
 
     def test_instance_types_and_their_zones_are_read_once_per_region(self) -> None:
         """Each region's types are read once with their limits; the parts AWS gives for some types only may be None.
@@ -263,20 +333,7 @@ class Ec2Test(CloudTestCase):
                 ],
             },
         }
-        small = {
-            "InstanceType": "t3.micro",
-            "VCpuInfo": {"DefaultVCpus": 2},
-            "MemoryInfo": {"SizeInMiB": 1024},
-            "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
-            "BurstablePerformanceSupported": True,
-            "EbsInfo": {"NvmeSupport": "required"},
-            "NetworkInfo": {
-                "MaximumNetworkInterfaces": 2,
-                "Ipv4AddressesPerInterface": 2,
-                "DefaultNetworkCardIndex": 0,
-                "NetworkCards": [{"NetworkCardIndex": 0, "MaximumNetworkInterfaces": 2}],
-            },
-        }
+        small = {**instance_type("t3.micro"), "BurstablePerformanceSupported": True}
         offerings = {
             "InstanceTypeOfferings": [
                 {"InstanceType": "m5d.large", "Location": "eu-west-1b"},
@@ -285,22 +342,7 @@ class Ec2Test(CloudTestCase):
             ]
         }
         host, runner = self.host(
-            [
-                answer(
-                    aws("ec2", "describe-instance-types", "--region", "eu-west-1"), {"InstanceTypes": [full, small]}
-                ),
-                answer(
-                    aws(
-                        "ec2",
-                        "describe-instance-type-offerings",
-                        "--location-type",
-                        "availability-zone",
-                        "--region",
-                        "eu-west-1",
-                    ),
-                    offerings,
-                ),
-            ]
+            [answer(INSTANCE_TYPES, {"InstanceTypes": [full, small]}), answer(OFFERINGS, offerings)]
         )
         cli = AwsCli(host, StartedCommands())
         types = cli.instance_types("eu-west-1")
@@ -324,7 +366,7 @@ class SystemsManagerTest(CloudTestCase):
     """Systems Manager Run Command."""
 
     def test_online_instances_are_named(self) -> None:
-        """Only instances whose agent is online are listed."""
+        """Only instances whose agent is online are listed; an entry that names none leaves out only itself."""
         argv = aws(
             "ssm",
             "describe-instance-information",
@@ -334,8 +376,9 @@ class SystemsManagerTest(CloudTestCase):
             "--region",
             "eu-west-1",
         )
-        host, _ = self.host([answer(argv, {"InstanceInformationList": [{"InstanceId": "i-one"}]})])
-        self.assertEqual(AwsCli(host, StartedCommands()).ssm_online("eu-west-1"), frozenset({"i-one"}))
+        listed = [{"InstanceId": "i-one"}, {"PingStatus": "Online"}, {"InstanceId": "i-two"}]
+        host, _ = self.host([answer(argv, {"InstanceInformationList": listed})])
+        self.assertEqual(AwsCli(host, StartedCommands()).ssm_online("eu-west-1"), frozenset({"i-one", "i-two"}))
 
     def test_a_sent_command_is_kept_as_started_and_read_until_it_arrives(self) -> None:
         """The command's id comes back; its invocation is None until it reaches the instance, then it is read."""
@@ -451,8 +494,8 @@ class MetricsAndPricesTest(CloudTestCase):
         self.assertEqual(second.on_demand, ())
         self.assertEqual(runner.runs[0][1], PRICE_LIST_TIMEOUT)
 
-    def test_a_price_list_entry_that_is_not_json_is_unexpected(self) -> None:
-        """Each PriceList entry is JSON text; one that is not raises UnexpectedResponse."""
+    def test_a_price_list_entry_that_cannot_be_read_leaves_out_only_itself(self) -> None:
+        """One is not JSON, and one has a price in no US dollars beside its price in them: it is read whole, or not."""
         filters = json.dumps([{"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-1"}])
         argv = aws(
             "pricing",
@@ -466,12 +509,19 @@ class MetricsAndPricesTest(CloudTestCase):
             "--region",
             "us-east-1",
         )
-        host, _ = self.host([answer(argv, {"PriceList": ["{not json"]})])
-        with self.assertRaisesRegex(UnexpectedResponse, "aws pricing get-products gave no JSON"):
-            AwsCli(host, StartedCommands()).price_products((("regionCode", "eu-west-1"),))
+        usd: Dict[str, object] = {"unit": "GB-Mo", "pricePerUnit": {"USD": "0.08"}}
+        cny: Dict[str, object] = {"unit": "GB-Mo", "pricePerUnit": {"CNY": "0.53"}}
+        gp3, gp2 = (price_item({"volumeApiName": kind}, [usd]) for kind in ("gp3", "gp2"))
+        items = [gp3, "{not json", price_item({"volumeApiName": "io1"}, [usd, cny]), gp2]
+        host, _ = self.host([answer(argv, {"PriceList": items})])
+        products = AwsCli(host, StartedCommands()).price_products((("regionCode", "eu-west-1"),))
+        self.assertEqual([product.attributes["volumeApiName"] for product in products], ["gp3", "gp2"])
 
     def test_spot_prices_are_read_for_each_zone(self) -> None:
-        """One read gives the region's history: each entry's machine type, zone, price and when it took effect."""
+        """One read gives the region's history: each entry's machine type, zone, price and when it took effect.
+
+        An entry that names no type leaves out only itself.
+        """
         argv = aws(
             "ec2",
             "describe-spot-price-history",
@@ -483,7 +533,8 @@ class MetricsAndPricesTest(CloudTestCase):
             "eu-west-1",
         )
         entry = {"InstanceType": "m5.large", "AvailabilityZone": "eu-west-1a", "SpotPrice": "0.035", "Timestamp": "t1"}
-        host, _ = self.host([answer(argv, {"SpotPriceHistory": [entry]})])
+        nameless = {key: value for key, value in entry.items() if key != "InstanceType"}
+        host, _ = self.host([answer(argv, {"SpotPriceHistory": [entry, nameless]})])
         at = datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc)
         self.assertEqual(
             AwsCli(host, StartedCommands()).spot_prices("eu-west-1", at),

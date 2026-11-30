@@ -2,7 +2,7 @@
 
 AwsCli is the only class that builds aws commands. Every call names its region, so no region is taken from the
 environment or a profile. Each answer is parsed into the dataclasses below, with a field Optional only where AWS
-documents that it may leave it out.
+documents that it may leave it out. A machine, disk or price of a list that can't be read leaves out only itself.
 """
 
 import json
@@ -268,10 +268,10 @@ class AwsCli:
         """Read the instances of a region that hold their volumes; read once per run, for both parts."""
         return self._instances.get(region)
 
-    def volumes(self, region: str) -> List[EbsVolume]:
+    def volumes(self, region: str) -> Listed[EbsVolume]:
         """Read the EBS volumes of a region."""
         answer = self._cli.read(["aws", "ec2", "describe-volumes", "--region", region])
-        return [_volume(volume) for volume in Record(answer, "aws ec2 describe-volumes").records("Volumes")]
+        return listed(Record(answer, "aws ec2 describe-volumes").records("Volumes"), _volume)
 
     def instance_types(self, region: str) -> Mapping[str, InstanceType]:
         """Read every instance type of a region, by name; read once per run."""
@@ -293,10 +293,9 @@ class AwsCli:
             "--region",
             region,
         ]
-        listed = Record(self._cli.read(argv), "aws ssm describe-instance-information").records(
-            "InstanceInformationList"
-        )
-        return frozenset(information.text("InstanceId") for information in listed)
+        answer = Record(self._cli.read(argv), "aws ssm describe-instance-information")
+        instances = listed(answer.records("InstanceInformationList"), lambda record: record.text("InstanceId"))
+        return frozenset(instances.read)
 
     def send_command(self, region: str, instance: str, script: str) -> str:
         """Send script to run on the instance through Systems Manager Run Command, and give the command's id."""
@@ -372,13 +371,14 @@ class AwsCli:
             "--region",
             PRICE_LIST_REGION,
         ]
-        listed = Record(self._cli.read(argv, PRICE_LIST_TIMEOUT), "aws pricing get-products").texts("PriceList")
-        return [
-            _product(Record(parse_json(item, "aws pricing get-products"), "a Price List product")) for item in listed
-        ]
+        items = Record(self._cli.read(argv, PRICE_LIST_TIMEOUT), "aws pricing get-products").texts("PriceList")
+        return [product for product in map(_price_item, items) if product is not None]
 
     def spot_prices(self, region: str, at: datetime) -> List[SpotPrice]:
-        """Read the Linux spot prices of every machine type in each zone of a region, in effect at the time given."""
+        """Read the Linux spot prices of every machine type in each zone of a region, in effect at the time given.
+
+        A type with an entry that can't be read has none, since its zones' average could be too low without that one.
+        """
         argv = [
             "aws",
             "ec2",
@@ -390,16 +390,10 @@ class AwsCli:
             "--region",
             region,
         ]
-        history = Record(self._cli.read(argv), "aws ec2 describe-spot-price-history").records("SpotPriceHistory")
-        return [
-            SpotPrice(
-                entry.text("InstanceType"),
-                entry.text("AvailabilityZone"),
-                _decimal(entry, "SpotPrice"),
-                entry.text("Timestamp"),
-            )
-            for entry in history
-        ]
+        answer = Record(self._cli.read(argv), "aws ec2 describe-spot-price-history")
+        history = listed(answer.records("SpotPriceHistory"), _spot_price)
+        unknown = {entry.record.known_text("InstanceType") for entry in history.unreadable}
+        return [price for price in history.read if price.machine_type not in unknown]
 
     def _read_cluster_names(self, region: str) -> Tuple[str, ...]:
         """Read the names of a region's EKS clusters."""
@@ -417,19 +411,18 @@ class AwsCli:
     def _read_instance_types(self, region: str) -> Dict[str, InstanceType]:
         """Read every instance type of a region."""
         answer = self._cli.read(["aws", "ec2", "describe-instance-types", "--region", region], INSTANCE_TYPES_TIMEOUT)
-        types = [
-            _instance_type(item) for item in Record(answer, "aws ec2 describe-instance-types").records("InstanceTypes")
-        ]
-        return {kind.name: kind for kind in types}
+        types = listed(Record(answer, "aws ec2 describe-instance-types").records("InstanceTypes"), _instance_type)
+        return {kind.name: kind for kind in types.read}
 
     def _read_type_zones(self, region: str) -> Dict[str, Tuple[str, ...]]:
         """Read which zones of a region offer each instance type."""
         argv = ["aws", "ec2", "describe-instance-type-offerings", "--location-type", "availability-zone"]
         answer = self._cli.read([*argv, "--region", region], INSTANCE_TYPES_TIMEOUT)
+        offers = Record(answer, "aws ec2 describe-instance-type-offerings").records("InstanceTypeOfferings")
         zones: Dict[str, List[str]] = {}
-        for offer in Record(answer, "aws ec2 describe-instance-type-offerings").records("InstanceTypeOfferings"):
-            zones.setdefault(offer.text("InstanceType"), []).append(offer.text("Location"))
-        return {kind: tuple(sorted(listed)) for kind, listed in zones.items()}
+        for kind, zone in listed(offers, _offering).read:
+            zones.setdefault(kind, []).append(zone)
+        return {kind: tuple(sorted(found)) for kind, found in zones.items()}
 
 
 def _decimal(record: Record, key: str) -> float:
@@ -487,7 +480,7 @@ def _instance_type(record: Record) -> InstanceType:
     cards = {card.integer("NetworkCardIndex"): card for card in network.records("NetworkCards")}
     default_card = cards.get(network.integer("DefaultNetworkCardIndex"))
     if default_card is None:
-        raise UnexpectedResponse(f"unexpected answer: {record.text('InstanceType')} names no default network card")
+        raise UnexpectedResponse(f"unexpected answer: {network.path} lists no default network card")
     return InstanceType(
         name=record.text("InstanceType"),
         vcpus=record.record("VCpuInfo").integer("DefaultVCpus"),
@@ -505,6 +498,29 @@ def _instance_type(record: Record) -> InstanceType:
         max_interfaces=default_card.integer("MaximumNetworkInterfaces"),
         ipv4_per_interface=network.integer("Ipv4AddressesPerInterface"),
     )
+
+
+def _offering(record: Record) -> Tuple[str, str]:
+    """Read one offering of aws ec2 describe-instance-type-offerings: an instance type and a zone that offers it."""
+    return record.text("InstanceType"), record.text("Location")
+
+
+def _spot_price(record: Record) -> SpotPrice:
+    """Read one entry of aws ec2 describe-spot-price-history."""
+    return SpotPrice(
+        machine_type=record.text("InstanceType"),
+        zone=record.text("AvailabilityZone"),
+        price=_decimal(record, "SpotPrice"),
+        stamp=record.text("Timestamp"),
+    )
+
+
+def _price_item(text: str) -> Optional[PriceProduct]:
+    """Read one item of the Price List, a text that holds a product; None for one that can't be read whole."""
+    try:
+        return _product(Record(parse_json(text, "aws pricing get-products"), "a Price List product"))
+    except UnexpectedResponse:
+        return None
 
 
 def _product(record: Record) -> PriceProduct:

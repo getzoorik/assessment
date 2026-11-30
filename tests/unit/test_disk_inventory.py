@@ -272,6 +272,15 @@ class AwsInventoryTest(CloudTestCase):
         self.assertEqual(inventory.not_assessed, (named,))
         self.assertEqual((inventory.vms, inventory.read, len(runner.runs)), ((), (ScopeRead(EU, 3, 0),), 2))
 
+    def test_a_volume_whose_record_cannot_be_read_has_none(self) -> None:
+        """Its instance's disk says so, and it is counted; the volume beside it is read."""
+        item = instance(1, "m6i.2xlarge", [("/dev/sdf", "vol-01"), ("/dev/sdg", "vol-02")])
+        volumes = [volume("vol-01", "gp2", 500, 1500), {**volume("vol-02", "io2", 500, 1500), "Size": "500 GiB"}]
+        inventory, _ = self.read([*region_reads(EU, [item], volumes), types_call(), ssm_online(["i-01"])])
+        (vm,) = inventory.vms
+        self.assertEqual([disk.note for disk in vm.data], ["", "volume details not readable"])
+        self.assertEqual(inventory.read, (ScopeRead(EU, 1, 2),))
+
     def test_windows_instances_ask_nothing_of_systems_manager(self) -> None:
         """Only a Linux instance is read inside, so a region of Windows instances reads no agent list."""
         item = {**instance(1, "m6i.2xlarge", [("/dev/sdf", "vol-01")]), "Platform": "windows"}

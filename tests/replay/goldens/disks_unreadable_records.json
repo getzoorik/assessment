@@ -1,6 +1,6 @@
 {
  "console": [
-  "Region eu-west-1: 3 instances, 4 volumes",
+  "Region eu-west-1: 4 instances, 5 volumes",
   "1 instance not assessed, its root volume is not named",
   "1 instance not assessed, its record can't be read: NetworkInterfaces is missing"
  ],
@@ -91,6 +91,45 @@
      },
      "managed_by": null,
      "name": "i-01",
+     "os_type": "Linux",
+     "power": "Running",
+     "region": "eu-west-1",
+     "size": "m6i.2xlarge",
+     "zone": null
+    }
+   },
+   {
+    "current": null,
+    "price_note": "volume details not readable",
+    "reasons": [
+     "disk usage not read: data volumes not readable"
+    ],
+    "saving": null,
+    "used_gb": null,
+    "vm": {
+     "account": "123456789012",
+     "channel": "Systems Manager does not manage it (no SSM agent reporting)",
+     "cloud": "aws",
+     "data": [
+      {
+       "device": "/dev/sdf",
+       "disk": null,
+       "lun": 0,
+       "note": "volume details not readable",
+       "size_gb": null
+      }
+     ],
+     "facts_note": "",
+     "id": "i-04",
+     "limits": {
+      "free_slots": 20,
+      "nitro": true,
+      "slots": 21,
+      "uncached_iops": 12000,
+      "uncached_mbps": 312
+     },
+     "managed_by": null,
+     "name": "i-04",
      "os_type": "Linux",
      "power": "Running",
      "region": "eu-west-1",

@@ -2,13 +2,14 @@
 
 The nodes of EKS clusters are left out: the Kubernetes part counts them, so each cost is counted once. A node of a
 self-managed cluster that isn't EKS stays. An instance whose record can't be read, or doesn't name its root volume, is
-named.
+named, and a volume whose record can't be read is one its instance has no record of.
 """
 
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope, EbsVolume, Ec2Instance, InstanceType
+from zoorik.cloud.fields import Listed
 from zoorik.cloud.keys import AWS
 from zoorik.console import Progress
 from zoorik.disks.facts import ebs_limits
@@ -74,17 +75,17 @@ class AwsInventory:
     def _region(self, region: str) -> RegionInventory:
         """Read one region's instances and volumes, and what each instance type allows and Systems Manager reaches."""
         instances = self._cli.instances(region)
-        volumes = {volume.id: volume for volume in self._cli.volumes(region)}
+        volumes = self._cli.volumes(region)
         others, named = self._without_eks_nodes(region, [each for each in instances.read if has_data(each)])
         kept = [instance for instance in others if instance.root_device is not None]
         named += [self._named(region, instance_name(each), NO_ROOT) for each in others if each.root_device is None]
         for row in instances.unreadable:
             named.append(self._named(region, row.record.known_text("InstanceId") or NO_ID, row.reason))
-        reads = RegionReads(self._scope.account, region, volumes, self._types(region, kept))
+        by_id = {volume.id: volume for volume in volumes.read}
+        reads = RegionReads(self._scope.account, region, by_id, self._types(region, kept))
         channels = self._channels(region, kept)
         vms = tuple(make_vm(reads, instance, channels.get(instance.id)) for instance in kept)
-        counted = ScopeRead(region, len(instances.read) + len(instances.unreadable), len(volumes))
-        return RegionInventory(vms, tuple(named), counted)
+        return RegionInventory(vms, tuple(named), ScopeRead(region, rows_of(instances), rows_of(volumes)))
 
     def _named(self, region: str, name: str, reason: str) -> NotAssessed:
         """Name an instance of a region with the reason it isn't assessed."""
@@ -132,6 +133,11 @@ class AwsInventory:
         except AssessmentError as error:
             return {instance.id: f"Systems Manager not readable: {error}" for instance in instances}
         return {instance.id: NO_SSM for instance in instances if instance.id not in online}
+
+
+def rows_of(rows: Union[Listed[Ec2Instance], Listed[EbsVolume]]) -> int:
+    """Count a region's rows, with those that can't be read."""
+    return len(rows.read) + len(rows.unreadable)
 
 
 def has_data(instance: Ec2Instance) -> bool:
