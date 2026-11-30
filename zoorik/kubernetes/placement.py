@@ -1,9 +1,9 @@
 """The one placement checker every step uses: where Kubernetes would let a pod run, and what each machine holds.
 
 A pod fits a machine when its request fits what the machine has left, its node selection and tolerations allow the
-machine, its DoNotSchedule spread holds as the scheduler counts it, its volumes reach the machine, its required pod
-affinity and anti-affinity hold both ways, its host ports are free, and the machine runs the OS and CPU architecture
-of the pod's machine today.
+machine, its DoNotSchedule spread holds as the scheduler counts it, its volumes reach the machine, which has their
+drivers and takes their kinds of disk, its required pod affinity and anti-affinity hold both ways, its host ports are
+free, and the machine runs the OS and CPU architecture of the pod's machine today.
 """
 
 from collections import Counter
@@ -126,20 +126,6 @@ def pod_request(pod: ApiPod, requests: Mapping[str, Resources], pod_level: Optio
 def type_label(key: str) -> bool:
     """Tell whether a label comes from the machine's type."""
     return key in TYPE_LABEL_KEYS or key.startswith(TYPE_LABEL_PREFIXES)
-
-
-def type_labels(nodes: Sequence[Mapping[str, str]]) -> Dict[str, str]:
-    """Give the type labels a line's nodes all show with one value; a label they show apart names no one value."""
-    shared: Optional[Dict[str, str]] = None
-    for labels in nodes:
-        own = {key: value for key, value in labels.items() if type_label(key)}
-        shared = own if shared is None else {key: value for key, value in shared.items() if own.get(key) == value}
-    return {} if shared is None else shared
-
-
-def machine_labels(node: Mapping[str, str], line_type_labels: Mapping[str, str]) -> Dict[str, str]:
-    """Give a machine's labels: its own, without type labels, and its type's labels as its line's nodes show them."""
-    return {**{key: value for key, value in node.items() if not type_label(key)}, **line_type_labels}
 
 
 # ---------------------------------------------------------------- selectors
@@ -285,14 +271,14 @@ def resources_fit(request: Resources, room: Room) -> bool:
 def attach_fits(volumes: Sequence[PersistentVolume], attach: Mapping[str, int], room: Room) -> bool:
     """Tell whether the volumes the pod adds fit each CSI driver's attach limit on the machine, a shared volume once.
 
-    The scheduler never refuses a pod for the limit of a driver it adds no volume of.
+    The scheduler never refuses a pod for the limit of a driver it adds no volume of. A machine without a volume's
+    driver can't mount it.
     """
-    for driver, limit in attach.items():
-        attached = room.volumes.get(driver, set())
-        new = {volume.name for volume in volumes if volume.driver == driver} - attached
-        if new and len(attached) + len(new) > limit:
-            return False
-    return True
+    new: Dict[str, Set[str]] = {}
+    for volume in volumes:
+        if volume.driver is not None and volume.name not in room.volumes.get(volume.driver, ()):
+            new.setdefault(volume.driver, set()).add(volume.name)
+    return all(len(room.volumes.get(driver, ())) + len(names) <= attach.get(driver, 0) for driver, names in new.items())
 
 
 def fits_machine(pod: Pod, machine: Machine, room: Room) -> bool:
@@ -300,6 +286,7 @@ def fits_machine(pod: Pod, machine: Machine, room: Room) -> bool:
     return (
         resources_fit(pod.request, room)
         and attach_fits(pod.volumes, machine.attach, room)
+        and pod.needs <= machine.gives
         and node_selected(pod.source, machine.labels, machine.name)
         and tolerated(pod.source.tolerations, machine.taints)
         and volumes_reach(pod.volumes, machine.labels, machine.name)
@@ -366,11 +353,14 @@ def empty_room(machine: Machine, overhead: Overhead) -> Room:
 
 
 def selects_namespaces_by_label(pod: ApiPod) -> bool:
-    """Tell whether a required affinity term selects namespaces by their labels, which the run doesn't read."""
+    """Tell whether a required pod affinity term selects namespaces by their labels, which the run doesn't read.
+
+    An anti-affinity term that does is taken to cover every namespace, which only keeps its pod off more machines.
+    """
     return any(
         term.namespace_selector is not None
         and bool(term.namespace_selector.match_labels or term.namespace_selector.match_expressions)
-        for term in (*pod.affinity, *pod.anti_affinity)
+        for term in pod.affinity
     )
 
 
@@ -402,7 +392,8 @@ def term_of(term: AffinityTerm, owner: ApiPod) -> Term:
     """Read a pod's affinity term, its owner's matchLabelKeys and mismatchLabelKeys applied.
 
     A term with a namespace selector covers every namespace: an empty selector selects them all, and the run can't read
-    a non-empty one, so it is taken to cover them all, which only ever rules out more (its own pod stays on its node).
+    a non-empty one, so it is taken to cover them all, which for anti-affinity only rules out more (a pod with such an
+    affinity stays on its node).
     """
     selector = selector_of(term.label_selector, term.match_label_keys, term.mismatch_label_keys, owner.labels)
     if term.namespace_selector is not None:

@@ -7,7 +7,7 @@ resource in whole units, and one pod slot under "pods".
 """
 
 from dataclasses import dataclass
-from typing import Mapping, Optional, Tuple, Union
+from typing import FrozenSet, Mapping, Optional, Tuple, Union
 
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.kubectl.api import Snapshot
@@ -20,6 +20,8 @@ PODS = "pods"
 DAEMON_SET = "DaemonSet"
 # The hours of a week.
 WEEK = 168
+# How many volumes a CSI driver that gives a node no count attaches there.
+UNBOUNDED = 2**31 - 1
 
 # A resource list, such as a pod's request, in scheduler units.
 Resources = Mapping[str, int]
@@ -88,12 +90,13 @@ class Machine:
     capacity: Optional[Capacity]
     # Its zone label; "" for a machine in no zone.
     zone: str
-    # Its own labels, and its type's labels as its line's nodes show them.
     labels: Mapping[str, str]
     taints: Tuple[Taint, ...]
     allocatable: Resources
-    # How many volumes of each CSI driver that limits them it takes.
+    # How many volumes it takes of each CSI driver it has.
     attach: Mapping[str, int]
+    # The kinds of Azure disk it takes besides standard ones: premium disks, Ultra Disk.
+    gives: FrozenSet[str]
     # A machine of an AKS pool in System mode, which keeps at least one.
     system: bool
     # None when it has no price, with the reason in note; it counts in no total.
@@ -121,8 +124,9 @@ class Pod:
     pool: str
     # Its request with one pod slot, as the scheduler counts it.
     request: Resources
-    # The volumes its claims are bound to.
+    # The volumes its claims are bound to, and the kinds of Azure disk a machine must take for them.
     volumes: Tuple[PersistentVolume, ...]
+    needs: FrozenSet[str]
     # The operating system and CPU architecture of its machine today, which its images run on.
     os: Optional[str]
     arch: Optional[str]

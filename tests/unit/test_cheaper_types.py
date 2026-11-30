@@ -7,17 +7,17 @@ pool.
 import time
 import unittest
 from dataclasses import replace
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Sequence, Tuple
 from unittest import mock
 
-from tests.unit.fleet import APPS, GIB, TYPE, api_pod, machine, placed, pool, state, taint
+from tests.unit.fleet import APPS, GIB, TYPE, api_pod, disk, machine, placed, pool, state, taint
 from zoorik.cloud.azure import ComputeSku
 from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.objects import Container, Node, NodeSelectorTerm, PersistentVolume, Requirement, Toleration
 from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.allocatable import ClusterNodes, TypeRoom
 from zoorik.kubernetes.assessment import Price, PriceKey, candidate_keys, searches
-from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType, azure_type
+from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA, MachineType, azure_type
 from zoorik.kubernetes.collect import AGENT_POOL_LABEL, MODE_LABEL, TYPE_LABEL
 from zoorik.kubernetes.model import ClusterId, ClusterState, Machine, Pod, Rate, Workload
 from zoorik.kubernetes.packing import Job, pack
@@ -30,6 +30,7 @@ from zoorik.kubernetes.steps.cheaper_types import (
     Offer,
     Plan,
     Search,
+    covers,
     plans,
     searchable,
     zones_of,
@@ -47,7 +48,9 @@ D4S_ALLOCATABLE = {"cpu": 3860, "memory": 13986964 * 1024, "pods": 110}
 
 def offer(name: str, hourly: float, cores: int, memory_gib: int) -> Offer:
     """Make an amd64 offer at its hourly price, giving pods its cores, its GiB and 110 pod slots."""
-    return Offer(name, "amd64", Rate(hourly), {"cpu": cores * 1000, "memory": memory_gib * GIB, "pods": 110}, {})
+    return Offer(
+        name, "amd64", Rate(hourly), {"cpu": cores * 1000, "memory": memory_gib * GIB, "pods": 110}, {}, frozenset()
+    )
 
 
 def search_of(
@@ -215,10 +218,10 @@ class CandidateFilterTest(unittest.TestCase):
         """A Premium SSD and an in-tree azureDisk need PremiumIO; a Standard SSD and a CSI disk with no tier don't."""
         without = kind("Standard_D4_v5", premium_io=False)
         cases = {
-            "Premium SSD": (PersistentVolume("pv", AZURE_DISK, "Premium_LRS", None, False), [TYPE]),
-            "in-tree azureDisk": (PersistentVolume("pv", AZURE_DISK, None, None, True), [TYPE]),
-            "Standard SSD": (PersistentVolume("pv", AZURE_DISK, "StandardSSD_LRS", None, False), [without.name, TYPE]),
-            "CSI disk with no tier": (PersistentVolume("pv", AZURE_DISK, None, None, False), [without.name, TYPE]),
+            "Premium SSD": (disk("pv", "Premium_LRS"), [TYPE]),
+            "in-tree azureDisk": (disk("pv", in_tree=True), [TYPE]),
+            "Standard SSD": (disk("pv", "StandardSSD_LRS"), [without.name, TYPE]),
+            "CSI disk with no tier": (disk("pv"), [without.name, TYPE]),
         }
         for name, (volume, expected) in cases.items():
             with self.subTest(name):
@@ -226,12 +229,60 @@ class CandidateFilterTest(unittest.TestCase):
 
     def test_ultra_disk_needs_a_type_that_offers_it_in_the_pools_zones(self) -> None:
         """Only a type with Ultra Disk in zone 1 is a candidate for a pool in zone 1 whose pod uses one."""
-        ultra = PersistentVolume("pv", AZURE_DISK, "UltraSSD_LRS", None, False)
+        ultra = disk("pv", "UltraSSD_LRS")
         types = [
             kind("Standard_E4s_v5", memory_gib=32, ultra_zones=frozenset({ZONE})),
             kind("Standard_F4s_v2", memory_gib=8, ultra_zones=frozenset({"westeurope-2"})),
         ]
         self.assertEqual(candidates(apps_cluster([ultra]), types), ["Standard_E4s_v5"])
+
+
+class NewMachineDiskTest(unittest.TestCase):
+    """The disks a new machine takes: its CSI drivers, and its type's and its pool's kinds of Azure disk."""
+
+    def test_a_candidate_gives_its_types_kinds_of_disk_and_its_pools(self) -> None:
+        """Ultra Disk is the pool's setting, so a new machine gives it where the pool's pods use it."""
+        types = {
+            each.name.lower(): each
+            for each in (kind(TYPE, ultra_zones=frozenset({ZONE})), kind("Standard_D4_v5", premium_io=False))
+        }
+        gives = {}
+        for tier in ("UltraSSD_LRS", "StandardSSD_LRS"):
+            before = apps_cluster([disk("pv", tier)])
+            planned = plans(aks_cluster(before), searchable(before), types)
+            assert not isinstance(planned, str), planned
+            gives[tier] = {each.kind.name: each.gives for each in planned[APPS].candidates}
+        self.assertEqual(
+            gives,
+            {"UltraSSD_LRS": {TYPE: {PREMIUM, ULTRA}}, "StandardSSD_LRS": {TYPE: {PREMIUM}, "Standard_D4_v5": set()}},
+        )
+
+    def test_a_pool_moves_only_to_machines_that_take_its_disks(self) -> None:
+        """Two pods with a Premium SSD each: one D8s v5 at $0.30 holds them, $292 to $219.
+
+        It must have the driver, two slots, and take premium disks: without any of the three, the pods stay.
+        """
+        premium, two = frozenset({PREMIUM}), {AZURE_DISK: 2}
+        today = [(TYPE, {AZURE_DISK: 8}, premium)] * 2
+        moved = [(D8S, two, premium)]
+        cases: Tuple[Tuple[Dict[str, int], FrozenSet[str], List[Tuple[str, Dict[str, int], FrozenSet[str]]]], ...] = (
+            (two, premium, moved),
+            ({AZURE_DISK: 1}, premium, today),
+            ({}, premium, today),
+            (two, frozenset(), today),
+        )
+        for attach, gives, expected in cases:
+            with self.subTest(attach=attach, gives=gives):
+                machines = [machine(name, attach={AZURE_DISK: 8}, gives=frozenset({PREMIUM})) for name in ("m1", "m2")]
+                pods = [
+                    placed(api_pod(f"db-{n}", 3000, 4 * GIB), f"m{n}", volumes=(disk(f"pv-{n}", "Premium_LRS"),))
+                    for n in (1, 2)
+                ]
+                before = state([pool()], machines, pods)
+                found = replace(offer(D8S, 0.3, 8, 32), attach=attach, gives=gives)
+                after = CheaperTypes(search_of(before, [found])).apply(before)
+                self.assertEqual([(each.machine_type, each.attach, each.gives) for each in after.machines], expected)
+                self.assertEqual((month(before), month(after)), (292, 219 if expected is moved else 292))
 
 
 class KeepTypeTest(unittest.TestCase):
@@ -388,6 +439,13 @@ class CoverTest(unittest.TestCase):
         self.assertEqual((result.before, result.after), (438, 292))
         self.assertEqual([each.machine_type for each in after.machines], [D8S])
 
+    def test_an_offer_covers_one_with_no_more_slots_of_any_driver(self) -> None:
+        """An offer without one of the other's drivers, or with fewer slots of it, may hold less."""
+        other = replace(offer(TYPE, 0.2, 4, 16), attach={AZURE_DISK: 8})
+        attaches: Tuple[Dict[str, int], ...] = ({AZURE_DISK: 8}, {AZURE_DISK: 16, "files": 1}, {AZURE_DISK: 7}, {})
+        covered = [covers(replace(other, attach=attach), other) for attach in attaches]
+        self.assertEqual(covered, [True, True, False, False])
+
 
 class SpotTest(unittest.TestCase):
     """A pool on spot today compares its candidates at spot prices."""
@@ -400,7 +458,8 @@ class SpotTest(unittest.TestCase):
         before = state([spot], machines, pods)
         cluster = ClusterId(AZURE, "sub-one", REGION, "cluster-one")
         rooms = [(kind(TYPE), offer(TYPE, 0, 4, 16)), (kind(D8S, 8, 32), offer(D8S, 0, 8, 32))]
-        found = tuple(Candidate(each, TypeRoom(room.allocatable, {})) for each, room in rooms)
+        gives = frozenset({PREMIUM})
+        found = tuple(Candidate(each, TypeRoom(room.allocatable, {}), gives) for each, room in rooms)
         planned = {spot.id: Plan(found, zones_of(before, spot), Capacity.SPOT, True)}
         keys = {(AZURE, REGION, TYPE, Capacity.SPOT), (AZURE, REGION, D8S, Capacity.SPOT)}
         self.assertEqual(candidate_keys(cluster, planned), keys)
@@ -412,8 +471,8 @@ class SpotTest(unittest.TestCase):
         }
         after, [result] = Pipeline([CheaperTypes(searches(cluster, planned, prices))]).run(before)
         self.assertEqual((result.before, result.after), (117, 44))
-        found_machines = [(each.machine_type, each.capacity, each.rate) for each in after.machines]
-        self.assertEqual(found_machines, [(D8S, Capacity.SPOT, Rate(0.06))])
+        found_machines = [(each.machine_type, each.capacity, each.rate, each.gives) for each in after.machines]
+        self.assertEqual(found_machines, [(D8S, Capacity.SPOT, Rate(0.06), gives)])
 
 
 # ---------------------------------------------------------------- speed
@@ -447,7 +506,7 @@ def type_offer(family: Tuple[str, int, float], size: int, generation: int) -> Of
     vcpus = VCPUS[size]
     room = {"cpu": vcpus * 1000 - 70 - 10 * vcpus, "memory": vcpus * ratio * GIB * 9 // 10, "pods": 110}
     hourly = round(vcpus * per_vcpu * (1 + 0.03 * generation), 4)
-    return Offer(f"{name}.{SIZES[size]}-g{generation}", "amd64", Rate(hourly), room, {})
+    return Offer(f"{name}.{SIZES[size]}-g{generation}", "amd64", Rate(hourly), room, {}, frozenset())
 
 
 def large_pool() -> Tuple[ClusterState, Dict[str, Search]]:

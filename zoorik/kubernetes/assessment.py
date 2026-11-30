@@ -56,6 +56,8 @@ PriceKey = Tuple[str, str, str, Capacity]
 Price = Union[float, str]
 # A region's machine types are read once for each subscription or account: its cloud, account and region.
 RegionKey = Tuple[str, str, str]
+# Each region's machine types, or why they couldn't be read.
+TypeLists = Mapping[RegionKey, Union[Mapping[str, MachineType], AssessmentError]]
 # A cluster's planned pools by pool id, or why its cheaper machine types can't be counted.
 Planned = Union[Dict[str, Plan], str]
 
@@ -116,10 +118,13 @@ class KubernetesAssessment:
             else:
                 assessed.append(Reading(cluster, result, collect(cluster, result)))
                 self._console.line(read_line(cluster, result))
-        planned = self._plans(assessed)
+        listed = self._type_lists(assessed)
+        planned = self._plans(assessed, listed)
         prices = self._prices(assessed, planned)
         return KubernetesResult(
-            clusters=tuple(assess(each, prices, planned.get(each.cluster, {})) for each in assessed),
+            clusters=tuple(
+                assess(each, types_of(each.cluster, listed), prices, planned.get(each.cluster, {})) for each in assessed
+            ),
             not_assessed=(*(named for each in found for named in each.not_assessed), *failed),
             unread=tuple(scope for each in found for scope in each.unread),
             subscriptions={key: name for each in found for key, name in each.names.items()},
@@ -141,18 +146,20 @@ class KubernetesAssessment:
         """Read one cluster, its usage sampled over the window."""
         return target.read(self._window)
 
-    def _plans(self, assessed: Sequence[Reading]) -> Dict[ClusterId, Planned]:
-        """Plan the candidates of each cluster's pools whose type may change, reading each region's types once.
+    def _type_lists(self, assessed: Sequence[Reading]) -> TypeLists:
+        """Read the machine types of each region that has a pool whose type may change, once."""
+        regions = sorted({region_key(each.cluster) for each in assessed if searchable(each.collected.state)})
+        return dict(zip(regions, parallel(self._types, regions, self._console.progress("machine type lists"))))
+
+    def _plans(self, assessed: Sequence[Reading], listed: TypeLists) -> Dict[ClusterId, Planned]:
+        """Plan the candidates of each cluster's pools whose type may change, from its region's machine types.
 
         A list of machine types that can't be read is named once for each cloud.
         """
-        wanted = {each.cluster: searchable(each.collected.state) for each in assessed}
-        regions = sorted({region_key(cluster) for cluster, pools in wanted.items() if pools})
-        listed = dict(zip(regions, parallel(self._types, regions, self._console.progress("machine type lists"))))
         planned: Dict[ClusterId, Planned] = {}
         unreadable: Dict[str, List[str]] = {}
         for each in assessed:
-            cluster, pools = each.cluster, wanted[each.cluster]
+            cluster, pools = each.cluster, searchable(each.collected.state)
             if not pools:
                 continue
             types = listed[region_key(cluster)]
@@ -245,6 +252,22 @@ def region_key(cluster: ClusterId) -> RegionKey:
     return (cluster.cloud, cluster.account, cluster.region)
 
 
+def types_of(cluster: ClusterId, listed: TypeLists) -> Mapping[str, MachineType]:
+    """Give the machine types of a cluster's region by name in lowercase; none when they weren't read."""
+    types = listed.get(region_key(cluster), {})
+    return {} if isinstance(types, AssessmentError) else types
+
+
+def equipped(state: ClusterState, types: Mapping[str, MachineType]) -> ClusterState:
+    """Give the state with the kinds of Azure disk that each machine's type takes, besides those its pods use."""
+
+    def with_disks(machine: Machine) -> Machine:
+        kind = None if machine.machine_type is None else types.get(machine.machine_type.lower())
+        return machine if kind is None else replace(machine, gives=machine.gives | kind.gives)
+
+    return replace(state, machines=tuple(map(with_disks, state.machines)))
+
+
 def candidate_keys(cluster: ClusterId, planned: Planned) -> Set[PriceKey]:
     """Give what each planned candidate is priced by: its type, bought as its pool's machines are."""
     if isinstance(planned, str):
@@ -287,7 +310,7 @@ def searches(cluster: ClusterId, planned: Mapping[str, Plan], prices: Mapping[Pr
             cost = rate((cluster.cloud, cluster.region, kind.name, plan.capacity), prices)
             # A candidate the price list has no price for can't be compared, so it is not offered.
             if not isinstance(cost, str):
-                offers.append(Offer(kind.name, kind.architecture, cost, room.allocatable, room.attach))
+                offers.append(Offer(kind.name, kind.architecture, cost, room.allocatable, room.attach, each.gives))
         found[pool] = Search(tuple(offers), plan.zones, plan.capacity, plan.one_type)
     return found
 
@@ -377,10 +400,12 @@ def app_results(after: ClusterState) -> Tuple[AppResult, ...]:
     return tuple(sorted(apps, key=lambda app: (app.namespace, app.name, app.kind)))
 
 
-def assess(reading: Reading, prices: Mapping[PriceKey, Price], planned: Planned) -> ClusterResult:
+def assess(
+    reading: Reading, types: Mapping[str, MachineType], prices: Mapping[PriceKey, Price], planned: Planned
+) -> ClusterResult:
     """Price one cluster's machines and run the steps on it, step 3 on its planned pools."""
     snapshot = reading.source.snapshot
-    today = rated(reading.cluster, reading.collected.state, prices)
+    today = rated(reading.cluster, equipped(reading.collected.state, types), prices)
     cheaper = CheaperTypes({} if isinstance(planned, str) else searches(reading.cluster, planned, prices))
     pipeline = Pipeline(
         [

@@ -31,6 +31,15 @@ SIDECAR_POLICY = "Always"
 TIER_KEYS = ("skuname", "storageaccounttype")
 # An in-tree volume type, and the CSI driver that serves it since the CSI migration.
 IN_TREE_DRIVERS = (("azureDisk", "disk.csi.azure.com"), ("awsElasticBlockStore", "ebs.csi.aws.com"))
+# The labels that tie a volume to a zone or a region, and the node label that each one is matched with.
+TOPOLOGY_LABELS = {
+    "topology.kubernetes.io/zone": "topology.kubernetes.io/zone",
+    "topology.kubernetes.io/region": "topology.kubernetes.io/region",
+    "failure-domain.beta.kubernetes.io/zone": "topology.kubernetes.io/zone",
+    "failure-domain.beta.kubernetes.io/region": "topology.kubernetes.io/region",
+}
+# Between the zones of a volume label that names several.
+ZONES_SEPARATOR = "__"
 
 
 @dataclass(frozen=True)
@@ -186,6 +195,8 @@ POD = Fields(
                     ),
                     where=("persistentVolumeClaim", "ephemeral"),
                 ),
+                # Of a device claim, only whether it is there.
+                "resourceClaims": Each(Fields({})),
             }
         ),
         "status": Fields({"phase": WHOLE}),
@@ -195,7 +206,7 @@ OWNED = Fields({"metadata": Fields({"name": WHOLE, "namespace": WHOLE, "ownerRef
 CLAIM = Fields({"metadata": Fields({"name": WHOLE, "namespace": WHOLE}), "spec": Fields({"volumeName": WHOLE})})
 VOLUME = Fields(
     {
-        "metadata": Fields({"name": WHOLE}),
+        "metadata": Fields({"name": WHOLE, "labels": Fields({key: WHOLE for key in TOPOLOGY_LABELS})}),
         "spec": Fields(
             {
                 "nodeAffinity": Fields({"required": WHOLE}),
@@ -530,6 +541,8 @@ class Pod:
     spread: Tuple[SpreadConstraint, ...]
     # The names of the claims its volumes use.
     claims: Tuple[str, ...]
+    # It claims a device, such as a GPU, by a resource claim.
+    device_claims: bool
 
     @property
     def static(self) -> bool:
@@ -566,7 +579,8 @@ class PersistentVolume:
     driver: Optional[str]
     # The disk tier, such as Premium_LRS; None when the volume names none.
     tier: Optional[str]
-    # The terms of its required node affinity, one of which a node must meet; None when it has none.
+    # The terms of its required node affinity and of its zone and region labels, one of which a node must meet; None
+    # when it has neither.
     node_affinity: Optional[Tuple[NodeSelectorTerm, ...]]
     # An in-tree disk (azureDisk, awsElasticBlockStore), which names no tier.
     in_tree: bool
@@ -780,6 +794,7 @@ def read_pod(record: Record) -> Pod:
         ),
         spread=tuple(_spread(item) for item in _records(spec, "topologySpreadConstraints")),
         claims=tuple(_claim(item, metadata.text("name")) for item in _records(spec, "volumes")),
+        device_claims=bool(_records(spec, "resourceClaims")),
     )
 
 
@@ -800,6 +815,32 @@ def read_claim(record: Record) -> PersistentVolumeClaim:
     )
 
 
+def _labelled(labels: Mapping[str, str]) -> Tuple[Requirement, ...]:
+    """Read a volume's zone and region labels as what a node's must be; one with an empty part is no rule."""
+    named = ((TOPOLOGY_LABELS[key], tuple(value.split(ZONES_SEPARATOR))) for key, value in labels.items())
+    return tuple(Requirement(key, "In", values) for key, values in named if all(values))
+
+
+def _reach(
+    terms: Optional[Tuple[NodeSelectorTerm, ...]], labelled: Tuple[Requirement, ...]
+) -> Optional[Tuple[NodeSelectorTerm, ...]]:
+    """Give the terms that say which nodes a volume reaches: its node affinity, and its zone and region labels.
+
+    A node that names no zone and no region is held to the node affinity alone, as the scheduler decides.
+    """
+    if not labelled:
+        return terms
+    unlabelled = tuple(Requirement(key, "DoesNotExist", ()) for key in TOPOLOGY_LABELS)
+    own = (NodeSelectorTerm((), ()),) if terms is None else terms
+    return tuple(
+        NodeSelectorTerm((*term.match_expressions, *added), term.match_fields)
+        for term in own
+        # An empty term of a node affinity matches no node.
+        if terms is None or term.match_expressions or term.match_fields
+        for added in (labelled, unlabelled)
+    )
+
+
 def read_volume(record: Record) -> PersistentVolume:
     """Read one volume, as slim kept it: its attributes hold only the tier keys."""
     metadata, spec = record.record("metadata"), record.record("spec")
@@ -812,7 +853,10 @@ def read_volume(record: Record) -> PersistentVolume:
         driver=in_tree if csi is None else csi.text("driver"),
         # Two different tiers under the two keys name no one tier.
         tier=tiers.pop() if len(tiers) == 1 else None,
-        node_affinity=_node_terms(None if affinity is None else affinity.optional_record("required")),
+        node_affinity=_reach(
+            _node_terms(None if affinity is None else affinity.optional_record("required")),
+            _labelled(_texts(metadata, "labels")),
+        ),
         in_tree=csi is None and in_tree is not None,
     )
 

@@ -7,14 +7,21 @@ driver's attach slots and, on AWS, the VPC CNI's max pods.
 """
 
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, Mapping, Optional, Protocol, Sequence
+from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Protocol, Sequence, Set
 
 from zoorik.cloud.aws import NITRO_ATTACHMENTS, AwsCli, InstanceType
 from zoorik.cloud.azure import AzureCli, ComputeSku
 from zoorik.format import MIB_PER_GIB
+from zoorik.kubectl.objects import PersistentVolume
 
 AZURE_DISK = "disk.csi.azure.com"
 EBS = "ebs.csi.aws.com"
+# The kinds of Azure disk that not every size takes.
+PREMIUM = "premium disks"
+ULTRA = "Ultra Disk"
+# The Azure disk tiers that need a size with PremiumIO, as a volume names them in lowercase; Ultra Disk needs more.
+PREMIUM_TIERS = frozenset({"premium_lrs", "premium_zrs", "premiumv2_lrs", "ultrassd_lrs"})
+ULTRA_TIER = "ultrassd_lrs"
 # The kubernetes.io/arch value of each cloud's CPU architecture name; a type of any other architecture is left out.
 AZURE_ARCHITECTURES = {"x64": "amd64", "Arm64": "arm64"}
 AWS_ARCHITECTURES = {"x86_64": "amd64", "arm64": "arm64"}
@@ -74,6 +81,27 @@ class MachineType:
     attach: Mapping[str, Slots]
     # None on Azure, where the pool's nodes show it.
     pods: Optional[EniPods]
+
+    @property
+    def gives(self) -> FrozenSet[str]:
+        """Name the kinds of Azure disk a machine of it takes as it comes; Ultra Disk is a pool's setting."""
+        return frozenset({PREMIUM} if self.premium_io else ())
+
+
+def disk_needs(volumes: Iterable[PersistentVolume]) -> FrozenSet[str]:
+    """Name the kinds of Azure disk among volumes that not every size takes.
+
+    An in-tree azureDisk names no tier, so it counts as a premium disk.
+    """
+    needs: Set[str] = set()
+    for volume in volumes:
+        if volume.driver == AZURE_DISK:
+            tier = "" if volume.tier is None else volume.tier.lower()
+            if volume.in_tree or tier in PREMIUM_TIERS:
+                needs.add(PREMIUM)
+            if tier == ULTRA_TIER:
+                needs.add(ULTRA)
+    return frozenset(needs)
 
 
 class MachineCatalogue(Protocol):

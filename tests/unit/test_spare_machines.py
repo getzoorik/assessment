@@ -4,17 +4,12 @@ import unittest
 from dataclasses import replace
 from typing import Any, Dict, List
 
-from tests.unit.fleet import GIB, api_pod, local_volume, machine, peaks, placed, pool, state
-from zoorik.kubectl.objects import (
-    AffinityTerm,
-    LabelSelector,
-    PersistentVolume,
-    SpreadConstraint,
-    with_kept_labels,
-)
+from tests.unit.fleet import GIB, api_pod, disk, local_volume, machine, peaks, placed, pool, state
+from zoorik.kubectl.objects import AffinityTerm, LabelSelector, SpreadConstraint, with_kept_labels
 from zoorik.kubectl.usage import MEBIBYTE
+from zoorik.kubernetes.catalogue import AZURE_DISK
 from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONTROLLER
-from zoorik.kubernetes.model import ClusterState, Pod, StepResult, Workload
+from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Pod, StepResult, Workload
 from zoorik.kubernetes.placement import HOSTNAME, OS_LABEL
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import Pipeline, month
@@ -109,16 +104,28 @@ class FitAndPinningTest(unittest.TestCase):
 
     def test_an_attach_limit_keeps_a_machine(self) -> None:
         """Each machine attaches one disk, so the two pods with a disk each stay on two machines."""
-        machines = [machine(name, attach={"disk.csi.azure.com": 1}) for name in ("m1", "m2")]
-        disk = "disk.csi.azure.com"
+        machines = [machine(name, attach={AZURE_DISK: 1}) for name in ("m1", "m2")]
         pods = [
-            placed(api_pod(name), node, volumes=(PersistentVolume(f"pv-{name}", disk, None, None, False),))
+            placed(api_pod(name), node, volumes=(disk(f"pv-{name}"),))
             for name, node in (("db-1", "m1"), ("db-2", "m2"))
         ]
         today = state([pool()], machines, pods)
         self.assertEqual(SpareMachines().apply(today), today)
-        without_limit = state([pool()], [replace(each, attach={}) for each in machines], pods)
-        self.assertEqual(names(SpareMachines().apply(without_limit)), ["m1"])
+        unlimited = state([pool()], [replace(each, attach={AZURE_DISK: UNBOUNDED}) for each in machines], pods)
+        self.assertEqual(names(SpareMachines().apply(unlimited)), ["m1"])
+
+    def test_a_driver_only_one_machine_has_keeps_it(self) -> None:
+        """m1 (2 cores) has the driver of x's volume, m2 (4 cores) doesn't: x (1 core) and y (3) keep both: 2 x $146.
+
+        With the driver on m2 too, it holds the 4 cores and m1 goes: $292 to $146.
+        """
+        two_cores = {"cpu": 2000, "memory": 16 * GIB, "pods": 110}
+        m1 = machine("m1", allocatable=two_cores, attach={AZURE_DISK: 8})
+        pods = [placed(api_pod("x", 1000), "m1", volumes=(disk("pv"),)), placed(api_pod("y", 3000), "m2")]
+        for attach, expected in (({}, 292), ({AZURE_DISK: 8}, 146)):
+            with self.subTest(attach):
+                today = state([pool()], [m1, machine("m2", attach=attach)], pods)
+                self.assertEqual((month(today), month(SpareMachines().apply(today))), (292, expected))
 
     def test_a_pod_with_no_controller_keeps_its_node(self) -> None:
         """Nothing would recreate the bare pod elsewhere, so its machine stays and the other pod joins it."""

@@ -13,14 +13,14 @@ the reason, which names machine types and never a node or a pool.
 import re
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.objects import Node
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Machine, Pool, Resources
+from zoorik.kubernetes.model import MEMORY, PODS, UNBOUNDED, ClusterState, Machine, Pool, Resources
 
 EPHEMERAL_STORAGE = "ephemeral-storage"
 MILLICORES = 1000
@@ -97,6 +97,8 @@ class PoolModel:
     ephemeral: Optional[int]
     # For each CSI driver the pool's pods use with a limit: the slots a node holds back, by how the type counts them.
     held: Mapping[str, Mapping[str, int]]
+    # The CSI drivers every one of the pool's nodes has with no limit.
+    unbounded: FrozenSet[str]
 
 
 @dataclass(frozen=True)
@@ -148,11 +150,12 @@ class MachineModel:
 
 
 def attach_limits(model: PoolModel, kind: MachineType) -> Optional[Dict[str, int]]:
-    """Give each limited CSI driver's attach limit on a new machine of the type; None when its rule doesn't cover it.
+    """Give each CSI driver's attach limit on a new machine of the type; None when its rule doesn't cover one.
 
-    It is the type's slots less what the pool's nodes hold back, at least 1 and at most the type's slots.
+    It is the type's slots less what the pool's nodes hold back, at least 1 and at most the type's slots; a driver with
+    no limit on the pool's nodes has none there.
     """
-    limits: Dict[str, int] = {}
+    limits = dict.fromkeys(model.unbounded, UNBOUNDED)
     for driver, held in model.held.items():
         slots = kind.attach.get(driver)
         if slots is None or slots.kind not in held:
@@ -277,6 +280,7 @@ def pool_model(cluster: ClusterNodes, observed: Sequence[Observed]) -> PoolModel
         # The pool's new machines get its smallest node's ephemeral storage, when every node gives it.
         ephemeral=min(known) if len(known) == len(storage) else None,
         held=held_slots(observed, cluster),
+        unbounded=unbounded_drivers(observed, cluster),
     )
 
 
@@ -321,6 +325,12 @@ def pods_rule(cloud: str, observed: Sequence[Observed]) -> PodsRule:
     return PodsRule(figures[0], PREFIX if beyond else STANDARD)
 
 
+def unbounded_drivers(observed: Sequence[Observed], cluster: ClusterNodes) -> FrozenSet[str]:
+    """Name the CSI drivers every one of the pool's nodes has with no limit."""
+    drivers = [cluster.attach.get(each.machine.name, {}) for each in observed]
+    return frozenset(name for name in drivers[0] if all(each.get(name) == UNBOUNDED for each in drivers))
+
+
 def held_slots(observed: Sequence[Observed], cluster: ClusterNodes) -> Dict[str, Dict[str, int]]:
     """Give, for each CSI driver the pool's pods use with a limit, the slots its nodes hold back, by how they count.
 
@@ -340,7 +350,7 @@ def held_slots(observed: Sequence[Observed], cluster: ClusterNodes) -> Dict[str,
     held: Dict[str, Dict[str, int]] = {}
     for driver in drivers:
         counts = [cluster.attach.get(each.machine.name, {}).get(driver) for each in observed]
-        if all(count is None for count in counts):
+        if all(count in (None, UNBOUNDED) for count in counts):
             # The pool's nodes give no limit for the driver, so neither do its new machines.
             continue
         held[driver] = held_for(driver, observed, counts)
@@ -352,7 +362,7 @@ def held_for(driver: str, observed: Sequence[Observed], counts: Sequence[Optiona
     found: Dict[str, Set[int]] = {}
     for each, count in zip(observed, counts):
         slots = each.kind.attach.get(driver)
-        if slots is None or count is None:
+        if slots is None or count is None or count == UNBOUNDED:
             raise Missed(ATTACH_MISS.format(driver=driver, type=each.type_name))
         found.setdefault(slots.kind, set()).add(slots.count - count)
     for each in observed:

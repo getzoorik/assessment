@@ -2,7 +2,7 @@
 
 import unittest
 from fractions import Fraction
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 from tests.replay.clusters import (
     ANTI_AFFINITY,
@@ -75,6 +75,8 @@ from zoorik.kubectl.usage import Usage
 MEBIBYTE = 2**20
 GIBIBYTE = 2**30
 NO_USAGE = Usage({}, None)
+ZONE, REGION = "topology.kubernetes.io/zone", "topology.kubernetes.io/region"
+BETA_ZONE, BETA_REGION = "failure-domain.beta.kubernetes.io/zone", "failure-domain.beta.kubernetes.io/region"
 
 
 def page(kind_name: str, items: List[Json], token: str = "") -> Json:
@@ -491,6 +493,15 @@ class ReadTest(unittest.TestCase):
         )
         self.assertEqual(read_pod(Record(kept, "pod")).claims, ("data-db-0", "db-0-scratch"))
 
+    def test_of_a_device_claim_only_whether_the_pod_has_one_is_read(self) -> None:
+        """A pod with a resource claim has a device claim; one with no such field has none."""
+        claimed = [{"name": "gpu", "resourceClaimTemplateName": "one-gpu"}]
+        raw = pod("shop", "train-0", "node-one", [container("train")], spec={"resourceClaims": claimed})
+        kept = slim(raw, POD, "pod")
+        self.assertEqual(kept["spec"]["resourceClaims"], [{}])
+        self.assertIs(read_pod(Record(kept, "pod")).device_claims, True)
+        self.assertEqual({item.device_claims for item in self.read.pods}, {False})
+
     def test_an_init_containers_host_ports_are_read(self) -> None:
         """Of an init container's ports, sidecar or not, those on the node are kept, as a container's are."""
         ports = [
@@ -512,6 +523,66 @@ class ReadTest(unittest.TestCase):
     def test_an_autoscaler_is_read(self) -> None:
         """An autoscaler names its target."""
         self.assertEqual(self.read.scaling, Scaling((Autoscaler("shop", "Deployment", "web"),), None))
+
+    def test_a_volumes_zone_and_region_labels_are_kept_alone(self) -> None:
+        """Of a volume's labels, the run keeps those the scheduler matches with a node's."""
+        raw = volume("pv-one", {"csi": {"driver": "disk.csi.azure.com"}})
+        raw["metadata"]["labels"] = {BETA_ZONE: "westeurope-1", "topology.kubernetes.io/region": "westeurope", "a": "b"}
+        kept = slim(raw, VOLUME, "pv-one")
+        self.assertEqual(
+            kept["metadata"],
+            {"name": "pv-one", "labels": {BETA_ZONE: "westeurope-1", "topology.kubernetes.io/region": "westeurope"}},
+        )
+
+    def test_a_volumes_zone_and_region_labels_say_which_nodes_it_reaches(self) -> None:
+        """Each label is one of the node's values, the beta label by today's name; a node with none of them passes.
+
+        Two zones are parted by two underscores, and a label with an empty part is no rule, as the scheduler reads it.
+        A node affinity holds with them; its empty term matches no node.
+        """
+        gone = tuple(Requirement(key, "DoesNotExist", ()) for key in (ZONE, REGION, BETA_ZONE, BETA_REGION))
+        in_1 = Requirement(ZONE, "In", ("westeurope-1",))
+        own = {"key": "topology.disk.csi.azure.com/zone", "operator": "In", "values": ["westeurope-1"]}
+        of_driver = Requirement("topology.disk.csi.azure.com/zone", "In", ("westeurope-1",))
+        host = {"key": "metadata.name", "operator": "In", "values": ["node-one"]}
+        on_host = Requirement("metadata.name", "In", ("node-one",))
+        cases: Dict[str, Tuple[Json, Optional[List[Json]], Optional[List[NodeSelectorTerm]]]] = {
+            "no label": ({}, None, None),
+            "an empty part": ({BETA_ZONE: "westeurope-1__"}, None, None),
+            "a zone": ({ZONE: "westeurope-1"}, None, [NodeSelectorTerm((in_1,), ()), NodeSelectorTerm(gone, ())]),
+            "two zones and a region, as the beta labels name them": (
+                {BETA_ZONE: "westeurope-1__westeurope-2", BETA_REGION: "westeurope"},
+                None,
+                [
+                    NodeSelectorTerm(
+                        (
+                            Requirement(ZONE, "In", ("westeurope-1", "westeurope-2")),
+                            Requirement(REGION, "In", ("westeurope",)),
+                        ),
+                        (),
+                    ),
+                    NodeSelectorTerm(gone, ()),
+                ],
+            ),
+            "a zone, and a node affinity": (
+                {ZONE: "westeurope-1"},
+                [{"matchExpressions": [own]}, {}, {"matchFields": [host]}],
+                [
+                    NodeSelectorTerm((of_driver, in_1), ()),
+                    NodeSelectorTerm((of_driver, *gone), ()),
+                    NodeSelectorTerm((in_1,), (on_host,)),
+                    NodeSelectorTerm(gone, (on_host,)),
+                ],
+            ),
+        }
+        for name, (labels, terms, expected) in cases.items():
+            with self.subTest(name):
+                raw = volume("pv-one", {"csi": {"driver": "disk.csi.azure.com"}})
+                raw["metadata"]["labels"] = labels
+                if terms is not None:
+                    raw["spec"]["nodeAffinity"] = {"required": {"nodeSelectorTerms": terms}}
+                found = read_volume(Record(slim(raw, VOLUME, "pv-one"), "pv-one")).node_affinity
+                self.assertEqual(found, None if expected is None else tuple(expected))
 
     def test_two_tier_keys_name_one_tier_only_when_they_agree(self) -> None:
         """The two tier keys with one value give it; with two values, the volume names no tier."""

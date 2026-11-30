@@ -23,8 +23,9 @@ from zoorik.kubernetes.allocatable import (
     TypeRoom,
     machine_model,
 )
-from zoorik.kubernetes.catalogue import AZURE_DISK, DATA_DISKS, EBS, SHARED, EniPods, MachineType, Slots, ebs_slots
+from zoorik.kubernetes.catalogue import AZURE_DISK, DATA_DISKS, EBS, OWN, SHARED, EniPods, MachineType, Slots, ebs_slots
 from zoorik.kubernetes.collect import NODE_GROUP
+from zoorik.kubernetes.model import UNBOUNDED
 
 KIB = 1024
 D8S = "Standard_D8s_v5"
@@ -227,13 +228,20 @@ class AttachLimitTest(unittest.TestCase):
         self.assertEqual(room(changed, types, "m6i.2xlarge").attach, {EBS: 25})
 
     def test_a_node_whose_csinode_count_misses_is_named(self) -> None:
-        """Two D4s v5 nodes that attach 8 and 6 disks follow no one rule; nor does one whose CSINode gives no count."""
-        for count in (6, None):
-            with self.subTest(count):
+        """Nodes that attach 8 and 6 disks follow no one rule; nor do 8 and any number, or one without the driver."""
+        for second in ({AZURE_DISK: 6}, {AZURE_DISK: UNBOUNDED}, {}):
+            with self.subTest(second):
                 cluster = aks_cluster(volumes=[PREMIUM_DISK])
-                second = {} if count is None else {AZURE_DISK: count}
                 changed = replace(cluster, attach={"m1": {AZURE_DISK: 8}, "m2": second})
                 self.assertEqual(model_of(changed, AZURE_TYPES), ATTACH_MISS.format(driver=AZURE_DISK, type=TYPE))
+
+    def test_a_node_with_no_limit_is_named_beside_one_that_counts_another_way(self) -> None:
+        """An m6i.large holds 2 of 27 slots back; an m6i.xlarge whose slots are its own gives no count to compare."""
+        own = replace(EC2_TYPES["m6i.xlarge"], attach={EBS: Slots(OWN, 39)})
+        cluster = eks_cluster([("m6i.large", M6I_LARGE), ("m6i.xlarge", M6I_XLARGE)])
+        changed = replace(cluster, attach={"n0": {EBS: 25}, "n1": {EBS: UNBOUNDED}})
+        found = model_of(changed, {**EC2_TYPES, "m6i.xlarge": own})
+        self.assertEqual(found, ATTACH_MISS.format(driver=EBS, type="m6i.xlarge"))
 
     def test_a_machine_held_to_the_volumes_known_on_it_is_checked_by_its_csinode(self) -> None:
         """A pod's unknown volume holds m1 to one disk, but its CSINode says 8, so a D8s v5 still attaches 16."""
@@ -241,6 +249,14 @@ class AttachLimitTest(unittest.TestCase):
         first, second = cluster.state.machines
         held = replace(cluster.state, machines=(replace(first, attach={AZURE_DISK: 1}), second))
         self.assertEqual(room(replace(cluster, state=held), AZURE_TYPES, D8S).attach, {AZURE_DISK: 16})
+
+    def test_a_driver_with_no_limit_on_the_nodes_has_none_on_a_new_type(self) -> None:
+        """Azure Files has no limit on both nodes; a driver one node doesn't have isn't on a new one."""
+        files, other = "file.csi.azure.com", "files.csi.example.test"
+        attach = {"m1": {files: UNBOUNDED, other: UNBOUNDED}, "m2": {files: UNBOUNDED}}
+        volume = PersistentVolume("pv", files, None, None, False)
+        found = room(replace(aks_cluster(volumes=[volume]), attach=attach), AZURE_TYPES, D8S)
+        self.assertEqual(found.attach, {files: UNBOUNDED})
 
     def test_a_driver_no_pod_uses_sets_no_limit(self) -> None:
         """Without a pod that uses an Azure disk, a new size's room has no attach limit."""

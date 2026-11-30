@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from typing import Any, List, Optional, Sequence
 
-from tests.unit.fleet import GIB, api_pod, machine, placed, taint
+from tests.unit.fleet import GIB, api_pod, disk, machine, placed, taint
 from zoorik.kubectl.objects import (
     AffinityTerm,
     Container,
@@ -18,7 +18,8 @@ from zoorik.kubectl.objects import (
     Toleration,
 )
 from zoorik.kubectl.usage import MEBIBYTE
-from zoorik.kubernetes.model import Machine, Pod
+from zoorik.kubernetes.catalogue import AZURE_DISK, EBS, PREMIUM, ULTRA
+from zoorik.kubernetes.model import UNBOUNDED, Machine, Pod
 from zoorik.kubernetes.placement import (
     HOSTNAME,
     OS_LABEL,
@@ -29,14 +30,12 @@ from zoorik.kubernetes.placement import (
     bound_to_one_node,
     empty_room,
     fits_machine,
-    machine_labels,
     pod_request,
     pool_overhead,
     requests_of,
     requirement_holds,
     selects_namespaces_by_label,
     term_of,
-    type_labels,
 )
 
 NONE = Overhead({}, frozenset())
@@ -116,21 +115,52 @@ class FitTest(unittest.TestCase):
 
     def test_attach_limits_count_each_volume_once(self) -> None:
         """A driver that attaches one volume takes a pod whose volume is already attached, and no other."""
-        target = machine("m1", attach={"disk.csi.azure.com": 1})
-        shared = PersistentVolume("pv-one", "disk.csi.azure.com", None, None, False)
-        room = Room(dict(target.allocatable), set(), {"disk.csi.azure.com": {"pv-one"}})
-        self.assertTrue(fits_machine(placed(api_pod("a"), "m1", volumes=(shared,)), target, room))
-        other = PersistentVolume("pv-two", "disk.csi.azure.com", None, None, False)
-        self.assertFalse(fits_machine(placed(api_pod("b"), "m1", volumes=(other,)), target, room))
+        target = machine("m1", attach={AZURE_DISK: 1})
+        room = Room(dict(target.allocatable), set(), {AZURE_DISK: {"pv-one"}})
+        self.assertTrue(fits_machine(placed(api_pod("a"), "m1", volumes=(disk("pv-one"),)), target, room))
+        self.assertFalse(fits_machine(placed(api_pod("b"), "m1", volumes=(disk("pv-two"),)), target, room))
 
     def test_an_attach_limit_never_refuses_a_pod_that_adds_no_volume(self) -> None:
         """A machine with more disks than its limit takes a pod with none, or with a disk it has, but no new disk."""
-        disks = [PersistentVolume(f"pv-{number}", "disk.csi.azure.com", None, None, False) for number in range(3)]
-        target = machine("m1", attach={"disk.csi.azure.com": 1})
-        room = Room(dict(target.allocatable), set(), {"disk.csi.azure.com": {"pv-0", "pv-1"}})
+        disks = [disk(f"pv-{number}") for number in range(3)]
+        target = machine("m1", attach={AZURE_DISK: 1})
+        room = Room(dict(target.allocatable), set(), {AZURE_DISK: {"pv-0", "pv-1"}})
         self.assertTrue(fits_machine(placed(api_pod("web"), "m1"), target, room))
         self.assertTrue(fits_machine(placed(api_pod("reader"), "m1", volumes=(disks[0],)), target, room))
         self.assertFalse(fits_machine(placed(api_pod("db"), "m1", volumes=(disks[2],)), target, room))
+
+    def test_a_machine_takes_only_volumes_of_the_drivers_it_has(self) -> None:
+        """A machine with one block-storage driver takes no volume of the other's; one with no limit takes any number.
+
+        A volume no CSI driver serves, such as NFS, goes anywhere.
+        """
+        target = machine("m1", attach={"ebs.csi.eks.amazonaws.com": 27, "efs.csi.aws.com": UNBOUNDED})
+        drivers = {"ebs.csi.eks.amazonaws.com": True, EBS: False, "efs.csi.aws.com": True, None: True}
+        for driver, expected in drivers.items():
+            with self.subTest(driver):
+                volumes = tuple(PersistentVolume(f"pv-{n}", driver, None, None, False) for n in range(2))
+                self.assertEqual(fits(placed(api_pod("a"), "m1", volumes=volumes), target), expected)
+        self.assertTrue(fits(placed(api_pod("b"), "m1"), machine("m2")))
+
+    def test_a_machine_takes_only_the_kinds_of_disk_it_gives(self) -> None:
+        """A premium disk needs a machine that takes premium disks, and Ultra Disk one that takes both."""
+        disks = {
+            "standard": disk("pv", "StandardSSD_LRS"),
+            "premium": disk("pv", "Premium_LRS"),
+            "ultra": disk("pv", "UltraSSD_LRS"),
+        }
+        takes = {"nothing": (), PREMIUM: (PREMIUM,), ULTRA: (PREMIUM, ULTRA)}
+        found = [
+            (kind, given)
+            for kind, volume in disks.items()
+            for given, gives in takes.items()
+            if fits(
+                placed(api_pod("a"), "m1", volumes=(volume,)),
+                machine("m1", attach={AZURE_DISK: 1}, gives=frozenset(gives)),
+            )
+        ]
+        standard = [("standard", "nothing"), ("standard", PREMIUM), ("standard", ULTRA)]
+        self.assertEqual(found, [*standard, ("premium", PREMIUM), ("premium", ULTRA), ("ultra", ULTRA)])
 
     def test_the_node_selector_must_match(self) -> None:
         """A pod that selects a label goes only where the label has that value."""
@@ -172,8 +202,8 @@ class FitTest(unittest.TestCase):
         """A volume bound to a zone keeps its pod in that zone."""
         zone = NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("zone-1",)),), ())
         pod = placed(api_pod("a"), "m1", volumes=(PersistentVolume("pv", "disk.csi.azure.com", None, (zone,), False),))
-        self.assertTrue(fits(pod, machine("m1", "zone-1")))
-        self.assertFalse(fits(pod, machine("m2", "zone-2")))
+        self.assertTrue(fits(pod, machine("m1", "zone-1", attach={AZURE_DISK: 1})))
+        self.assertFalse(fits(pod, machine("m2", "zone-2", attach={AZURE_DISK: 1})))
 
     def test_host_ports_must_be_free(self) -> None:
         """A port another pod took on the machine keeps a pod that takes it too off the machine."""
@@ -305,20 +335,19 @@ class PodAffinityTest(unittest.TestCase):
         empty = api_pod("app-2", affinity=(term(WEB, namespace_selector=LabelSelector({}, ())),))
         self.assertFalse(selects_namespaces_by_label(empty))
 
+    def test_a_pod_whose_anti_affinity_selects_namespaces_by_label_may_move(self) -> None:
+        """Its term counts web in any namespace, which only keeps it off more machines: it may go to m2, not to m1."""
+        selector = LabelSelector({"team": "one"}, ())
+        owner = api_pod("app-1", anti_affinity=(term(WEB, namespace_selector=selector),))
+        self.assertFalse(selects_namespaces_by_label(owner))
+        machines = [machine("m1"), machine("m2")]
+        other = replace(api_pod("web-1", labels={"app": "web"}), namespace="other")
+        made = board(machines, [placed(other, "m1")])
+        self.assertEqual(allowed(made, placed(owner, "m1"), machines), ["m2"])
+
 
 class MachineTest(unittest.TestCase):
-    """Machine labels, overhead, and what binds a volume to one node."""
-
-    def test_a_machine_shows_its_types_labels_as_its_lines_nodes_show_them(self) -> None:
-        """A type label every node of the line shows stays; one they show apart names no one value."""
-        nodes = [
-            {"node.kubernetes.io/instance-type": "Standard_D4s_v5", "feature.node.kubernetes.io/cpu-avx": "true"},
-            {"node.kubernetes.io/instance-type": "Standard_D4s_v5", "feature.node.kubernetes.io/cpu-avx": "false"},
-        ]
-        shared = type_labels(nodes)
-        self.assertEqual(shared, {"node.kubernetes.io/instance-type": "Standard_D4s_v5"})
-        own = {HOSTNAME: "m1", "feature.node.kubernetes.io/cpu-avx": "true", "tier": "db"}
-        self.assertEqual(machine_labels(own, shared), {HOSTNAME: "m1", "tier": "db", **shared})
+    """A pool's overhead, and what binds a volume to one node."""
 
     def test_a_pools_overhead_is_each_daemon_set_once_and_its_largest_static_pods(self) -> None:
         """Two pods of one DaemonSet count once, at the larger; the larger static total counts; each holds a slot."""

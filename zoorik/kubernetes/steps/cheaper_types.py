@@ -26,11 +26,11 @@ from typing import AbstractSet, Dict, FrozenSet, List, Mapping, Optional, Sequen
 
 from zoorik.cloud.keys import AZURE
 from zoorik.format import half_up
-from zoorik.kubectl.objects import HostPort, PersistentVolume, Taint
+from zoorik.kubectl.objects import HostPort, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.allocatable import EPHEMERAL_STORAGE, ClusterNodes, TypeRoom, machine_model
-from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType
+from zoorik.kubernetes.catalogue import PREMIUM, ULTRA, MachineType
 from zoorik.kubernetes.collect import AGENT_POOL, AGENT_POOL_LABEL, MODE_LABEL, NODE_GROUP, NODE_GROUP_LABEL, TYPE_LABEL
 from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Machine, Pod, Pool, Rate, Resources
 from zoorik.kubernetes.packing import Job, largest_share, pack
@@ -39,7 +39,9 @@ from zoorik.kubernetes.placement import (
     HOSTNAME,
     Overhead,
     Placed,
+    Room,
     added,
+    attach_fits,
     demand_of,
     empty_room,
     host_ports,
@@ -63,9 +65,6 @@ ONE_TYPE_KINDS = (AGENT_POOL, NODE_GROUP)
 NAME_LABELS = ("agentpool", AGENT_POOL_LABEL, NODE_GROUP_LABEL)
 USER_MODE = "user"
 BETA_TYPE_LABEL = "beta.kubernetes.io/instance-type"
-# The Azure disk tiers that need a size with PremiumIO, as a volume names them in lowercase; Ultra Disk needs more.
-PREMIUM_TIERS = frozenset({"premium_lrs", "premium_zrs", "premiumv2_lrs", "ultrassd_lrs"})
-ULTRA_TIER = "ultrassd_lrs"
 # AKS refuses a node size below 2 vCPUs and 4 GiB.
 AKS_MIN_VCPUS = 2
 AKS_MIN_MEMORY_MIB = 4096
@@ -94,6 +93,8 @@ class Candidate:
 
     kind: MachineType
     room: TypeRoom
+    # The kinds of Azure disk it takes.
+    gives: FrozenSet[str]
 
 
 @dataclass(frozen=True)
@@ -118,12 +119,11 @@ class Plan:
 
 @dataclass(frozen=True)
 class Needs:
-    """What a pool's new machines must have: an architecture, its zones, premium disks, Ultra Disk, the AKS minimum."""
+    """What a pool's new machines must have: an architecture, its zones, its kinds of Azure disk, the AKS minimum."""
 
     architectures: FrozenSet[str]
     zones: FrozenSet[str]
-    premium: bool
-    ultra: bool
+    disks: FrozenSet[str]
     aks: bool
 
 
@@ -171,27 +171,13 @@ def searchable(state: ClusterState) -> Tuple[Searchable, ...]:
     return tuple(found)
 
 
-def premium(volume: PersistentVolume) -> bool:
-    """Tell whether a volume is an Azure disk of a premium tier; an in-tree azureDisk, which names no tier, counts."""
-    if volume.driver != AZURE_DISK:
-        return False
-    return volume.in_tree or (volume.tier is not None and volume.tier.lower() in PREMIUM_TIERS)
-
-
-def ultra(volume: PersistentVolume) -> bool:
-    """Tell whether a volume is an Ultra Disk."""
-    return volume.driver == AZURE_DISK and volume.tier is not None and volume.tier.lower() == ULTRA_TIER
-
-
 def needs_of(cluster: ClusterNodes, pool: Pool) -> Needs:
     """Give what a pool's new machines must have for its pods."""
     machines = pool_machines(cluster.state, pool)
-    volumes = [volume for pod in pool_pods(cluster.state, pool) for volume in pod.volumes]
     return Needs(
         architectures=frozenset(machine.labels[ARCH_LABEL] for machine in machines if ARCH_LABEL in machine.labels),
         zones=frozenset(machine.zone for machine in machines),
-        premium=any(premium(volume) for volume in volumes),
-        ultra=any(ultra(volume) for volume in volumes),
+        disks=frozenset(kind for pod in pool_pods(cluster.state, pool) for kind in pod.needs),
         aks=cluster.cloud == AZURE,
     )
 
@@ -204,7 +190,7 @@ def offered(kind: MachineType, needs: Needs, zonal: FrozenSet[str]) -> bool:
     for zone in needs.zones:
         if not (zone in kind.zones if zone in zonal else kind.regional):
             return False
-        if needs.ultra and not (zone in kind.ultra_zones if zone in zonal else kind.ultra_regional):
+        if ULTRA in needs.disks and not (zone in kind.ultra_zones if zone in zonal else kind.ultra_regional):
             return False
     return True
 
@@ -215,7 +201,7 @@ def candidate(kind: MachineType, needs: Needs, zonal: FrozenSet[str]) -> bool:
         return False
     if needs.aks and (kind.vcpus < AKS_MIN_VCPUS or kind.memory_mib < AKS_MIN_MEMORY_MIB):
         return False
-    if needs.premium and not kind.premium_io:
+    if PREMIUM in needs.disks and not kind.premium_io:
         return False
     return offered(kind, needs, zonal)
 
@@ -265,7 +251,7 @@ def plans(
             for kind in sorted(types.values(), key=lambda kind: kind.name)
             if candidate(kind, needs, zonal)
         ]
-        candidates = tuple(Candidate(kind, room) for kind, room in rooms if room is not None)
+        candidates = tuple(Candidate(kind, room, kind.gives | needs.disks) for kind, room in rooms if room is not None)
         found[pool.id] = Plan(candidates, zones_of(cluster.state, pool), each.capacity, pool.kind in ONE_TYPE_KINDS)
     return found
 
@@ -282,6 +268,7 @@ class Offer:
     rate: Rate
     allocatable: Resources
     attach: Mapping[str, int]
+    gives: FrozenSet[str]
 
 
 @dataclass(frozen=True)
@@ -345,14 +332,14 @@ class CheaperTypes:
 def covers(offer: Offer, other: Offer) -> bool:
     """Tell whether an offer gives at least what another does at no higher price.
 
-    That is the same architecture, at least as much of each resource the other gives, and no CSI driver limited to
-    fewer attach slots than the other allows.
+    That is the same architecture, and at least as much of each resource and as many of each CSI driver's attach slots
+    as the other gives.
     """
     return (
         offer.architecture == other.architecture
         and offer.rate.month <= other.rate.month
         and all(offer.allocatable.get(key, 0) >= amount for key, amount in other.allocatable.items())
-        and all(driver in other.attach and other.attach[driver] <= limit for driver, limit in offer.attach.items())
+        and all(offer.attach.get(driver, 0) >= limit for driver, limit in other.attach.items())
     )
 
 
@@ -385,8 +372,8 @@ def counts_of(machines: Sequence[Machine]) -> Counts:
 
 def fits_new(pod: Pod, offer: Offer, room: Resources) -> bool:
     """Tell whether a pod's request and volumes fit an empty machine of the offer."""
-    return all(amount <= room.get(resource, 0) for resource, amount in pod.request.items()) and all(
-        sum(1 for volume in pod.volumes if volume.driver == driver) <= limit for driver, limit in offer.attach.items()
+    return all(amount <= room.get(resource, 0) for resource, amount in pod.request.items()) and attach_fits(
+        pod.volumes, offer.attach, Room({}, set())
     )
 
 
@@ -666,6 +653,7 @@ class PoolSearch:
                         taints=zone.taints,
                         allocatable=offer.allocatable,
                         attach=offer.attach,
+                        gives=offer.gives,
                         # A new pool runs in User mode.
                         system=self._minimum > 0 and target == self._pool.id,
                         rate=offer.rate,

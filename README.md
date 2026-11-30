@@ -62,10 +62,10 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
 
 In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges and HorizontalPodAutoscalers. It keeps only these fields:
 - **nodes:** name, labels, provider id, taints, capacity, allocatable and kubelet version;
-- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
+- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), whether it has a device claim, the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
 - **ReplicaSets and Jobs:** name, namespace and controller;
-- **volume claims and volumes:** names, the claim's namespace and volume, the volume's node affinity, CSI driver and disk type;
-- **CSINodes:** each driver's attach limit;
+- **volume claims and volumes:** names, the claim's namespace and volume, the volume's zone and region labels, node affinity, CSI driver and disk type;
+- **CSINodes:** each node's CSI drivers and their attach limits;
 - **LimitRanges:** namespace, type, min, max and maxLimitRequestRatio;
 - **HorizontalPodAutoscalers:** namespace, and the kind and name of the object each one scales.
 
@@ -245,9 +245,10 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 
 **Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead. These pods keep their machines:
 - a pod with no controller, since nothing would recreate it;
+- a pod with a device claim, such as one for a GPU;
 - a pod whose volume is bound to its node;
 - a pod whose volume claim is not bound to a volume the run read, which is every pod with a volume claim where the cluster's volumes can't be read. Its machine takes no more volumes than the run knows on it today, since the slots the unknown one takes can't be known;
-- a pod whose required affinity selects namespaces by label.
+- a pod whose required pod affinity selects namespaces by label.
 
 **Step 1, smaller pods.**
 - Each container's request becomes its peak use × 1.3, at least 10m CPU and 32 MiB of memory.
@@ -261,7 +262,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - The machines don't change in this step, so it saves nothing on its own: its saving shows in step 2.
 
 **Step 2, spare machines.** Each pool's pods are packed onto as few of today's machines as hold them, keeping the machines that give the most room for their price.
-- A pod goes only where Kubernetes would let it run: every resource it requests, its CSI drivers' attach limits, its node selector and required node affinity, taints with the NoSchedule and NoExecute effects against its tolerations, topology spread with DoNotSchedule, required pod affinity and anti-affinity in both directions, host ports, the machine's operating system, CPU architecture and type labels, and its volumes' node affinity.
+- A pod goes only where Kubernetes would let it run: every resource it requests, its volumes' CSI drivers, their attach limits and their kinds of Azure disk (premium disks, Ultra Disk), its node selector and required node affinity, taints with the NoSchedule and NoExecute effects against its tolerations, topology spread with DoNotSchedule, required pod affinity and anti-affinity in both directions, host ports, the machine's operating system, CPU architecture and type labels, and its volumes' node affinity and zone and region labels.
 - A pool with a machine that has no list price takes no part.
 - A packing that needs as many machines as today is not applied.
 - An AKS system pool keeps at least 1 machine. Any other pool may reach 0. The autoscaler's minimum is not kept.

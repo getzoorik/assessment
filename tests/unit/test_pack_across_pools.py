@@ -5,10 +5,11 @@ from collections import Counter
 from dataclasses import replace
 from typing import Any, Dict
 
-from tests.unit.fleet import GIB, TYPE, api_pod, machine, placed, pool, state, taint
+from tests.unit.fleet import GIB, TYPE, api_pod, disk, machine, placed, pool, state, taint
 from tests.unit.test_cheaper_types import D8S, offer, search_of
 from zoorik.kubectl.objects import NodeSelectorTerm, PersistentVolume, Requirement, Toleration
 from zoorik.kubernetes.assessment import line_results
+from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM
 from zoorik.kubernetes.collect import NODE_GROUP, TYPE_LABEL
 from zoorik.kubernetes.model import ClusterState, Machine, Pod
 from zoorik.kubernetes.placement import ARCH_LABEL, ZONE_LABEL
@@ -119,22 +120,33 @@ class BlockedMoveTest(unittest.TestCase):
         zone 2, where p has no machine; or p runs arm64 and q-1 amd64.
         """
         zone_2 = NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("zone-2",)),), ())
-        volume = PersistentVolume("pv-q", "disk.csi.azure.com", None, (zone_2,), False)
+        volume = PersistentVolume("pv-q", AZURE_DISK, None, (zone_2,), False)
         dedicated = taint("dedicated", value="p")
         tolerates = (Toleration("dedicated", "Equal", "p", "NoSchedule"),)
         p1, q1 = machine("p1", pool=CHEAP.id, hourly=0.1), machine("q1", pool=DEAR.id)
         team, tainted = replace(q1, labels={**q1.labels, "team": "q"}), replace(p1, taints=(dedicated,))
-        zoned, arm = machine("q1", "zone-2", DEAR.id), replace(p1, labels={**p1.labels, ARCH_LABEL: "arm64"})
+        zoned = machine("q1", "zone-2", DEAR.id, attach={AZURE_DISK: 8})
+        with_driver, arm = replace(p1, attach=zoned.attach), replace(p1, labels={**p1.labels, ARCH_LABEL: "arm64"})
         cases = {
             "selector": (p1, team, on("p-1", p1, {}), on("q-1", team, {"node_selector": {"team": "q"}})),
             "taint": (tainted, q1, on("p-1", tainted, {"tolerations": tolerates}), on("q-1", q1, {})),
-            "zone-bound volume": (p1, zoned, on("p-1", p1, {}), on("q-1", zoned, {}, volumes=(volume,))),
+            "zone-bound volume": (with_driver, zoned, on("p-1", p1, {}), on("q-1", zoned, {}, volumes=(volume,))),
             "architecture": (arm, q1, on("p-1", arm, {}, arch="arm64"), on("q-1", q1, {})),
         }
         for name, (p_machine, q_machine, p_pod, q_pod) in cases.items():
             with self.subTest(name):
                 before = state([CHEAP, DEAR], [p_machine, q_machine], [p_pod, q_pod])
                 self.assertEqual(PackAcrossPools().apply(before), before)
+
+    def test_a_premium_disk_moves_only_to_a_machine_that_takes_premium_disks(self) -> None:
+        """q-1's Premium SSD keeps it off p's size at $0.10, which takes none: $73 + $146 = $219 stays, else $73."""
+        volume = disk("pv-q", "Premium_LRS")
+        for gives, expected in ((frozenset(), 219), (frozenset({PREMIUM}), 73)):
+            with self.subTest(gives):
+                p1 = machine("p1", pool=CHEAP.id, hourly=0.1, attach={AZURE_DISK: 8}, gives=gives)
+                q1 = machine("q1", pool=DEAR.id, attach={AZURE_DISK: 8}, gives=frozenset({PREMIUM}))
+                before = state([CHEAP, DEAR], [p1, q1], [on("p-1", p1, {}), on("q-1", q1, {}, volumes=(volume,))])
+                self.assertEqual((month(before), month(PackAcrossPools().apply(before))), (219, expected))
 
     def test_a_pod_that_selects_a_type_label_moves_only_to_that_type(self) -> None:
         """q-1 selects D: it moves to r's D machine at $0.15, not to p's E at $0.10, and q's machine goes."""

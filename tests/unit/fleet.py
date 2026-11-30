@@ -10,6 +10,7 @@ from typing import Any, Mapping, Optional, Sequence, Tuple
 from zoorik.kubectl.objects import Container, NodeSelectorTerm, OwnerRef, PersistentVolume, Requirement, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import MEBIBYTE, ContainerKey, Peak
+from zoorik.kubernetes.catalogue import AZURE_DISK, disk_needs
 from zoorik.kubernetes.model import ClusterState, Machine, Pod, Pool, Rate, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL, pod_request, requests_of
 from zoorik.pricing.machines import Capacity
@@ -46,6 +47,7 @@ def api_pod(
         tolerations=(),
         spread=(),
         claims=(),
+        device_claims=False,
     )
     return replace(pod, **changes)
 
@@ -57,7 +59,10 @@ def placed(
     workload: Optional[Workload] = None,
     **changes: Any,
 ) -> Pod:
-    """Place a pod on a node of pool, its workload its controller's unless given, its request as the scheduler's."""
+    """Place a pod on a node of pool, its workload its controller's unless given, its request as the scheduler's.
+
+    It needs the kinds of disk its volumes are.
+    """
     pod = Pod(
         source=replace(source, node=node),
         workload=controller_of(source) if workload is None else workload,
@@ -65,6 +70,7 @@ def placed(
         pool=pool,
         request=pod_request(source, requests_of(source), source.requests),
         volumes=(),
+        needs=disk_needs(changes.get("volumes", ())),
         os="linux",
         arch="amd64",
         stays=None,
@@ -105,6 +111,7 @@ def machine(
         taints=(),
         allocatable={"cpu": 4000, "memory": 16 * GIB, "pods": 110},
         attach={},
+        gives=frozenset(),
         system=False,
         rate=None if hourly is None else Rate(hourly),
     )
@@ -124,6 +131,11 @@ def state(pools: Sequence[Pool], machines: Sequence[Machine], pods: Sequence[Pod
 def peaks(pods: Sequence[Pod], cpu: int, memory: int, container: str = "app") -> Mapping[ContainerKey, Peak]:
     """Give each pod's container one peak: cpu in millicores and memory in bytes."""
     return {ContainerKey(pod.source.namespace, pod.source.name, container): Peak(cpu, memory) for pod in pods}
+
+
+def disk(name: str, tier: Optional[str] = None, in_tree: bool = False) -> PersistentVolume:
+    """Make an Azure disk of a tier, in any zone."""
+    return PersistentVolume(name, AZURE_DISK, tier, None, in_tree)
 
 
 def local_volume(name: str, node: str) -> PersistentVolume:

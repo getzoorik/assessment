@@ -23,16 +23,19 @@ from zoorik.kubectl.objects import (
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import ContainerKey, Peak, Usage
 from zoorik.kubernetes.assessment import line_order
+from zoorik.kubernetes.catalogue import PREMIUM
 from zoorik.kubernetes.collect import (
+    DEVICE_CLAIM,
     LOCAL_VOLUME,
     NAMESPACES_BY_LABEL,
     NO_CONTROLLER,
     VOLUME_UNKNOWN,
     Collected,
     collect,
+    stays,
     unmarked,
 )
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Rate, Workload, line_of
+from zoorik.kubernetes.model import UNBOUNDED, ClusterId, ClusterRead, ClusterState, Rate, Workload, line_of
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.steps import Pipeline, Step
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
@@ -43,6 +46,7 @@ AKS_CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
 EKS_CLUSTER = ClusterId(AWS, "123456789012", "eu-west-1", "cluster-two")
 TYPE_LABEL = "node.kubernetes.io/instance-type"
 DISK = "disk.csi.azure.com"
+FILES = {"file.csi.azure.com": UNBOUNDED}
 NO_VOLUMES = Storage((), (), (), None)
 
 
@@ -346,8 +350,8 @@ class PoolsTest(unittest.TestCase):
         )
         self.assertEqual([machine.rate for machine in collected.state.machines], [None, None])
 
-    def test_a_machine_has_its_zone_type_labels_and_attach_limits(self) -> None:
-        """The zone and labels come from the node; the attach limits from its CSINode's drivers that give one."""
+    def test_a_machine_has_its_zone_labels_and_attach_limits(self) -> None:
+        """The zone and labels come from the node; the drivers from its CSINode, with their limits or no limit."""
         labelled = node(
             "aks-db-0",
             {
@@ -361,8 +365,21 @@ class PoolsTest(unittest.TestCase):
         made = collected.state.machines[0]
         self.assertEqual(
             (made.zone, made.attach, made.labels["kubernetes.azure.com/accelerator"]),
-            ("zone-2", {"disk.csi.azure.com": 8}, "nvidia"),
+            ("zone-2", {"disk.csi.azure.com": 8, "file.csi.azure.com": UNBOUNDED}, "nvidia"),
         )
+
+    def test_a_node_with_no_csinode_has_no_driver(self) -> None:
+        """No volume a CSI driver serves could be mounted there."""
+        collected = collect(AKS_CLUSTER, aks_read([node("aks-db-0", {"kubernetes.azure.com/agentpool": "db"})]))
+        self.assertEqual([machine.attach for machine in collected.state.machines], [{}])
+
+    def test_a_machine_has_its_own_labels_whatever_the_rest_of_its_line_has(self) -> None:
+        """Of two machines of one line, one shows a feature of the processor and the other none: each keeps its own."""
+        feature = "feature.node.kubernetes.io/cpu-avx"
+        pool = {"kubernetes.azure.com/agentpool": "db"}
+        nodes = [node("aks-db-0", {**pool, feature: "true"}), node("aks-db-1", pool)]
+        made = collect(AKS_CLUSTER, aks_read(nodes)).state.machines
+        self.assertEqual([machine.labels for machine in made], [each.labels for each in nodes])
 
 
 class PodsTest(unittest.TestCase):
@@ -439,12 +456,62 @@ class PodsTest(unittest.TestCase):
             PersistentVolumeClaim("shop", "data-cache-0", "pv-zonal"),
         )
         collected = self.collected(pods, storage=Storage(claims, (local, zonal), (), None))
-        stays = {pod.source.name: pod.stays for pod in collected.state.pods}
         self.assertEqual(
-            stays, {"db-0": LOCAL_VOLUME, "db-1": VOLUME_UNKNOWN, "cache-0": None, "app-1": NAMESPACES_BY_LABEL}
+            {pod.source.name: pod.stays for pod in collected.state.pods},
+            {"db-0": LOCAL_VOLUME, "db-1": VOLUME_UNKNOWN, "cache-0": None, "app-1": NAMESPACES_BY_LABEL},
         )
         cache = next(pod for pod in collected.state.pods if pod.source.name == "cache-0")
-        self.assertEqual(cache.volumes, (zonal,))
+        self.assertEqual((cache.volumes, cache.needs), ((zonal,), {PREMIUM}))
+
+    def test_a_pod_with_no_controller_gives_what_else_keeps_it_first(self) -> None:
+        """A bare pod with a device claim, and one with a local volume, stay for those; one with neither for itself."""
+        self.assertEqual(
+            (VOLUME_UNKNOWN, LOCAL_VOLUME, NAMESPACES_BY_LABEL, DEVICE_CLAIM, NO_CONTROLLER),
+            (
+                "its volume claim is not bound to a volume the run read",
+                "its volume is bound to its node",
+                "its required affinity selects namespaces by label",
+                "its device claim is bound to its node",
+                "nothing would recreate it",
+            ),
+        )
+        by_label = AffinityTerm(None, (), LabelSelector({"team": "one"}, ()), HOSTNAME, (), ())
+        on_node = NodeSelectorTerm((Requirement(HOSTNAME, "In", ("aks-apps-0",)),), ())
+        local = PersistentVolume("pv-local", None, None, (on_node,), False)
+        everything = api_pod("debug", controller=None, claims=("data",), affinity=(by_label,), device_claims=True)
+        on_local = replace(everything, claims=("local",))
+        without_volumes = replace(everything, claims=())
+        without_terms = replace(without_volumes, affinity=())
+        cases = (
+            (everything, (None, local), VOLUME_UNKNOWN),
+            (on_local, (local,), LOCAL_VOLUME),
+            (without_volumes, (), NAMESPACES_BY_LABEL),
+            (without_terms, (), DEVICE_CLAIM),
+            (replace(without_terms, device_claims=False), (), NO_CONTROLLER),
+            (api_pod("train-1", device_claims=True), (), DEVICE_CLAIM),
+            (api_pod("web-1"), (), None),
+        )
+        self.assertEqual([stays(pod, bound) for pod, bound, _ in cases], [expected for _, _, expected in cases])
+
+    def test_a_machine_takes_the_kinds_of_disk_a_pod_on_a_machine_of_its_pool_and_type_uses(self) -> None:
+        """db-0's Premium SSD on one of two machines shows that both take premium disks; not that apps's does."""
+        nodes = [
+            node(name, {"kubernetes.azure.com/agentpool": pool})
+            for name, pool in (("aks-db-0", "db"), ("aks-db-1", "db"), ("aks-apps-0", "apps"))
+        ]
+        nodes.append(node("aks-db-2", {"kubernetes.azure.com/agentpool": "db", TYPE_LABEL: "m5.large"}))
+        storage = Storage(
+            (PersistentVolumeClaim("shop", "data-db-0", "pv"),),
+            (PersistentVolume("pv", DISK, "Premium_LRS", None, False),),
+            (),
+            None,
+        )
+        pods = [api_pod("db-0", claims=("data-db-0",), node="aks-db-0"), api_pod("web-0", node="aks-apps-0")]
+        made = collect(AKS_CLUSTER, aks_read(nodes, pods, storage=storage)).state.machines
+        self.assertEqual(
+            {machine.name: machine.gives for machine in made},
+            {"aks-apps-0": set(), "aks-db-0": {PREMIUM}, "aks-db-1": {PREMIUM}, "aks-db-2": set()},
+        )
 
     def test_a_claim_bound_to_no_volume_read_holds_its_machine_to_the_volumes_known_on_it(self) -> None:
         """Two machines take three disks each, and each runs a db pod with two. Neither takes all four: $292 to $292.
@@ -466,7 +533,7 @@ class PodsTest(unittest.TestCase):
             api_pod("web-0", node="node-1"),
         ]
         state = self.with_disks(pods, "data-0-cache-0")
-        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 1}, {DISK: 3}])
+        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 1, **FILES}, {DISK: 3, **FILES}])
         self.assertEqual(figures(state, SpareMachines()), [(292, 146)])
 
     def test_only_the_disks_of_pods_that_move_count_as_known(self) -> None:
@@ -476,15 +543,17 @@ class PodsTest(unittest.TestCase):
             api_pod("agent-0", claims=("data-0-agent-0",), controller=("DaemonSet", "agent"), node="node-0"),
         ]
         state = self.with_disks(pods, "data-0-debug")
-        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 1}, {DISK: 3}])
+        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 1, **FILES}, {DISK: 3, **FILES}])
         debug = next(pod for pod in state.pods if pod.source.name == "debug")
-        self.assertEqual((debug.stays, [volume.name for volume in debug.volumes]), (NO_CONTROLLER, ["pv-data-1-debug"]))
+        self.assertEqual(
+            (debug.stays, [volume.name for volume in debug.volumes]), (VOLUME_UNKNOWN, ["pv-data-1-debug"])
+        )
 
     def test_a_machine_held_to_its_known_volumes_keeps_its_drivers_limit(self) -> None:
         """node-0 has four known disks, though its driver now takes three, and one unknown: it takes three."""
         pods = [self.db("db-0", "node-0"), self.db("db-1", "node-0"), self.db("db-2", "node-0")]
         state = self.with_disks([*pods[:2], replace(pods[2], claims=("data-0-db-2",))], "data-0-db-2")
-        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 3}, {DISK: 3}])
+        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 3, **FILES}] * 2)
 
     def test_pending_pods_and_pods_on_nodes_that_are_not_machines_are_left_out(self) -> None:
         """A pod not placed yet holds no machine, nor does one on a Fargate node."""

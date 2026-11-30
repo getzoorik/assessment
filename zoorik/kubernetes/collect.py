@@ -18,9 +18,11 @@ from zoorik.cloud.keys import AWS
 from zoorik.kubectl.objects import CsiNode, Node, OwnerRef, PersistentVolume
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
+from zoorik.kubernetes.catalogue import disk_needs
 from zoorik.kubernetes.model import (
     MEMORY,
     PODS,
+    UNBOUNDED,
     ClusterId,
     ClusterRead,
     ClusterState,
@@ -35,11 +37,9 @@ from zoorik.kubernetes.placement import (
     OS_LABEL,
     ZONE_LABEL,
     bound_to_one_node,
-    machine_labels,
     pod_request,
     requests_of,
     selects_namespaces_by_label,
-    type_labels,
 )
 from zoorik.pricing.machines import Capacity
 
@@ -91,6 +91,7 @@ NO_CONTROLLER = "nothing would recreate it"
 LOCAL_VOLUME = "its volume is bound to its node"
 VOLUME_UNKNOWN = "its volume claim is not bound to a volume the run read"
 NAMESPACES_BY_LABEL = "its required affinity selects namespaces by label"
+DEVICE_CLAIM = "its device claim is bound to its node"
 
 
 @dataclass(frozen=True)
@@ -240,9 +241,10 @@ def line_note(membership: Membership, machine_type: Optional[str], oses: Sequenc
 
 
 def attach_counts(csi_nodes: Sequence[CsiNode]) -> Dict[str, Dict[str, int]]:
-    """Give how many volumes each CSI driver that gives a count can attach to each node, by the node's name."""
+    """Give how many volumes each CSI driver of a node can attach there, by the node's name."""
     return {
-        csi.name: {driver: count for driver, count in csi.drivers.items() if count is not None} for csi in csi_nodes
+        csi.name: {driver: UNBOUNDED if count is None else count for driver, count in csi.drivers.items()}
+        for csi in csi_nodes
     }
 
 
@@ -263,7 +265,6 @@ def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Mac
         membership = members[0][1]
         note = line_note(membership, machine_type, [node.labels.get(OS_LABEL) for node, _ in members])
         pools.setdefault(pool, Pool(pool, membership.name, membership.kind))
-        shared = type_labels([node.labels for node, _ in members])
         machines.extend(
             Machine(
                 name=node.name,
@@ -271,10 +272,11 @@ def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Mac
                 machine_type=machine_type,
                 capacity=capacity,
                 zone=node.labels.get(ZONE_LABEL, ""),
-                labels=machine_labels(node.labels, shared),
+                labels=node.labels,
                 taints=node.taints,
                 allocatable=node.allocatable,
                 attach=attach.get(node.name, {}),
+                gives=frozenset(),
                 system=pool in system,
                 note=note,
             )
@@ -306,15 +308,15 @@ def volumes_of(
 
 def stays(pod: ApiPod, bound: Sequence[Optional[PersistentVolume]]) -> Optional[str]:
     """Say why a pod stays on its node, by what its claims are bound to; None for a pod that may move."""
-    if pod.controller is None:
-        return NO_CONTROLLER
     if None in bound:
         return VOLUME_UNKNOWN
     if any(volume is not None and bound_to_one_node(volume) for volume in bound):
         return LOCAL_VOLUME
     if selects_namespaces_by_label(pod):
         return NAMESPACES_BY_LABEL
-    return None
+    if pod.device_claims:
+        return DEVICE_CLAIM
+    return NO_CONTROLLER if pod.controller is None else None
 
 
 def known_slots(machine: Machine, pods: Sequence[Pod]) -> Machine:
@@ -322,7 +324,19 @@ def known_slots(machine: Machine, pods: Sequence[Pod]) -> Machine:
     on_it = (pod for pod in pods if pod.node == machine.name and not pod.overhead)
     known = {volume.name: volume.driver for pod in on_it for volume in pod.volumes}
     taken = Counter(known.values())
-    return replace(machine, attach={driver: min(limit, taken[driver]) for driver, limit in machine.attach.items()})
+    attach = {
+        driver: limit if limit == UNBOUNDED else min(limit, taken[driver]) for driver, limit in machine.attach.items()
+    }
+    return replace(machine, attach=attach)
+
+
+def with_disks(machines: Sequence[Machine], pods: Sequence[Pod]) -> Tuple[Machine, ...]:
+    """Give machines with the kinds of Azure disk they take, as a pod on a machine of their pool and type shows."""
+    kinds = {machine.name: (machine.pool, machine.machine_type) for machine in machines}
+    used: Dict[Tuple[str, Optional[str]], Set[str]] = {}
+    for pod in pods:
+        used.setdefault(kinds[pod.node], set()).update(pod.needs)
+    return tuple(replace(machine, gives=frozenset(used.get(kinds[machine.name], ()))) for machine in machines)
 
 
 def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
@@ -344,6 +358,7 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
         bound = volumes_of(source, claims, volumes)
         if None in bound:
             unknown.add(machine.name)
+        known = tuple(volume for volume in bound if volume is not None)
         pods.append(
             Pod(
                 source=source,
@@ -351,7 +366,8 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
                 node=machine.name,
                 pool=machine.pool,
                 request=pod_request(source, requests_of(source), source.requests),
-                volumes=tuple(volume for volume in bound if volume is not None),
+                volumes=known,
+                needs=disk_needs(known),
                 os=machine.labels.get(OS_LABEL),
                 arch=machine.labels.get(ARCH_LABEL),
                 stays=stays(source, bound),
@@ -361,4 +377,5 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
         )
     machines = tuple(known_slots(each, pods) if each.name in unknown else each for each in machines)
     not_machines = sum(1 for node in snapshot.nodes if not_machine(cluster, node))
-    return Collected(ClusterState(pools, machines, tuple(sorted(pods, key=lambda pod: pod.key))), not_machines)
+    placed = tuple(sorted(pods, key=lambda pod: pod.key))
+    return Collected(ClusterState(pools, with_disks(machines, placed), placed), not_machines)

@@ -9,14 +9,18 @@ from dataclasses import replace
 from typing import Any, Mapping, Optional
 from unittest import mock
 
+from tests.unit.fleet import disk
 from zoorik.cloud.aws import AwsCli, InstanceType
 from zoorik.cloud.azure import AzureCli, ComputeSku, RegionSkus
+from zoorik.kubectl.objects import PersistentVolume
 from zoorik.kubernetes.catalogue import (
     AZURE_DISK,
     DATA_DISKS,
     EBS,
     OWN,
+    PREMIUM,
     SHARED,
+    ULTRA,
     AwsCatalogue,
     AzureCatalogue,
     EniPods,
@@ -25,6 +29,7 @@ from zoorik.kubernetes.catalogue import (
     aws_architecture,
     aws_type,
     azure_type,
+    disk_needs,
     ebs_slots,
 )
 
@@ -139,6 +144,30 @@ class AzureTypeTest(unittest.TestCase):
         found = AzureCatalogue(cli).types("sub-one", REGION)
         self.assertEqual(sorted(found), ["standard_d4s_v5"])
         cli.compute_skus.assert_called_once_with("sub-one", REGION)
+
+
+class DiskNeedsTest(unittest.TestCase):
+    """The kinds of Azure disk that not every size takes."""
+
+    def test_premium_tiers_in_any_case_and_in_tree_disks_need_a_size_that_takes_them(self) -> None:
+        """Ultra Disk needs both kinds; a standard disk, a disk with no tier and another driver's volume need none."""
+        tiers = {
+            "Premium_LRS": {PREMIUM},
+            "premium_zrs": {PREMIUM},
+            "PremiumV2_LRS": {PREMIUM},
+            "UltraSSD_LRS": {PREMIUM, ULTRA},
+            "StandardSSD_LRS": set(),
+            None: set(),
+        }
+        self.assertEqual({tier: disk_needs([disk("pv", tier)]) for tier in tiers}, tiers)
+        self.assertEqual(disk_needs([disk("pv", in_tree=True)]), {PREMIUM})
+        self.assertEqual(disk_needs([PersistentVolume("pv", EBS, "Premium_LRS", None, False)]), set())
+        self.assertEqual(disk_needs([disk("pv-1"), disk("pv-2", "Premium_LRS")]), {PREMIUM})
+
+    def test_a_size_with_premium_io_gives_premium_disks(self) -> None:
+        """Ultra Disk is a pool's setting, so no size gives it as it comes."""
+        kinds = [azure_type(REGION, size({**SIZE_CAPABILITIES, "PremiumIO": value})) for value in ("True", "False")]
+        self.assertEqual([each.gives for each in kinds if each is not None], [{PREMIUM}, set()])
 
 
 class AwsTypeTest(unittest.TestCase):

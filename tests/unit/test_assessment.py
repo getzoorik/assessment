@@ -1,11 +1,18 @@
-"""What the Kubernetes part prices a cluster's machines at."""
+"""What the Kubernetes part prices a cluster's machines at, and the kinds of disk their types take."""
 
 import unittest
 from typing import Dict
 
-from tests.unit.fleet import TYPE, machine, pool, state
+from tests.unit.fleet import TYPE, api_pod, disk, machine, pool, state
+from tests.unit.test_cheaper_types import kind
+from tests.unit.test_collect import TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AZURE
-from zoorik.kubernetes.assessment import Price, PriceKey, rated
+from zoorik.errors import AssessmentError
+from zoorik.kubectl.api import Storage
+from zoorik.kubectl.objects import CsiNode, PersistentVolumeClaim
+from zoorik.kubernetes.assessment import Price, PriceKey, Reading, assess, equipped, rated, types_of
+from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
+from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.model import ClusterId, Rate
 from zoorik.pricing.machines import Capacity
 
@@ -54,3 +61,54 @@ class RatedTest(unittest.TestCase):
             [(each.rate, each.note) for each in found.machines],
             [(None, NO_PRICE), (None, WINDOWS), (None, ""), (None, "")],
         )
+
+
+class EquippedTest(unittest.TestCase):
+    """equipped gives each machine the kinds of disk its type takes."""
+
+    def test_a_machine_takes_what_its_type_does_and_what_its_pods_use(self) -> None:
+        """A type with PremiumIO gives premium disks; a type without, one not listed and one unnamed give no more."""
+        types = {each.name.lower(): each for each in (kind(TYPE), kind(OTHER_TYPE, premium_io=False))}
+        machines = [
+            machine("m1", gives=frozenset({ULTRA})),
+            machine("m2", machine_type=OTHER_TYPE),
+            machine("m3", machine_type="Standard_E8s_v5", gives=frozenset({PREMIUM})),
+            machine("m4", machine_type=None),
+        ]
+        found = equipped(state([pool()], machines, []), types)
+        self.assertEqual([each.gives for each in found.machines], [{PREMIUM, ULTRA}, set(), {PREMIUM}, set()])
+
+    def test_a_pod_with_a_premium_disk_may_move_to_a_size_that_takes_one(self) -> None:
+        """db-0 (a Premium SSD) on a $0.20 machine, web-0 on a $0.10 one whose type takes premium disks: $219 to $73.
+
+        When the types can't be read, nothing says that the $0.10 machine takes one, so web-0 joins db-0: $146.
+        """
+        names = {"aks-db-0": (TYPE, "db"), "aks-apps-0": (OTHER_TYPE, "apps")}
+        nodes = [
+            node(name, {TYPE_LABEL: machine_type, "kubernetes.azure.com/agentpool": each})
+            for name, (machine_type, each) in names.items()
+        ]
+        storage = Storage(
+            (PersistentVolumeClaim("shop", "data-db-0", "pv"),),
+            (disk("pv", "Premium_LRS"),),
+            tuple(CsiNode(name, {AZURE_DISK: 8}) for name in names),
+            None,
+        )
+        pods = [api_pod("db-0", claims=("data-db-0",), node="aks-db-0"), api_pod("web-0", node="aks-apps-0")]
+        source = aks_read(nodes, pods, storage=storage)
+        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        hourly = {
+            **prices(0.2, NO_SPOT_PRICE),
+            (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR): 0.1,
+        }
+        types = {each.name.lower(): each for each in (kind(TYPE), kind(OTHER_TYPE))}
+        found = [assess(reading, listed, hourly, {}) for listed in (types, {})]
+        self.assertEqual([(each.today, each.after) for each in found], [(219, 73), (219, 146)])
+
+    def test_a_region_whose_types_were_not_read_has_none(self) -> None:
+        """Types that couldn't be read, and those of a region no pool needed, add nothing."""
+        types = {TYPE.lower(): kind(TYPE)}
+        key = (AZURE, "sub-one", REGION)
+        self.assertEqual(types_of(CLUSTER, {key: types}), types)
+        self.assertEqual(types_of(CLUSTER, {key: AssessmentError("denied")}), {})
+        self.assertEqual(types_of(CLUSTER, {}), {})
