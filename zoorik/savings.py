@@ -20,16 +20,19 @@ class Kind(Enum):
     DISK = "disk-"
     RESOURCE = "res-"
     MOUNT = "mount-"
+    # A machine or disk type: a name of the cloud's, which the report never hides.
+    TYPE = ""
 
 
 @dataclass(frozen=True)
 class Place:
-    """Where a thing is: its cloud, its subscription or account, its region, and its cluster ("" when it is in none)."""
+    """Where a thing is: its cloud, subscription or account and region, then its cluster and namespace ("" for none)."""
 
     cloud: str
     account: str
     region: str
     cluster: str = ""
+    namespace: str = ""
 
 
 @dataclass(frozen=True)
