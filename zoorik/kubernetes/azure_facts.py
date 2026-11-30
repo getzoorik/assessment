@@ -18,6 +18,7 @@ AUTOMATIC = "Automatic"
 LONG_TERM_PLAN = "AKSLongTermSupport"
 # The most machines a cluster on the Free tier may have.
 FREE_TIER_MACHINES = 1000
+NOT_LISTED = "subscription and resource group tags not readable: Azure Resource Graph doesn't list them"
 NO_TIER = "cluster fees not known: no known pricing tier"
 # The states a change of a cluster or a pool ends in.
 ENDED = ("Succeeded", "Failed", "Canceled")
@@ -63,12 +64,15 @@ class AzureFacts:
             holders = self._holders.get(self._subscriptions)
         except AssessmentError as error:
             return Labels(tuple(levels), False), f"subscription and resource group tags not readable: {error}"
-        found = [holders.get((subscription, name)) for name in (record.resource_group.lower(), "")]
-        for holder in found:
-            if holder is not None:
-                levels += [tag_texts(holder.tags), (holder.name,)]
-        offers = [holder.offer.lower() for holder in found if holder is not None]
-        return Labels(tuple(levels), any(TEST_OFFER in offer for offer in offers)), None
+        offer = ""
+        for name in (record.resource_group.lower(), ""):
+            holder = holders.get((subscription, name))
+            if holder is None:
+                # A level that isn't there may say either, so nothing beyond it is heard.
+                return Labels(tuple(levels), False), NOT_LISTED
+            levels += [tag_texts(holder.tags), (holder.name,)]
+            offer = holder.offer.lower()
+        return Labels(tuple(levels), TEST_OFFER in offer), None
 
     def _read_holders(self, subscriptions: Tuple[str, ...]) -> Dict[Holder, Container]:
         """Read the subscriptions and their resource groups."""

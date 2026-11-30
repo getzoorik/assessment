@@ -64,9 +64,14 @@ class LabelsTest(FactsTestCase):
                 self.assertIs(self.facts(aks_record()).labels.test_offer, test)
 
     def test_what_isnt_listed_says_nothing(self) -> None:
-        """A cluster whose group and subscription aren't among those read has its own two levels."""
-        self.cli.containers.return_value = []
-        self.assertEqual(self.facts(aks_record()).labels, Labels(((), ("cluster-one",)), False))
+        """A cluster whose group and subscription aren't among those read has its own two levels.
+
+        One whose group alone isn't listed has no more: the group's tags come before the subscription's.
+        """
+        test = Container("sub-one", False, "Dev", {"env": "dev"}, "MSDNDevTest_2014-09-01")
+        for listed in ([], [test]):
+            self.cli.containers.return_value = listed
+            self.assertEqual(self.facts(aks_record()).labels, Labels(((), ("cluster-one",)), False))
 
     def test_the_subscriptions_are_read_once(self) -> None:
         """One read serves every cluster."""
@@ -88,7 +93,8 @@ class TierTest(FactsTestCase):
         self.assertEqual(self.tier(aks_record("Standard", tags={"env": "dev"})), TO_FREE)
         self.cli.containers.return_value = [SUBSCRIPTION, Container("sub-one", True, "group-one-test", {}, "")]
         self.assertEqual(self.tier(aks_record("Standard", resource_group="group-one-test")), TO_FREE)
-        self.cli.containers.return_value = [Container("sub-one", False, "Alpha", {}, "MSDNDevTest_2014-09-01")]
+        test = Container("sub-one", False, "Alpha", {}, "MSDNDevTest_2014-09-01")
+        self.cli.containers.return_value = [test, GROUP]
         self.assertEqual(self.tier(aks_record("Standard")), TO_FREE)
 
     def test_a_production_cluster_keeps_its_tier(self) -> None:
@@ -121,6 +127,20 @@ class TierTest(FactsTestCase):
         self.assertIsNone(self.tier(aks_record("Standard", tags={"env": "prod"})))
         self.assertEqual(self.tier(aks_record("Standard")), reason)
         self.assertIsNone(self.tier(aks_record("Free")))
+
+    def test_tags_that_arent_listed_are_named_where_they_could_tell(self) -> None:
+        """A group that isn't, a subscription that isn't; what the levels nearer than it say is heard."""
+        reason = "subscription and resource group tags not readable: Azure Resource Graph doesn't list them"
+        test = Container("sub-one", False, "Dev", {"env": "dev"}, "MSDNDevTest_2014-09-01")
+        for listed in ([], [test], [GROUP]):
+            with self.subTest(listed):
+                self.cli.containers.return_value = listed
+                self.assertEqual(self.tier(aks_record("Standard")), reason)
+                self.assertEqual(self.tier(aks_record("Standard", tags={"env": "dev"})), TO_FREE)
+                self.assertIsNone(self.tier(aks_record("Standard", tags={"env": "prod"})))
+        for value, found in (("dev", TO_FREE), ("prod", None)):
+            self.cli.containers.return_value = [Container("sub-one", True, "group-one", {"env": value}, "")]
+            self.assertEqual(self.tier(aks_record("Standard")), found, value)
 
     def test_the_name_of_a_group_whose_tags_werent_read_says_nothing(self) -> None:
         """Its tags come before its name, and may say production."""
