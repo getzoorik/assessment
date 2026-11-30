@@ -9,6 +9,8 @@ from tests.replay.clusters import (
     FORBIDDEN,
     KUBECONFIG,
     METRICS_MISSING,
+    METRICS_NOT_YET,
+    METRICS_UNAVAILABLE,
     SAMPLES,
     SMALL,
     Cluster,
@@ -38,7 +40,7 @@ from zoorik.kubectl.direct import (
     failure,
 )
 from zoorik.kubectl.objects import AUTOSCALERS, KINDS, NODES, OPTIONAL_KINDS, PODS, REPLICASETS
-from zoorik.kubectl.usage import ContainerKey, SampleWindow, Usage, top_table, usage_of
+from zoorik.kubectl.usage import NO_DATA, ContainerKey, SampleWindow, Usage, top_table, usage_of
 from zoorik.system.process import Completed
 
 # One minute: a sample at the start, one at 30 s and one at 60 s, as many as the small cluster has.
@@ -212,6 +214,14 @@ class DirectReadTest(CloudTestCase):
                 read = self.read(direct_calls(Cluster(SMALL.objects, [TopFailure(stderr)] * len(SAMPLES))))
                 self.assertEqual(read.usage, Usage({}, "metrics-server is not installed"))
                 self.assertEqual(len(read.nodes), 2)
+
+    def test_a_metrics_server_that_gives_no_use_is_named_and_no_pod_is(self) -> None:
+        """One with no pod's use yet returned no data, and one that can't handle the request is not answering."""
+        cases = {METRICS_NOT_YET: NO_DATA, METRICS_UNAVAILABLE: "metrics-server is not answering"}
+        for stderr, reason in cases.items():
+            with self.subTest(stderr=stderr):
+                read = self.read(direct_calls(Cluster(SMALL.objects, [TopFailure(stderr)] * len(SAMPLES))))
+                self.assertEqual(read.usage, Usage({}, reason))
 
     def test_a_failed_sample_is_skipped(self) -> None:
         """A sample that fails gives nothing; the peaks come from the samples that answered."""

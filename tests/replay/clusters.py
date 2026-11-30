@@ -451,6 +451,11 @@ SAMPLES = (
 )
 SMALL = Cluster(small_objects(), SAMPLES)
 METRICS_MISSING = "error: Metrics API not available\n"
+METRICS_NOT_YET = "error: Metrics not available for pod shop/web-6d4b75cb6d-abcde, age: 3m10.5s\n"
+METRICS_UNAVAILABLE = (
+    "Error from server (ServiceUnavailable): the server is currently unable to handle the request "
+    "(get pods.metrics.k8s.io)\n"
+)
 FORBIDDEN = (
     'Error from server (Forbidden): nodes is forbidden: User "someone" cannot list resource "nodes" in API group "" '
     "at the cluster scope\n"

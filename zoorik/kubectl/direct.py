@@ -10,7 +10,7 @@ from zoorik.cloud.fields import parse_json
 from zoorik.errors import ApiUnreachable, AssessmentError, ClusterUnreadable, CommandTimedOut, ToolNotInstalled
 from zoorik.kubectl.api import PAGE_SIZE, REQUEST_TIMEOUT, Snapshot, snapshot
 from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS, Json, Kind, slim_page
-from zoorik.kubectl.usage import SAMPLE_INTERVAL, ContainerKey, Peak, SampleWindow, Usage, top_table, usage_of
+from zoorik.kubectl.usage import NO_DATA, SAMPLE_INTERVAL, ContainerKey, Peak, SampleWindow, Usage, top_table, usage_of
 from zoorik.system.process import Completed
 
 DOCS = "see github.com/getzoorik/assessment#access-it-needs"
@@ -23,12 +23,15 @@ KUBECTL_REASONS = (
     ),
     Reason(r"executable kubelogin not found", ToolNotInstalled, KUBELOGIN_MISSING),
     Reason(r"aadsts", ClusterUnreadable, "Entra ID sign-in failed; run az login, then run this again"),
+    # kubectl top names a pod when metrics-server has no pod's use yet.
+    Reason(r"metrics not available", ClusterUnreadable, NO_DATA),
     Reason(r"metrics api not available", ClusterUnreadable, "metrics-server is not installed"),
     Reason(
         r"forbidden|authorizationfailed|accessdenied|unauthorizedoperation",
         ClusterUnreadable,
         f"access denied (it needs cluster-wide read access; {DOCS})",
     ),
+    Reason(r"unable to handle the request.*metrics.k8s.io", ClusterUnreadable, "metrics-server is not answering"),
     Reason(r"metrics.k8s.io", ClusterUnreadable, "metrics-server is not installed"),
     Reason(
         r"unauthorized|must be logged in", ClusterUnreadable, f"this identity has no access to the cluster ({DOCS})"

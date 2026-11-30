@@ -9,6 +9,8 @@ from tests.replay.clusters import (
     AKS,
     FORBIDDEN,
     METRICS_MISSING,
+    METRICS_NOT_YET,
+    METRICS_UNAVAILABLE,
     SAMPLES,
     SMALL,
     Cluster,
@@ -283,13 +285,20 @@ class ScriptTest(InvokeTestCase):
         self.assertEqual(self.invoke(self.logs, SHORT_WINDOW).usage, self.direct(cluster, SHORT_WINDOW).usage)
 
     def test_failures_read_the_same_through_the_script(self) -> None:
-        """Forbidden and missing metrics give what the direct read gives."""
+        """Forbidden, and metrics that are missing, not there yet or not answering, give what the direct read gives."""
         self.run_in_folder(SMALL, SHORT_WINDOW, {"nodes": FORBIDDEN})
         self.assertEqual(self.unreadable(self.logs), FORBIDDEN_REASON)
-        no_metrics = Cluster(SMALL.objects, [TopFailure(METRICS_MISSING)] * len(SAMPLES))
-        self.run_in_folder(no_metrics, SHORT_WINDOW)
-        self.assertEqual(self.invoke(self.logs, SHORT_WINDOW).usage, NO_METRICS)
-        self.assertEqual(self.direct(no_metrics, SHORT_WINDOW).usage, NO_METRICS)
+        cases = {
+            METRICS_MISSING: NO_METRICS,
+            METRICS_NOT_YET: Usage({}, NO_DATA),
+            METRICS_UNAVAILABLE: Usage({}, "metrics-server is not answering"),
+        }
+        for stderr, usage in cases.items():
+            with self.subTest(stderr=stderr):
+                failing = Cluster(SMALL.objects, [TopFailure(stderr)] * len(SAMPLES))
+                self.run_in_folder(failing, SHORT_WINDOW)
+                self.assertEqual(self.invoke(self.logs, SHORT_WINDOW).usage, usage)
+                self.assertEqual(self.direct(failing, SHORT_WINDOW).usage, usage)
 
     def test_an_error_the_script_cuts_inside_a_character_is_read(self) -> None:
         """Byte 300, the last the script keeps, is the first of the last character's two."""
