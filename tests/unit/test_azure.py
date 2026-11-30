@@ -38,9 +38,14 @@ VM_ID = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Com
 DISK_ID = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/disks/disk-one"
 
 
-def account(sub: str, name: str, tenant: str, state: str = "Enabled") -> Dict[str, object]:
+def account(sub: str, name: str, tenant: str) -> Dict[str, object]:
     """Make one subscription of az account list."""
-    return {"id": sub, "name": name, "tenantId": tenant, "state": state, "isDefault": False}
+    return {"id": sub, "name": name, "tenantId": tenant, "state": "Enabled", "isDefault": False}
+
+
+def no_subscriptions(tenant: str) -> Dict[str, object]:
+    """Make the account az lists for a directory signed in to without subscriptions."""
+    return account(tenant, "N/A(tenant level account)", tenant)
 
 
 def vm_row(name: str, **changes: object) -> Dict[str, object]:
@@ -188,13 +193,13 @@ class ScopeTest(CloudTestCase):
             AzureCli(host, StartedCommands()).scope()
         self.assertEqual(f"Azure: {raised.exception}", "Azure: not signed in to Azure; run az login")
 
-    def test_only_the_enabled_subscriptions_of_the_signed_in_directory_are_read(self) -> None:
-        """Disabled subscriptions are left out, and the rest are sorted by name."""
+    def test_the_subscriptions_of_the_signed_in_directory_are_read(self) -> None:
+        """They are sorted by name; a directory's own account is no subscription, of this directory or of another."""
         accounts = [
             account("sub-two", "Beta", "tenant-home"),
+            no_subscriptions("tenant-home"),
             account("sub-one", "Alpha", "tenant-home"),
-            account("sub-off", "Gamma", "tenant-home", state="Disabled"),
-            account("sub-warned", "Delta", "tenant-home", state="Warned"),
+            no_subscriptions("tenant-other"),
         ]
         host, runner = self.host(self.scope_calls(accounts))
         scope = AzureCli(host, StartedCommands()).scope()
@@ -206,13 +211,12 @@ class ScopeTest(CloudTestCase):
         self.assertEqual(runner.argvs, [az("account", "show"), az("account", "list")])
 
     def test_other_directories_are_named_once_each(self) -> None:
-        """Enabled subscriptions of other directories are not read; each directory is named once, with how to add it."""
+        """Subscriptions of other directories are not read; each directory is named once, with how to add it."""
         accounts = [
             account("sub-one", "Alpha", "tenant-home"),
             account("sub-away", "Echo", "tenant-other"),
             account("sub-away-two", "Foxtrot", "tenant-other"),
             account("sub-far", "Golf", "tenant-third"),
-            account("sub-far-off", "Hotel", "tenant-third", state="Disabled"),
         ]
         host, _ = self.host(self.scope_calls(accounts))
         scope = AzureCli(host, StartedCommands()).scope()
@@ -239,6 +243,7 @@ class ScopeTest(CloudTestCase):
         for accounts, label in (
             ([with_domain], "Example (example.test)"),
             ([named], "Example"),
+            ([{**no_subscriptions("tenant-home"), "tenantDisplayName": "Example"}], "Example"),
             ([account("sub-one", "Alpha", "tenant-home")], "tenant-home"),
         ):
             host, _ = self.host(self.scope_calls(accounts))
@@ -429,14 +434,19 @@ class ResourceGraphTest(CloudTestCase):
     """Resource Graph reads."""
 
     def test_pages_are_followed(self) -> None:
-        """Each page's skip token asks for the next page, until a page has none."""
+        """Each page's skip token asks for the next page, until a page has none, or an empty one."""
         subscriptions = ["sub-one", "sub-two"]
         host, _ = self.host(
             [
                 graph_call(
                     SUBSCRIPTIONS_QUERY, subscriptions, {"data": [{"subscriptionId": "sub-one"}], "$skipToken": "next"}
                 ),
-                graph_call(SUBSCRIPTIONS_QUERY, subscriptions, {"data": [{"subscriptionId": "sub-two"}]}, token="next"),
+                graph_call(
+                    SUBSCRIPTIONS_QUERY,
+                    subscriptions,
+                    {"data": [{"subscriptionId": "sub-two"}], "$skipToken": ""},
+                    token="next",
+                ),
             ]
         )
         self.assertEqual(
@@ -560,17 +570,19 @@ class RunCommandTest(CloudTestCase):
         self.assertIn("Azure Run Command had already started in 1 VM", started.note())
 
     def test_an_answer_without_the_stdout_mark_is_unexpected(self) -> None:
-        """Run Command's answer always marks the script's output; one without the mark is unexpected."""
-        host, _ = self.host([answer(self.argv("echo S"), {"value": [{"message": "Enable succeeded"}]})])
-        with self.assertRaisesRegex(UnexpectedResponse, r"gave no \[stdout\] part"):
-            AzureCli(host, StartedCommands()).run_shell_script(VM_ID, "echo S")
+        """Run Command's answer always marks the script's output; one without the mark or a message is unexpected."""
+        reason = r"^unexpected answer: az vm run-command invoke gave no \[stdout\] part$"
+        for printed in ({"value": [{"message": "Enable succeeded"}]}, {"value": [{"message": None}]}, {"value": None}):
+            host, _ = self.host([answer(self.argv("echo S"), printed)])
+            with self.subTest(printed), self.assertRaisesRegex(UnexpectedResponse, reason):
+                AzureCli(host, StartedCommands()).run_shell_script(VM_ID, "echo S")
 
 
 class MonitorTest(CloudTestCase):
     """Azure Monitor metrics."""
 
     def test_the_busiest_minute_of_each_hour_is_read(self) -> None:
-        """Each hour gives its Maximum; an hour with no data gives None."""
+        """Each hour gives its Maximum; an hour with no data gives None, and a series without points gives none."""
         url = (
             DISK_ID + "/providers/Microsoft.Insights/metrics?api-version=2023-10-01"
             "&metricnames=Composite%20Disk%20Read%20Operations%2Fsec%2CComposite%20Disk%20Write%20Operations%2Fsec"
@@ -579,7 +591,7 @@ class MonitorTest(CloudTestCase):
         series = {
             "data": [{"timeStamp": "2026-01-04T09:00:00Z", "maximum": 120}, {"timeStamp": "2026-01-04T10:00:00Z"}]
         }
-        metric = {"name": {"value": "Composite Disk Read Operations/sec"}, "timeseries": [series]}
+        metric = {"name": {"value": "Composite Disk Read Operations/sec"}, "timeseries": [{}, series]}
         host, _ = self.host([rest_get(url, {"value": [metric]})])
         window = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
         metrics = ["Composite Disk Read Operations/sec", "Composite Disk Write Operations/sec"]

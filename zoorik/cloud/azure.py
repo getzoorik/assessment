@@ -340,17 +340,20 @@ class AzureCli:
         self._skus: Memo[Tuple[str, str], RegionSkus] = Memo(self._read_skus)
 
     def scope(self) -> AzureScope:
-        """Read the signed-in directory and its enabled subscriptions; those of other directories are named."""
+        """Read the signed-in directory and its subscriptions; those of other directories are named.
+
+        az account list gives only enabled ones, and a directory without subscriptions as an account of its own id.
+        """
         tenant = Record(self._cli.read(["az", "account", "show"]), "az account show").text("tenantId")
         accounts = records_of(self._cli.read(["az", "account", "list"]), "az account list")
-        enabled = [account for account in accounts if account.text("state") == "Enabled"]
-        subscriptions = sorted((_subscription(account) for account in enabled), key=lambda sub: (sub.name, sub.id))
+        found = [sub for sub in map(_subscription, accounts) if sub.id != sub.tenant]
+        subscriptions = sorted(found, key=lambda sub: (sub.name, sub.id))
         others: Dict[str, List[Subscription]] = {}
         for sub in subscriptions:
             if sub.tenant != tenant:
                 others.setdefault(sub.tenant, []).append(sub)
         return AzureScope(
-            label=_directory_label(tenant, enabled),
+            label=_directory_label(tenant, accounts),
             subscriptions=tuple(sub for sub in subscriptions if sub.tenant == tenant),
             elsewhere=tuple(OtherDirectory(other, tuple(subs)) for other, subs in sorted(others.items())),
         )
@@ -452,7 +455,7 @@ class AzureCli:
         self._started.run_command(vm)
         argv = ["az", "vm", "run-command", "invoke", "--ids", vm, "--command-id", "RunShellScript", "--scripts", script]
         answer = Record(self._cli.read(argv, RUN_COMMAND_TIMEOUT), "az vm run-command invoke")
-        message = "".join(status.text("message") for status in answer.records("value"))
+        message = "".join(status.optional_text("message") or "" for status in _records(answer, "value"))
         if STDOUT_MARK not in message:
             raise UnexpectedResponse("unexpected answer: az vm run-command invoke gave no [stdout] part")
         return message.split(STDOUT_MARK, 1)[1].split(STDERR_MARK, 1)[0]
@@ -474,7 +477,7 @@ class AzureCli:
             MetricPoint(metric.record("name").text("value"), point.text("timeStamp"), point.optional_number("maximum"))
             for metric in answer.records("value")
             for series in metric.records("timeseries")
-            for point in series.records("data")
+            for point in _records(series, "data")
         ]
 
     def compute_skus(self, subscription: str, region: str) -> RegionSkus:
@@ -514,7 +517,7 @@ class AzureCli:
                 page = Record(self._rest("post", GRAPH_URL, body), "Resource Graph")
                 rows.extend(page.records("data"))
                 token = page.optional_text("$skipToken")
-                if token is None:
+                if not token:
                     break
                 options = {**options, "$skipToken": token}
         return rows
