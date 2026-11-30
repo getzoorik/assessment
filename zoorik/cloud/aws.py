@@ -287,7 +287,7 @@ class AppListener:
     # HTTP or HTTPS.
     protocol: str
     tls_policy: Optional[str]
-    # How it checks its clients' certificates: the mode, the trust store and its two settings.
+    # How it checks its clients' certificates: the mode, the trust store and its two settings; none when it doesn't.
     client_tls: Tuple[Optional[str], ...]
     default: Tuple[ListenerAction, ...]
 
@@ -784,17 +784,23 @@ def _app_balancer(record: Record) -> AppBalancer:
 
 def _app_listener(record: Record) -> AppListener:
     """Read one listener of aws elbv2 describe-listeners."""
-    client = record.optional_record("MutualAuthentication")
-    ignores = None if client is None else client.optional_flag("IgnoreClientCertificateExpiry")
-    settings = ("Mode", "TrustStoreArn", "AdvertiseTrustStoreCaNames")
     return AppListener(
         arn=record.text("ListenerArn"),
         port=record.integer("Port"),
         protocol=record.text("Protocol"),
         tls_policy=record.optional_text("SslPolicy"),
-        client_tls=() if client is None else (*(client.optional_text(key) for key in settings), str(ignores)),
+        client_tls=_client_tls(record.optional_record("MutualAuthentication")),
         default=_actions(record.records("DefaultActions")),
     )
+
+
+def _client_tls(client: Optional[Record]) -> Tuple[Optional[str], ...]:
+    """Read how a listener checks its clients' certificates: nothing for one that doesn't."""
+    if client is None or client.optional_text("Mode") in (None, "off"):
+        return ()
+    settings = ("Mode", "TrustStoreArn", "AdvertiseTrustStoreCaNames")
+    ignores = client.optional_flag("IgnoreClientCertificateExpiry")
+    return (*(client.optional_text(key) for key in settings), str(ignores))
 
 
 def _listener_rule(record: Record) -> ListenerRule:

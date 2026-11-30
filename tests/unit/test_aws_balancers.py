@@ -349,6 +349,14 @@ class AwsBalancersTest(CloudTestCase):
             with self.subTest(vars(other)):
                 self.assertEqual(self.names(Alb("a"), other), [])
 
+    def test_a_listener_that_does_not_check_its_clients(self) -> None:
+        """One that says so, with any other setting, and one that says nothing are the same."""
+        for client in (None, {}, {"Mode": "off", "IgnoreClientCertificateExpiry": False}):
+            with self.subTest(client):
+                other = Alb("b")
+                other.listener["MutualAuthentication"] = client
+                self.assertEqual(self.names(Alb("a"), other), ["web/a", "web/b"])
+
     def test_clients_certificates_are_checked_on_two_ports(self) -> None:
         """Three that check them on a port each: two become one, and the third stays. All three do when none checks."""
         for mode, found in (("verify", 2), ("passthrough", 3)):
