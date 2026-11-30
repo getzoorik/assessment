@@ -4,19 +4,29 @@ import unittest
 from typing import Dict, Mapping, Optional, Sequence
 from unittest import mock
 
-from tests.replay.scenarios import ACCOUNT, AZURE_SCOPE, EU, SUB
+from tests.replay.scenarios import ACCOUNT, AWS_SCOPE, AZURE_SCOPE, EU, SUB
 from tests.unit.clis import CloudTestCase, answer, az
 from tests.unit.test_collect import INSTANCES, karpenter, managed, node, provider, snapshot
 from zoorik.cloud.aws import AwsCli, EksCluster
 from zoorik.cloud.azure import AzureCli
-from zoorik.cloud.keys import AZURE
+from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
-from zoorik.errors import AccessDenied
-from zoorik.kubectl.direct import DirectKubeApi
+from zoorik.errors import AccessDenied, ApiUnreachable
+from zoorik.kubectl.direct import UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
 from zoorik.kubectl.objects import Node
 from zoorik.kubectl.usage import SampleWindow
-from zoorik.kubernetes.discovery import NO_NAME, STOPPED_REASON, AksDirect, AksSource, EksDirect, Found, Readers
+from zoorik.kubernetes.discovery import (
+    NO_NAME,
+    PRIVATE_ENDPOINT,
+    STOPPED_REASON,
+    AksDirect,
+    AksSource,
+    EksDirect,
+    EksSource,
+    Found,
+    Readers,
+)
 from zoorik.kubernetes.model import ClusterRead, NotAssessed
 
 
@@ -98,13 +108,27 @@ class EksDirectTest(unittest.TestCase):
         self.cli = mock.create_autospec(AwsCli, instance=True)
         self.cli.instances.return_value = INSTANCES
 
+    def target(self, api: DirectKubeApi, public: Optional[bool] = True) -> EksDirect:
+        """Make a cluster read through api, whose endpoint is public, private only, or not said."""
+        readers = Readers(direct=lambda config: api, invoke=mock.Mock())
+        return EksDirect(self.cli, ACCOUNT, EksCluster(EU, "cluster-one", "ACTIVE", public), readers)
+
     def read(self, *nodes: Node) -> ClusterRead:
         """Read a cluster of nodes."""
         api = mock.create_autospec(DirectKubeApi, instance=True)
         api.read.return_value = snapshot(nodes)
-        readers = Readers(direct=lambda config: api, invoke=mock.Mock())
-        record = EksCluster(EU, "cluster-one", "ACTIVE", public_endpoint=True)
-        return EksDirect(self.cli, ACCOUNT, record, readers).read(SampleWindow(0))
+        return self.target(api).read(SampleWindow(0))
+
+    def test_only_an_endpoint_said_to_be_private_is_named_so(self) -> None:
+        """An API server that doesn't answer is named by its failure when the endpoint is public, or not said to be."""
+        reasons = {True: UNREACHABLE, None: UNREACHABLE, False: PRIVATE_ENDPOINT}
+        for public, reason in reasons.items():
+            with self.subTest(public):
+                api = mock.create_autospec(DirectKubeApi, instance=True)
+                api.read.side_effect = ApiUnreachable(UNREACHABLE)
+                with self.assertRaises(ApiUnreachable) as raised:
+                    self.target(api, public).read(SampleWindow(0))
+                self.assertEqual(str(raised.exception), reason)
 
     def test_the_instances_are_read_only_for_a_node_whose_labels_leave_out_its_pool_or_how_it_is_bought(self) -> None:
         """A managed node group's labels and Karpenter's say both, and a Fargate node has no instance."""
@@ -131,3 +155,23 @@ class EksDirectTest(unittest.TestCase):
         read = self.read(node("self-1", {}, provider(1)))
         self.assertEqual(read.instances, "could not read its EC2 instance: access denied")
         self.assertEqual([each.name for each in read.snapshot.nodes], ["self-1"])
+
+
+class EksSourceTest(unittest.TestCase):
+    """EksSource."""
+
+    def test_a_cluster_is_read_while_it_is_active_or_being_updated(self) -> None:
+        """Its API server answers in both; a cluster of any other status is named with it."""
+        statuses = ("ACTIVE", "CREATING", "DELETING", "FAILED", "PENDING", "UPDATING")
+        cli = mock.create_autospec(AwsCli, instance=True)
+        cli.cluster_names.return_value = statuses
+        cli.cluster.side_effect = lambda region, name: EksCluster(region, name, name, True)
+        found = EksSource(cli, AWS_SCOPE, mock.Mock()).clusters(ignore)
+        self.assertEqual([target.cluster.name for target in found.targets], ["ACTIVE", "UPDATING"])
+        self.assertEqual(
+            found.not_assessed,
+            tuple(
+                NotAssessed(AWS, ACCOUNT, EU, status, f"the cluster's status is {status}")
+                for status in ("CREATING", "DELETING", "FAILED", "PENDING")
+            ),
+        )

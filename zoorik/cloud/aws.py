@@ -97,8 +97,8 @@ class EksCluster:
     region: str
     name: str
     status: str
-    # resourcesVpcConfig: whether the API server answers from the internet.
-    public_endpoint: bool
+    # resourcesVpcConfig: whether the API server answers from the internet; None where the record doesn't say.
+    public_endpoint: Optional[bool]
 
 
 @dataclass(frozen=True)
@@ -249,12 +249,12 @@ class AwsCli:
         """Read one EKS cluster's record."""
         answer = self._cli.read(["aws", "eks", "describe-cluster", "--name", name, "--region", region])
         record = Record(answer, "aws eks describe-cluster").record("cluster")
-        network = record.record("resourcesVpcConfig")
+        network = record.optional_record("resourcesVpcConfig")
         return EksCluster(
             region=region,
-            name=record.text("name"),
+            name=name,
             status=record.text("status"),
-            public_endpoint=network.flag("endpointPublicAccess"),
+            public_endpoint=None if network is None else network.optional_flag("endpointPublicAccess"),
         )
 
     def write_kubeconfig(self, region: str, cluster: str) -> str:

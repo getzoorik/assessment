@@ -3,7 +3,7 @@
 import json
 import os
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Dict, List, Sequence
 
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.cloud.aws import (
@@ -86,6 +86,12 @@ class ScopeTest(CloudTestCase):
 class EksTest(CloudTestCase):
     """EKS clusters."""
 
+    def cluster(self, record: Dict[str, object]) -> EksCluster:
+        """Read cluster-one of eu-west-1, whose record is record."""
+        described = aws("eks", "describe-cluster", "--name", "cluster-one", "--region", "eu-west-1")
+        host, _ = self.host([answer(described, {"cluster": record})])
+        return AwsCli(host, StartedCommands()).cluster("eu-west-1", "cluster-one")
+
     def test_cluster_names_are_read_once_per_region(self) -> None:
         """A region's clusters are listed once, sorted, however many times they are asked for."""
         host, runner = self.host(
@@ -98,30 +104,26 @@ class EksTest(CloudTestCase):
 
     def test_a_cluster_record_is_read(self) -> None:
         """The cluster's status and whether its API server answers from the internet come from its record."""
-        record = {
-            "cluster": {
-                "name": "cluster-one",
-                "status": "ACTIVE",
-                "version": "1.31",
-                "resourcesVpcConfig": {"endpointPublicAccess": False, "endpointPrivateAccess": True},
-            }
+        record: Dict[str, object] = {
+            "name": "cluster-one",
+            "status": "ACTIVE",
+            "version": "1.31",
+            "resourcesVpcConfig": {"endpointPublicAccess": False, "endpointPrivateAccess": True},
         }
-        host, _ = self.host(
-            [answer(aws("eks", "describe-cluster", "--name", "cluster-one", "--region", "eu-west-1"), record)]
-        )
-        self.assertEqual(
-            AwsCli(host, StartedCommands()).cluster("eu-west-1", "cluster-one"),
-            EksCluster("eu-west-1", "cluster-one", "ACTIVE", public_endpoint=False),
-        )
+        self.assertEqual(self.cluster(record), EksCluster("eu-west-1", "cluster-one", "ACTIVE", public_endpoint=False))
 
-    def test_a_malformed_cluster_record_is_unexpected(self) -> None:
-        """A record without its network settings raises UnexpectedResponse."""
-        record = {"cluster": {"name": "cluster-one", "status": "ACTIVE", "version": "1.31"}}
-        host, _ = self.host(
-            [answer(aws("eks", "describe-cluster", "--name", "cluster-one", "--region", "eu-west-1"), record)]
-        )
-        with self.assertRaisesRegex(UnexpectedResponse, r"cluster\.resourcesVpcConfig is missing"):
-            AwsCli(host, StartedCommands()).cluster("eu-west-1", "cluster-one")
+    def test_a_cluster_whose_record_says_nothing_of_its_endpoint_is_read(self) -> None:
+        """Nothing, or network settings that leave it out, say neither public nor private."""
+        records: Sequence[Dict[str, object]] = ({}, {"resourcesVpcConfig": {}})
+        for network in records:
+            with self.subTest(network):
+                found = self.cluster({"status": "ACTIVE", **network})
+                self.assertEqual(found, EksCluster("eu-west-1", "cluster-one", "ACTIVE", public_endpoint=None))
+
+    def test_a_cluster_record_without_its_status_is_unexpected(self) -> None:
+        """The run can't tell whether the cluster can be read."""
+        with self.assertRaisesRegex(UnexpectedResponse, r"cluster\.status is missing"):
+            self.cluster({"name": "cluster-one", "version": "1.31"})
 
     def test_the_kubeconfig_goes_to_the_clusters_own_file(self) -> None:
         """update-kubeconfig writes the cluster's kubeconfig in the temporary folder."""

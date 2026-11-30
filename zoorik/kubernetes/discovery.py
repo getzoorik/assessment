@@ -4,9 +4,9 @@ AKS, per enabled subscription: a stopped cluster is named, and so is one whose r
 API server is private, or limited to authorized IP ranges, is read through az aks command invoke; it is named instead
 when command invoke is turned off for it, or under --no-invoke. Any other cluster is read with kubectl, through the
 kubeconfig az aks get-credentials writes in the run's temporary folder; with Entra ID sign-in, kubelogin converts it
-first. EKS, per enabled region: an ACTIVE cluster is read with kubectl through the kubeconfig aws eks update-kubeconfig
-writes; any other status is named. An EKS API server that doesn't answer is named; when its endpoint is private only,
-the reason says to run this from inside its VPC.
+first. EKS, per enabled region: an ACTIVE or UPDATING cluster is read with kubectl through the kubeconfig aws eks
+update-kubeconfig writes; any other status is named. An EKS API server that doesn't answer is named; when its endpoint
+is private only, the reason says to run this from inside its VPC.
 """
 
 from dataclasses import dataclass
@@ -26,7 +26,8 @@ from zoorik.kubernetes.model import ClusterId, ClusterRead, NotAssessed, Unread
 from zoorik.system.workers import parallel
 
 STOPPED = "Stopped"
-ACTIVE = "ACTIVE"
+# The statuses aws eks update-kubeconfig writes a kubeconfig for.
+READABLE = ("ACTIVE", "UPDATING")
 STOPPED_REASON = "the cluster is stopped"
 NO_NAME = "a cluster with no name"
 INVOKE_OFF = "command invoke is turned off for this cluster"
@@ -195,7 +196,7 @@ class EksDirect:
             snapshot = self.readers.direct(Kubeconfig(path, False)).read(window)
         except ApiUnreachable:
             # Only a run inside its VPC reaches a private-only endpoint.
-            if self.record.public_endpoint:
+            if self.record.public_endpoint is not False:
                 raise
             raise ApiUnreachable(PRIVATE_ENDPOINT) from None
         if not any(unmarked(node) for node in snapshot.nodes):
@@ -245,6 +246,6 @@ class EksSource:
             record = self._cli.cluster(region, name)
         except AssessmentError as error:
             return NotAssessed(AWS, self._scope.account, region, name, f"could not read the cluster: {error}")
-        if record.status != ACTIVE:
+        if record.status not in READABLE:
             return NotAssessed(AWS, self._scope.account, region, name, f"the cluster's status is {record.status}")
         return EksDirect(self._cli, self._scope.account, record, self._readers)

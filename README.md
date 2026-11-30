@@ -56,7 +56,7 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
   - every other cluster is read with kubectl, through the credentials `az aks get-credentials` writes to a temporary kubeconfig. For a cluster that signs in with Entra ID, `kubelogin convert-kubeconfig -l azurecli` converts that kubeconfig first;
   - a stopped cluster, and one whose record can't be read, is named as not assessed.
 - **EKS,** from `aws eks list-clusters` in each region:
-  - an active cluster is read with kubectl, through the kubeconfig `aws eks update-kubeconfig` writes to a temporary file;
+  - an active cluster, or one being updated, is read with kubectl, through the kubeconfig `aws eks update-kubeconfig` writes to a temporary file;
   - a cluster in any other state is named as not assessed;
   - a cluster whose API server doesn't answer is named as not assessed. When its endpoint is private only, the reason says to run the assessment from inside its VPC.
 

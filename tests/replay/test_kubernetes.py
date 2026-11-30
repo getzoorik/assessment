@@ -208,7 +208,7 @@ class ReadMethodTest(unittest.TestCase):
                 self.assertEqual(result.clusters, ())
 
     def test_each_eks_cluster_not_read_is_named_with_why(self) -> None:
-        """A status other than ACTIVE and an API server out of reach are named."""
+        """A status other than ACTIVE or UPDATING and an API server out of reach are named."""
         result = result_of("eks-named")
         reasons = {named.name: named.reason for named in result.not_assessed}
         self.assertEqual(
