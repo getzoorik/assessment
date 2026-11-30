@@ -172,7 +172,9 @@ class Invocation:
     """Where a Systems Manager command stands on one instance, and what it printed."""
 
     status: str
+    # The status in more detail; the status itself when Systems Manager gives no more.
     details: str
+    # Empty while it has printed nothing.
     stdout: str
 
 
@@ -181,7 +183,8 @@ class Datapoint:
     """One hour of one CloudWatch metric: its Maximum."""
 
     stamp: str
-    maximum: float
+    # None for an hour with no data.
+    maximum: Optional[float]
 
 
 @dataclass(frozen=True)
@@ -328,7 +331,12 @@ class AwsCli:
         if answer is None:
             return None
         record = Record(answer, "aws ssm get-command-invocation")
-        return Invocation(record.text("Status"), record.text("StatusDetails"), record.text("StandardOutputContent"))
+        status = record.text("Status")
+        return Invocation(
+            status=status,
+            details=record.optional_text("StatusDetails") or status,
+            stdout=record.optional_text("StandardOutputContent") or "",
+        )
 
     def volume_maxima(self, region: str, volume: str, metric: str, window: Window) -> List[Datapoint]:
         """Read the Maximum of each hour of the window, for one CloudWatch metric of an EBS volume."""
@@ -354,7 +362,7 @@ class AwsCli:
             region,
         ]
         points = Record(self._cli.read(argv), "aws cloudwatch get-metric-statistics").records("Datapoints")
-        return [Datapoint(point.text("Timestamp"), point.number("Maximum")) for point in points]
+        return [Datapoint(point.text("Timestamp"), point.optional_number("Maximum")) for point in points]
 
     def price_products(self, terms: Sequence[Tuple[str, str]]) -> List[PriceProduct]:
         """Read the EC2 products of the Price List that match every term, a field and its value."""

@@ -391,7 +391,10 @@ class SystemsManagerTest(CloudTestCase):
         self.assertEqual(AwsCli(host, StartedCommands()).ssm_online("eu-west-1"), frozenset({"i-one", "i-two"}))
 
     def test_a_sent_command_is_kept_as_started_and_read_until_it_arrives(self) -> None:
-        """The command's id comes back; its invocation is None until it reaches the instance, then it is read."""
+        """The command's id comes back; its invocation is None until it reaches the instance, then it is read.
+
+        While it runs, it may give no details and no output.
+        """
         parameters = json.dumps({"commands": ["echo S", "echo E"], "executionTimeout": ["120"]})
         send = aws(
             "ssm",
@@ -420,11 +423,13 @@ class SystemsManagerTest(CloudTestCase):
             "eu-west-1",
         )
         not_yet = "An error occurred (InvocationDoesNotExist) when calling the GetCommandInvocation operation"
-        done = {"Status": "Success", "StatusDetails": "Success", "StandardOutputContent": "S\nE\n"}
+        running = {"Status": "InProgress"}
+        done = {"Status": "Failed", "StatusDetails": "ExecutionTimedOut", "StandardOutputContent": "S\nE\n"}
         host, _ = self.host(
             [
                 answer(send, {"Command": {"CommandId": "command-one"}}),
                 failing(invocation, not_yet),
+                answer(invocation, running),
                 answer(invocation, done),
             ]
         )
@@ -434,7 +439,8 @@ class SystemsManagerTest(CloudTestCase):
         self.assertIn("Systems Manager Run Command had already started in 1 instance", started.note())
         self.assertIsNone(cli.command_invocation("eu-west-1", "command-one", "i-one"))
         self.assertEqual(
-            cli.command_invocation("eu-west-1", "command-one", "i-one"), Invocation("Success", "Success", "S\nE\n")
+            [cli.command_invocation("eu-west-1", "command-one", "i-one") for _ in range(2)],
+            [Invocation("InProgress", "InProgress", ""), Invocation("Failed", "ExecutionTimedOut", "S\nE\n")],
         )
 
 
@@ -442,7 +448,7 @@ class MetricsAndPricesTest(CloudTestCase):
     """CloudWatch, the Price List and spot price history."""
 
     def test_the_maximum_of_each_hour_is_read(self) -> None:
-        """Each datapoint gives its hour and its Maximum."""
+        """Each datapoint gives its hour and its Maximum; an hour with no data may come without one."""
         argv = aws(
             "cloudwatch",
             "get-metric-statistics",
@@ -463,12 +469,15 @@ class MetricsAndPricesTest(CloudTestCase):
             "--region",
             "eu-west-1",
         )
-        points = {"Datapoints": [{"Timestamp": "2026-01-04T09:00:00Z", "Maximum": 600.0, "Unit": "Count"}]}
-        host, _ = self.host([answer(argv, points)])
+        points = [
+            {"Timestamp": "2026-01-04T09:00:00Z", "Maximum": 600.0, "Unit": "Count"},
+            {"Timestamp": "2026-01-04T10:00:00Z", "Unit": "Count"},
+        ]
+        host, _ = self.host([answer(argv, {"Datapoints": points})])
         window = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
         self.assertEqual(
             AwsCli(host, StartedCommands()).volume_maxima("eu-west-1", "vol-one", "VolumeReadOps", window),
-            [Datapoint("2026-01-04T09:00:00Z", 600.0)],
+            [Datapoint("2026-01-04T09:00:00Z", 600.0), Datapoint("2026-01-04T10:00:00Z", None)],
         )
 
     def test_price_products_are_parsed_with_their_on_demand_prices(self) -> None:

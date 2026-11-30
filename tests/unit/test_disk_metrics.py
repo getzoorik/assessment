@@ -2,6 +2,7 @@
 
 import unittest
 from typing import Dict
+from unittest import mock
 
 from tests.replay.disks import (
     CLOUDWATCH_HOUR,
@@ -17,7 +18,7 @@ from tests.replay.disks import (
 from tests.replay.fake_cloud import VirtualClock
 from tests.replay.scenarios import FACTS, REGION
 from tests.unit.clis import CloudTestCase
-from zoorik.cloud.aws import AwsCli
+from zoorik.cloud.aws import AwsCli, Datapoint
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.cli import utc_text
 from zoorik.cloud.keys import AWS, AZURE
@@ -67,3 +68,15 @@ class EbsMetricsTest(CloudTestCase):
         hourly = EbsMetrics(AwsCli(host, StartedCommands())).hourly(VOLUME, metric_window(self.clock))
         self.assertEqual(hourly, {CLOUDWATCH_HOUR: Load(200, 15e6, 100, 5e6)})
         self.assertEqual(len(runner.runs), 4)
+
+    def test_an_hour_with_no_maximum_is_left_out(self) -> None:
+        """Of three hours the second has no data; 60 and 120 a minute in each metric are 1 and 2 a second."""
+        cli = mock.create_autospec(AwsCli, instance=True)
+        third = "2026-01-04T12:00:00Z"
+        cli.volume_maxima.return_value = [
+            Datapoint(HOUR_ONE, 60.0),
+            Datapoint(HOUR_TWO, None),
+            Datapoint(third, 120.0),
+        ]
+        hourly = EbsMetrics(cli).hourly(VOLUME, metric_window(self.clock))
+        self.assertEqual(hourly, {HOUR_ONE: Load(2, 2, 1, 1), third: Load(4, 4, 2, 2)})

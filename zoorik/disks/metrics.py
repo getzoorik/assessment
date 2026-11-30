@@ -81,5 +81,7 @@ class EbsMetrics:
         hours: Dict[str, Load] = {}
         for metric, ops, write in EBS_METRICS:
             for point in self._cli.volume_maxima(disk.region, disk.id, metric, window):
-                add_hour(hours, point.stamp, ops, write, point.maximum / SECONDS_PER_MINUTE)
+                # An hour with no Maximum had no data, so it is left out.
+                if point.maximum is not None:
+                    add_hour(hours, point.stamp, ops, write, point.maximum / SECONDS_PER_MINUTE)
         return hours
