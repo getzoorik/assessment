@@ -1,10 +1,11 @@
-"""The report's end: "Not in the saving yet", then "Next steps", the only place the products are named.
+"""The report's end: "Not in the saving yet", then "Next steps", which names the products.
 
 "Not in the saving yet" names everything the run couldn't read or count, each with its reason: a cloud, another Azure
 directory, a subscription or region not listed, a cluster not assessed, a cluster's machines with no list price, its
 pods left in place, why its usage or its volumes weren't read, its workloads kept at today's requests, its nodes that
 are not machines, its cheaper machine types and its fewer copies at quiet times when they can't be counted, its machines
-with no spot price, each VM without a saving, and the mounts of a VM in the saving that stay on their disks.
+with no spot price, each VM without a saving, the mounts of a VM in the saving that stay on their disks, and what a
+saving of either part couldn't read.
 """
 
 from dataclasses import dataclass
@@ -17,8 +18,9 @@ from zoorik.disks.model import DisksResult, VmResult
 from zoorik.format import count, half_up, usd
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
 from zoorik.report.blocks import GAP, SECTION_GAP, Card, Cell, Column, NextSteps, Report, Row, Section, Table, fine
-from zoorik.report.figures import DOT, sentence
+from zoorik.report.figures import DOT, sentence, titled
 from zoorik.report.names import Names
+from zoorik.report.parts import Unread
 from zoorik.report.pdf import MUTED, WHITE, Span
 from zoorik.savings import Kind
 
@@ -127,6 +129,11 @@ def cluster_issues(cluster: ClusterResult) -> str:
         notes = "; ".join(sorted({line.spot_note for line in regular}))
         issues.append(f"{count(sum(line.quiet for line in regular), 'machine')} not on spot at quiet times: {notes}")
     return "; ".join(issues)
+
+
+def unread_rows(unread: Sequence[Unread], names: Names) -> List[LeftOut]:
+    """Give the row of each thing that couldn't be read for a saving: the savings that lack it, and why."""
+    return [LeftOut(", ".join(map(titled, each.rows)), "", names.text(each.why)) for each in unread]
 
 
 def vm_order(result: VmResult, names: Names) -> Tuple[bool, float, str]:
