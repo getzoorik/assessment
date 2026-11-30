@@ -199,7 +199,7 @@ class SpreadAndAffinityTest(unittest.TestCase):
         ]
         pods.append(placed(api_pod("app-1", 300, labels={"app": "app", "tier": "front"}), "m4"))
         machines = [machine(f"m{n}") for n in range(1, 5)]
-        narrowed = with_kept_labels([pod.source for pod in pods], ())
+        narrowed = with_kept_labels([pod.source for pod in pods])
         dropped = [replace(pod, source=source) for pod, source in zip(pods, narrowed)]
         self.assertEqual(narrowed[0].labels, {"app": "web"})
         full = SpareMachines().apply(state([pool()], machines, pods))

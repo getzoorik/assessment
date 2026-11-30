@@ -133,13 +133,13 @@ class NotInTheSavingTest(unittest.TestCase):
         self.assertEqual(cluster_issues(replace(cluster, not_machines=1)), f"1 node {why}")
         self.assertEqual(cluster_issues(replace(cluster, not_machines=3)), f"3 nodes {why}")
 
-    def test_unread_budgets_and_machines_with_no_spot_price_are_named_with_why(self) -> None:
-        """Fewer copies weren't counted, as the budgets couldn't be read, and apps' 4 machines have no spot price."""
+    def test_unread_autoscalers_and_machines_with_no_spot_price_are_named_with_why(self) -> None:
+        """Fewer copies weren't counted, as no autoscaler could be read, and apps' 4 machines have no spot price."""
         cluster = clusters_of("aks-quiet-hours-not-counted").clusters[0]
         self.assertEqual(
             cluster_issues(cluster),
-            f"fewer copies at quiet times not counted: cannot list poddisruptionbudgets.policy: {ACCESS_DENIED}; "
-            "4 machines not on spot at quiet times: no spot price for Standard_D4s_v5 in westeurope",
+            "fewer copies at quiet times not counted: cannot list horizontalpodautoscalers.autoscaling: "
+            f"{ACCESS_DENIED}; 4 machines not on spot at quiet times: no spot price for Standard_D4s_v5 in westeurope",
         )
 
     def test_a_cluster_with_every_step_counted_names_nothing(self) -> None:

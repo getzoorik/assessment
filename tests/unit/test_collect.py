@@ -49,7 +49,7 @@ def node(name: str, labels: Mapping[str, str], provider_id: Optional[str] = None
 
 def snapshot(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> Snapshot:
     """Make a snapshot of nodes and pods, with any other kind given by name."""
-    made = Snapshot(tuple(nodes), tuple(pods), (), (), (), (), (), Scaling((), (), None), Usage({}, None))
+    made = Snapshot(tuple(nodes), tuple(pods), (), (), (), (), (), Scaling((), None), Usage({}, None))
     return replace(made, **kinds)
 
 

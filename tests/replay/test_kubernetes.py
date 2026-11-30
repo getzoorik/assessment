@@ -134,10 +134,10 @@ class WorkedFigureTest(unittest.TestCase):
 
 
 class QuietHoursTest(unittest.TestCase):
-    """Steps 5 and 6 on a cluster read with kubectl, with its autoscalers and disruption budgets."""
+    """Steps 5 and 6 on a cluster read with kubectl, with its autoscalers."""
 
     def test_fewer_copies_then_spot_take_730_to_657_then_to_482(self) -> None:
-        """The app web drops to 2 copies and cart to 3, its budget's floor; api keeps the 4 its autoscaler sets.
+        """The apps web and cart drop to 2 copies; api keeps the 4 its autoscaler sets.
 
         The pool apps' four machines are three at quiet times, which then run spot; the System pool's one stays regular.
         """
@@ -157,15 +157,15 @@ class QuietHoursTest(unittest.TestCase):
         lines = [(line.pool, line.today, line.after, line.quiet, line.spot, line.cost_after) for line in cluster.lines]
         self.assertEqual(lines, [("apps", 6, 4, 3, 0.04, 336), ("system", 1, 1, 1, None, 146)])
         self.assertEqual(
-            [(each.name, each.copies, each.quiet) for each in cluster.apps], [("cart", 4, 3), ("web", 4, 2)]
+            [(each.name, each.copies, each.quiet) for each in cluster.apps], [("cart", 4, 2), ("web", 4, 2)]
         )
         self.assertIsNone(cluster.fewer_copies)
 
-    def test_unread_budgets_and_no_spot_price_count_neither_step_and_say_why(self) -> None:
-        """With its disruption budgets refused, no app runs fewer copies; with no spot price, machines stay regular."""
+    def test_unread_autoscalers_and_no_spot_price_count_neither_step_and_say_why(self) -> None:
+        """With its autoscalers refused, no app runs fewer copies; with no spot price, machines stay regular."""
         cluster = only_cluster("aks-quiet-hours-not-counted")
         self.assertEqual([(step.name, step.saving) for step in cluster.steps[4:]], [(FEWER, 0), ("Spot", 0)])
-        self.assertEqual(cluster.fewer_copies, f"cannot list poddisruptionbudgets.policy: {ACCESS_DENIED}")
+        self.assertEqual(cluster.fewer_copies, f"cannot list horizontalpodautoscalers.autoscaling: {ACCESS_DENIED}")
         self.assertEqual(cluster.apps, ())
         apps = cluster.lines[0]
         self.assertEqual(

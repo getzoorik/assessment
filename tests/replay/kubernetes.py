@@ -16,7 +16,6 @@ from tests.replay.clusters import (
     SAMPLES,
     Cluster,
     autoscaler,
-    budget,
     container,
     direct_calls,
     invoke_logs,
@@ -52,7 +51,7 @@ from tests.replay.scenarios import (
 from zoorik.cloud.aws import AWS, AwsScope
 from zoorik.cloud.azure import AZURE, AzureScope
 from zoorik.kubectl.api import PAGE_SIZE
-from zoorik.kubectl.objects import BUDGETS, Json
+from zoorik.kubectl.objects import AUTOSCALERS, Json
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 
@@ -83,9 +82,9 @@ REFUSED_AZURE = (
     "'Microsoft.ContainerService/managedClusters/read'.\n"
 )
 REFUSED_AWS = "An error occurred (AccessDeniedException) when calling the operation: User is not authorized.\n"
-REFUSED_BUDGETS = (
-    'Error from server (Forbidden): poddisruptionbudgets.policy is forbidden: User "someone" cannot list resource '
-    '"poddisruptionbudgets" in API group "policy" at the cluster scope\n'
+REFUSED_AUTOSCALERS = (
+    'Error from server (Forbidden): horizontalpodautoscalers.autoscaling is forbidden: User "someone" cannot list '
+    'resource "horizontalpodautoscalers" in API group "autoscaling" at the cluster scope\n'
 )
 TIMED_OUT = "Unable to connect to the server: dial tcp 192.0.2.10:443: i/o timeout\n"
 
@@ -280,7 +279,6 @@ def worked_figure(window: SampleWindow = WINDOW) -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [],
-        "poddisruptionbudgets": [],
     }
     sample = top(*(f"shop  {name}  app  700m  1000Mi" for names in layout.values() for name in names))
     return Cluster(objects, (sample,) * window.samples)
@@ -290,7 +288,7 @@ def quiet_hours() -> Cluster:
     """Make a System pool of one machine that only critical add-ons tolerate, and a pool apps of six holding three apps.
 
     web, api and cart each run 4 copies, two to a machine, that ask 1500m and 2 GiB and peak at 900m and 1000 MiB.
-    api has an autoscaler of its own, and a disruption budget keeps 2 of cart's copies available.
+    api has an autoscaler of its own.
     """
     critical = [{"key": "CriticalAddonsOnly", "value": "true", "effect": "NoSchedule"}]
     machines = [f"apps-{number}" for number in range(1, 7)]
@@ -317,7 +315,6 @@ def quiet_hours() -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [autoscaler("shop", "api")],
-        "poddisruptionbudgets": [budget("shop", "cart", {"matchLabels": {"app": "cart"}}, minAvailable=2)],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
 
@@ -363,7 +360,7 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
 
 
 def quiet_hours_reads(refused: bool) -> List[Call]:
-    """Make the answers for reading the quiet-hours cluster, with its disruption budgets' list refused when refused.
+    """Make the answers for reading the quiet-hours cluster, with its autoscalers' list refused when refused.
 
     The region offers D4s v5 alone, so step 3 has no cheaper type to count.
     """
@@ -372,9 +369,9 @@ def quiet_hours_reads(refused: bool) -> List[Call]:
     path = kubeconfig("aks", SUB, GROUP, name)
     reads = direct_calls(quiet_hours(), kubeconfig=path)
     if refused:
-        budgets = kubectl("get", "--raw", f"{BUDGETS.path}?limit={PAGE_SIZE}", kubeconfig=path)
-        refusal = call(budgets, exit_code=1, stderr=REFUSED_BUDGETS)
-        reads = [refusal if each.argv == budgets else each for each in reads]
+        autoscalers = kubectl("get", "--raw", f"{AUTOSCALERS.path}?limit={PAGE_SIZE}", kubeconfig=path)
+        refusal = call(autoscalers, exit_code=1, stderr=REFUSED_AUTOSCALERS)
+        reads = [refusal if each.argv == autoscalers else each for each in reads]
     return [aks_list(record), credentials(name), *reads, skus(VM_TYPES[0])]
 
 
@@ -383,18 +380,18 @@ def aks_quiet_hours() -> KubernetesScenario:
 
     The System pool's machine stays, as no app tolerates its taint, and stays regular. After step 1 each pod asks 1170m
     and 1300 MiB, so three fit a machine and the twelve need four of apps' six, a saving of $292. At quiet times web
-    runs 2 copies and cart 3, one more than its budget's minAvailable; api keeps its 4, which its autoscaler sets. The
-    nine fit three machines: 730 x (0.5 x 4 + 0.5 x 3) x $0.20 is $511 for apps, a saving of $73. Those three run spot
-    at $0.04 then: 730 x (0.5 x 4 x 0.20 + 0.5 x 3 x 0.04) is $336, a saving of $175.
+    and cart run 2 copies each; api keeps its 4, which its autoscaler sets. The eight fit three machines: 730 x
+    (0.5 x 4 + 0.5 x 3) x $0.20 is $511 for apps, a saving of $73. Those three run spot at $0.04 then: 730 x
+    (0.5 x 4 x 0.20 + 0.5 x 3 x 0.04) is $336, a saving of $175.
     """
     return azure_scenario("aks-quiet-hours", quiet_hours_reads(False), (MACHINE_PRICES,))
 
 
 def aks_quiet_hours_not_counted() -> KubernetesScenario:
-    """Read the quiet-hours cluster with its disruption budgets refused and no spot price: $1,022 to $730, then no more.
+    """Read the quiet-hours cluster with its autoscalers refused and no spot price: $1,022 to $730, then no more.
 
-    Without its budgets no app is counted at fewer copies, and without a spot price apps' four machines stay regular at
-    quiet times too; the cluster names both reasons.
+    Without its autoscalers no app is counted at fewer copies, and without a spot price apps' four machines stay
+    regular at quiet times too; the cluster names both reasons.
     """
     return azure_scenario("aks-quiet-hours-not-counted", quiet_hours_reads(True), (machine_prices(D4S_ITEMS[0]),))
 
@@ -546,7 +543,6 @@ def node_kinds(window: SampleWindow = WINDOW) -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [],
-        "poddisruptionbudgets": [],
     }
     sample = top(
         "shop  web-1  app  100m  200Mi",

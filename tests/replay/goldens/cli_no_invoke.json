@@ -24,7 +24,7 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 3,
-   "sha256": "09e33d0923b9de0ee9d708a5359546ade52e11e65de6fe4b99911e1e9824a7a0",
+   "sha256": "c179c8f98a470c2e24bbdf46865d0e2ae3c56b385c13ae0daac1ff99a3eae1b7",
    "text": [
     [
      "Cloud cost assessment",
@@ -119,11 +119,6 @@
      "at",
      "2",
      "copies",
-     "(or",
-     "its",
-     "disruption",
-     "budget's",
-     "floor)",
      "for",
      "12",
      "hours",
@@ -244,11 +239,6 @@
      "at",
      "2",
      "copies",
-     "(or",
-     "its",
-     "disruption",
-     "budget's",
-     "floor)",
      "for",
      "12",
      "hours",

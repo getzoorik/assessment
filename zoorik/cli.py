@@ -65,8 +65,7 @@ STEPS = (
     "  3. cheaper machine types: the cheapest type, or mix of two, for each pool\n"
     "  4. packing across pools: each pod may move to any pool where it can run\n"
     "  5. fewer copies at quiet times: each app with 3 or more copies and no\n"
-    "     autoscaler of its own runs at 2 copies (or its disruption budget's\n"
-    "     floor) for 12 hours a day\n"
+    "     autoscaler of its own runs at 2 copies for 12 hours a day\n"
     "  6. spot: the machines running at quiet times, 12 h a day, on spot"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.

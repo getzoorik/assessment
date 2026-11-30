@@ -60,17 +60,16 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
   - a cluster in any other state is named as not assessed;
   - a cluster whose API server doesn't answer is named as not assessed. When its endpoint is private only, the reason says to run the assessment from inside its VPC.
 
-In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges, HorizontalPodAutoscalers and PodDisruptionBudgets. It keeps only these fields:
+In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges and HorizontalPodAutoscalers. It keeps only these fields:
 - **nodes:** name, labels, provider id, taints, capacity, allocatable and kubelet version;
-- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims, the pod's requests and limits, and each container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod or a PodDisruptionBudget's selector uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
+- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims, the pod's requests and limits, and each container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
 - **ReplicaSets and Jobs:** name, namespace and controller;
 - **volume claims and volumes:** names, the claim's namespace and volume, the volume's node affinity, CSI driver and disk type;
 - **CSINodes:** each driver's attach limit;
 - **LimitRanges:** namespace, type, min, max and maxLimitRequestRatio;
-- **HorizontalPodAutoscalers:** namespace, and the kind and name of the object each one scales;
-- **PodDisruptionBudgets:** namespace, selector and minAvailable.
+- **HorizontalPodAutoscalers:** namespace, and the kind and name of the object each one scales.
 
-A cluster whose HorizontalPodAutoscalers or PodDisruptionBudgets can't be listed is still read: it gets no step 5, and the report says why.
+A cluster whose HorizontalPodAutoscalers can't be listed is still read: it gets no step 5, and the report says why.
 
 It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, annotations or pod IPs.
 
@@ -229,7 +228,7 @@ The identity that created an EKS cluster usually has an access entry already. Fo
 **Inside each cluster:** the identity needs `get` and `list`, cluster-wide, on what the run reads. If it doesn't have them, a cluster admin can create this role and bind it. Replace `GROUP` with the Kubernetes group from the EKS access entry, or with the Entra ID group's object ID on AKS:
 
 ```bash
-kubectl create clusterrole zoorik-assess-read --verb=get,list --resource=nodes,pods,replicasets.apps,jobs.batch,persistentvolumeclaims,persistentvolumes,csinodes.storage.k8s.io,limitranges,horizontalpodautoscalers.autoscaling,poddisruptionbudgets.policy,pods.metrics.k8s.io
+kubectl create clusterrole zoorik-assess-read --verb=get,list --resource=nodes,pods,replicasets.apps,jobs.batch,persistentvolumeclaims,persistentvolumes,csinodes.storage.k8s.io,limitranges,horizontalpodautoscalers.autoscaling,pods.metrics.k8s.io
 kubectl create clusterrolebinding zoorik-assess-read --clusterrole=zoorik-assess-read --group=GROUP
 ```
 
@@ -283,12 +282,12 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 
 **Step 5, fewer copies at quiet times.** Apps with copies to spare run fewer of them for half of the hours, 12 a day, and today's count for the other half.
 - An app is a Deployment or an Argo Rollout, and its copies are its pods the run read. StatefulSets, DaemonSets and Jobs stay as they are.
-- An app with 3 or more copies and no HorizontalPodAutoscaler of its own (one whose scale target is the app, such as those KEDA creates) runs at its minimum at quiet times: 2 copies, or one more than the largest whole-number `minAvailable` of the PodDisruptionBudgets that select its pods, if that is higher. A percentage `minAvailable` and a `maxUnavailable` don't raise it. The copies kept are its first by name.
-- An app whose minimum is at or above its copies stays as it is, and so does an app the platform puts back as it was (`addonmanager.kubernetes.io/mode: Reconcile`).
+- An app with 3 or more copies and no HorizontalPodAutoscaler of its own (one whose scale target is the app, such as those KEDA creates) runs at 2 copies at quiet times. The copies kept are its first by name.
+- An app the platform puts back as it was (`addonmanager.kubernetes.io/mode: Reconcile`) stays as it is.
 - At quiet times the pods are packed onto as few of step 4's machines as hold them, by step 4's rules. No pool grows, and a pool may shrink to the platform's minimum.
 - The saving is half of step 4's monthly cost less half of the quiet hours' monthly cost, at regular prices.
-- A cluster whose HorizontalPodAutoscalers or PodDisruptionBudgets couldn't be read gets no step 5, and the report says why.
-- The report states the assumption beside the figure: each app with 3 or more copies and no autoscaler of its own runs at 2 copies (or its disruption budget's floor) for 12 hours a day.
+- A cluster whose HorizontalPodAutoscalers couldn't be read gets no step 5, and the report says why.
+- The report states the assumption beside the figure: each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day.
 
 **Step 6, spot.** The machines running at quiet times are counted on spot for those 12 hours a day, and step 4's machines at their regular price for the other 12. One formula holds for every cluster: a line's month costs 730 × (0.5 × its machines after step 4 × the regular price + 0.5 × its machines at quiet times × the spot price).
 - An AKS system pool stays on regular machines, and a line on spot today stays as it is.
@@ -371,7 +370,7 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
-- in an assessed cluster: machines with no list price, usage that couldn't be read, pods with no controller, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or a node the allocatable rules don't reproduce), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers or PodDisruptionBudgets the run couldn't read), and machines at quiet times with no spot price;
+- in an assessed cluster: machines with no list price, usage that couldn't be read, pods with no controller, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or a node the allocatable rules don't reproduce), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size with fewer than 8 data-disk slots;

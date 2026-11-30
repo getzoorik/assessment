@@ -9,7 +9,7 @@ from zoorik.cloud.cli import Host, Reason, reason_row, summary
 from zoorik.cloud.fields import parse_json
 from zoorik.errors import ApiUnreachable, AssessmentError, ClusterUnreadable, ToolNotInstalled
 from zoorik.kubectl.api import PAGE_SIZE, REQUEST_TIMEOUT, Snapshot, snapshot
-from zoorik.kubectl.objects import KINDS, SCALING_KINDS, Json, Kind, slim_page
+from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS, Json, Kind, slim_page
 from zoorik.kubectl.usage import SAMPLE_INTERVAL, ContainerKey, Peak, SampleWindow, Usage, top_table, usage_of
 from zoorik.system.process import Completed
 
@@ -95,8 +95,8 @@ class DirectKubeApi:
         if checked.exit != 0:
             raise failure(checked.stderr)
         items: Dict[str, List[Json]] = {kind.name: self._list(kind) for kind in KINDS}
-        scaling = {kind.name: self._list_or_reason(kind) for kind in SCALING_KINDS}
-        return snapshot(items, scaling, self._usage(window))
+        optional = {kind.name: self._list_or_reason(kind) for kind in OPTIONAL_KINDS}
+        return snapshot(items, optional, self._usage(window))
 
     def _convert(self) -> None:
         """Make the kubeconfig sign in through kubelogin with the Azure CLI's sign-in."""

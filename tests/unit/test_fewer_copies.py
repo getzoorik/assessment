@@ -2,20 +2,19 @@
 
 import unittest
 from dataclasses import replace
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Dict, Optional, Tuple
 
 from tests.unit.fleet import APPS, GIB, NAMESPACE, api_pod, machine, placed, pool, state
 from zoorik.kubectl.api import Scaling
-from zoorik.kubectl.objects import ADDON_MODE, Autoscaler, DisruptionBudget, LabelSelector
+from zoorik.kubectl.objects import ADDON_MODE, Autoscaler
 from zoorik.kubernetes.assessment import app_results, line_results
-from zoorik.kubernetes.model import AppResult, ClusterState, Pod, Workload
+from zoorik.kubernetes.model import AppResult, ClusterState, Workload
 from zoorik.kubernetes.steps import Pipeline, cost
-from zoorik.kubernetes.steps.fewer_copies import ASSUMPTION, ROW, FewerCopies, minimum_copies
+from zoorik.kubernetes.steps.fewer_copies import ASSUMPTION, ROW, FewerCopies
 from zoorik.kubernetes.steps.smaller_pods import RECONCILE
 
 WEB = Workload("Deployment", NAMESPACE, "web")
-NOTHING = Scaling((), (), None)
-FRONT = LabelSelector({"tier": "front"}, ())
+NOTHING = Scaling((), None)
 
 
 def app(
@@ -29,7 +28,7 @@ def app(
     machines = [machine(f"m{index}") for index in range(1, (copies + per_machine - 1) // per_machine + 1)]
     pods = [
         placed(
-            api_pod(f"{workload.name}-{index}", cpu, GIB, labels=labels or {"tier": "front"}),
+            api_pod(f"{workload.name}-{index}", cpu, GIB, labels=labels or {}),
             f"m{index // per_machine + 1}",
             workload=workload,
         )
@@ -42,13 +41,6 @@ def quiet_copies(after: ClusterState) -> Tuple[int, int]:
     """Count the machines and the pods at quiet times."""
     assert after.quiet is not None
     return len(after.quiet.machines), len(after.quiet.pods)
-
-
-def budget(
-    min_available: Optional[int], selector: Optional[LabelSelector] = FRONT, namespace: str = NAMESPACE
-) -> Scaling:
-    """Give the scaling of a cluster with one disruption budget."""
-    return Scaling((), (DisruptionBudget(namespace, selector, min_available),), None)
 
 
 class WorkedFigureTest(unittest.TestCase):
@@ -73,9 +65,14 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual(lines, [(2, 2, 1, 292, 219)])
         self.assertEqual(
             ASSUMPTION,
-            "each app with 3 or more copies and no autoscaler of its own runs at 2 copies (or its disruption "
-            "budget's floor) for 12 hours a day",
+            "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
         )
+
+    def test_an_app_of_3_or_of_6_copies_drops_to_2(self) -> None:
+        """3 copies on two machines and 6 on three, of 1.5 cores each, are 2 on one machine at quiet times."""
+        for copies in (3, 6):
+            with self.subTest(copies):
+                self.assertEqual(quiet_copies(FewerCopies(NOTHING).apply(app(copies))), (1, 2))
 
     def test_the_copies_kept_are_the_first_by_name(self) -> None:
         """The copies that run at quiet times are the app's first two pods by namespace and name."""
@@ -90,14 +87,14 @@ class StaysTest(unittest.TestCase):
     def test_an_app_with_its_own_autoscaler_stays(self) -> None:
         """An HPA whose scale target is the app, KEDA's included, keeps all its copies; one of another app doesn't."""
         today = app(4)
-        own = Scaling((Autoscaler(NAMESPACE, "Deployment", "web"),), (), None)
+        own = Scaling((Autoscaler(NAMESPACE, "Deployment", "web"),), None)
         self.assertEqual(FewerCopies(own).apply(today), today)
         others = [
             Autoscaler(NAMESPACE, "Deployment", "api"),
             Autoscaler(NAMESPACE, "StatefulSet", "web"),
             Autoscaler("other", "Deployment", "web"),
         ]
-        self.assertEqual(quiet_copies(FewerCopies(Scaling(tuple(others), (), None)).apply(today)), (1, 2))
+        self.assertEqual(quiet_copies(FewerCopies(Scaling(tuple(others), None)).apply(today)), (1, 2))
 
     def test_an_app_of_2_copies_a_statefulset_and_a_reconciled_app_stay(self) -> None:
         """2 copies have none to spare; StatefulSets, DaemonSets, Jobs and an app the platform resets stay too."""
@@ -117,58 +114,16 @@ class StaysTest(unittest.TestCase):
         after = FewerCopies(NOTHING).apply(app(4, workload=Workload("Rollout", NAMESPACE, "web")))
         self.assertEqual(quiet_copies(after), (1, 2))
 
-    def test_an_app_whose_budget_floor_is_at_or_above_its_copies_stays(self) -> None:
-        """A budget's minAvailable of 3 on 4 copies makes the minimum 4, so the app keeps every copy."""
+    def test_a_cluster_whose_autoscalers_were_not_read_gets_no_step_5(self) -> None:
+        """One could hold any app at its copies, so no app is counted."""
         today = app(4)
-        self.assertEqual(FewerCopies(budget(3)).apply(today), today)
-
-    def test_a_cluster_whose_autoscalers_or_budgets_were_not_read_gets_no_step_5(self) -> None:
-        """Either could hold any app at its copies, so no app is counted."""
-        today = app(4)
-        self.assertEqual(
-            FewerCopies(Scaling((), (), "cannot list poddisruptionbudgets.policy: access denied")).apply(today), today
-        )
+        reason = "cannot list horizontalpodautoscalers.autoscaling: access denied"
+        self.assertEqual(FewerCopies(Scaling((), reason)).apply(today), today)
 
     def test_copies_that_free_no_machine_leave_the_state_as_it_was(self) -> None:
         """4 copies of 0.5 cores share one machine, so 2 copies at quiet times free none, and nothing is counted."""
         today = app(4, 500, per_machine=4)
         self.assertEqual(FewerCopies(NOTHING).apply(today), today)
-
-
-class MinimumTest(unittest.TestCase):
-    """minimum_copies: 2, or one more than the largest whole-number floor of a budget that selects the app."""
-
-    def copies(self, number: int) -> Sequence[Pod]:
-        """Give an app's copies, each labelled tier: front."""
-        return app(number, 100, per_machine=number).pods
-
-    def test_the_minimum_is_2_or_one_more_than_a_budgets_floor(self) -> None:
-        """A minAvailable of 1 keeps 2, one of 2 keeps 3, and the largest of two budgets wins."""
-        pods = self.copies(6)
-        self.assertEqual(minimum_copies(pods, ()), 2)
-        self.assertEqual(minimum_copies(pods, budget(1).budgets), 2)
-        self.assertEqual(minimum_copies(pods, budget(2).budgets), 3)
-        self.assertEqual(minimum_copies(pods, (*budget(1).budgets, *budget(4).budgets)), 5)
-
-    def test_a_percentage_or_max_unavailable_and_a_budget_of_other_pods_raise_nothing(self) -> None:
-        """A budget with no whole-number floor, one in another namespace and one selecting other labels keep 2."""
-        pods = self.copies(6)
-        budgets = [
-            *budget(None).budgets,
-            *budget(4, namespace="other").budgets,
-            *budget(4, LabelSelector({"tier": "back"}, ())).budgets,
-            *budget(4, None).budgets,
-        ]
-        self.assertEqual(minimum_copies(pods, budgets), 2)
-
-    def test_an_empty_selector_selects_every_pod_of_its_namespace(self) -> None:
-        """A budget whose selector is empty selects the app's pods, so its floor counts."""
-        self.assertEqual(minimum_copies(self.copies(6), budget(3, LabelSelector({}, ())).budgets), 4)
-
-    def test_an_app_keeps_every_copy_when_it_has_none_to_spare(self) -> None:
-        """Fewer than 3 copies, or a minimum at or above the copies, keeps them all."""
-        self.assertEqual(minimum_copies(self.copies(2), ()), 2)
-        self.assertEqual(minimum_copies(self.copies(4), budget(5).budgets), 4)
 
 
 class PoolsTest(unittest.TestCase):

@@ -110,7 +110,7 @@
      },
      {
       "after": 58,
-      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies (or its disruption budget's floor) for 12 hours a day",
+      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
       "before": 58,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times"

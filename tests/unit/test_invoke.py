@@ -29,18 +29,17 @@ from tests.unit.clis import CloudTestCase, WatchingRunner
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import ClusterUnreadable, UnexpectedResponse
-from zoorik.kubectl.api import Snapshot
+from zoorik.kubectl.api import Scaling, Snapshot
 from zoorik.kubectl.direct import DOCS, DirectKubeApi, Kubeconfig
 from zoorik.kubectl.invoke import (
     INVOKE_NAMESPACE,
     INVOKE_READ_SECONDS,
-    LISTED,
     TOO_LARGE,
     InvokeKubeApi,
     script,
     sections_of,
 )
-from zoorik.kubectl.objects import BUDGETS, SCALING_KINDS
+from zoorik.kubectl.objects import AUTOSCALERS, KINDS, OPTIONAL_KINDS
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow, Usage, peaks, top_table, usage_of
 
 # Azure gives back at most 512 KB of a command invoke's logs.
@@ -141,15 +140,11 @@ class InvokeReadTest(InvokeTestCase):
         logs = invoke_logs(invoke_text(SMALL, {"nodes": FORBIDDEN.replace("\n", " ")}))
         self.assertEqual(self.unreadable(logs), FORBIDDEN_REASON)
 
-    def test_an_autoscaler_or_budget_list_that_fails_leaves_the_cluster_read(self) -> None:
-        """A section of either kind step 5 needs that is an error gives its reason, and the cluster is read."""
-        for kind in SCALING_KINDS:
-            with self.subTest(kind=kind.name):
-                read = self.invoke(invoke_logs(invoke_text(SMALL, {kind.name: FORBIDDEN.replace("\n", " ")})))
-                self.assertEqual(read.scaling.reason, f"cannot list {kind.resource}: {ACCESS_DENIED}")
-                self.assertEqual(len(read.pods), 8)
-                web = {item.name: item.labels for item in read.pods}["web-6d4b75cb6d-abcde"]
-                self.assertEqual("tier" in web, kind is not BUDGETS)
+    def test_an_autoscaler_list_that_fails_leaves_the_cluster_read(self) -> None:
+        """An autoscalers' section that is an error gives its reason, and the cluster is read without them."""
+        read = self.invoke(invoke_logs(invoke_text(SMALL, {AUTOSCALERS.name: FORBIDDEN.replace("\n", " ")})))
+        self.assertEqual(read.scaling, Scaling((), f"cannot list {AUTOSCALERS.resource}: {ACCESS_DENIED}"))
+        self.assertEqual(len(read.pods), 8)
 
     def test_missing_metrics_give_no_usage_named(self) -> None:
         """When no sample answered, the kinds are read and the usage says why."""
@@ -241,29 +236,21 @@ class ScriptTest(InvokeTestCase):
         sample = "kubectl top pods -A --containers --no-headers --request-timeout=60s"
         self.assertEqual(
             calls,
-            [f"kubectl get {kind.resource} -A -o json --chunk-size=500 --request-timeout=60s" for kind in LISTED]
+            [
+                f"kubectl get {kind.resource} -A -o json --chunk-size=500 --request-timeout=60s"
+                for kind in (*KINDS, *OPTIONAL_KINDS)
+            ]
             + [sample, "sleep 30", sample, "sleep 30", sample],
         )
-        self.assertEqual([kind.name for kind in LISTED[:2]], ["horizontalpodautoscalers", "poddisruptionbudgets"])
 
-    def test_a_label_no_placement_term_or_budget_uses_is_dropped_the_same_way(self) -> None:
-        """The script's jq drops the labels the direct read drops, and keeps the same ones, a budget's key too."""
+    def test_a_label_no_placement_term_uses_is_dropped_the_same_way(self) -> None:
+        """The script's jq drops the labels the direct read drops, and keeps the same ones."""
         self.run_in_folder(SMALL, SHORT_WINDOW)
         through_script = {item.name: item.labels for item in self.invoke(self.logs, SHORT_WINDOW).pods}
         direct = {item.name: item.labels for item in self.direct(SMALL, SHORT_WINDOW).pods}
         self.assertEqual(through_script, direct)
         self.assertEqual(
             through_script["web-6d4b75cb6d-abcde"],
-            {"app": "web", "pod-template-hash": "6d4b75cb6d", "version": "v2", "tier": "front"},
-        )
-
-    def test_a_budget_list_that_fails_through_the_script_narrows_without_it(self) -> None:
-        """Without the budgets, the script's jq narrows the labels as the direct read does, and keeps the reason."""
-        self.run_in_folder(SMALL, SHORT_WINDOW, {BUDGETS.name: FORBIDDEN})
-        read = self.invoke(self.logs, SHORT_WINDOW)
-        self.assertEqual(read.scaling.reason, f"cannot list {BUDGETS.resource}: {ACCESS_DENIED}")
-        self.assertEqual(
-            {item.name: item.labels for item in read.pods}["web-6d4b75cb6d-abcde"],
             {"app": "web", "pod-template-hash": "6d4b75cb6d", "version": "v2"},
         )
 

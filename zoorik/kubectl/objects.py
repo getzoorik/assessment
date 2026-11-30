@@ -62,7 +62,7 @@ class FoldedKeys:
 
 @dataclass(frozen=True)
 class PodLabels:
-    """A pod's labels: kept whole in a page, then narrowed to the keys a placement term or a disruption budget uses."""
+    """A pod's labels: kept whole in a page, then narrowed to the keys a placement term uses."""
 
 
 Rule = Union[Whole, Fields, Each, FoldedKeys, PodLabels]
@@ -228,7 +228,6 @@ AUTOSCALER = Fields(
         "spec": Fields({"scaleTargetRef": Fields({"kind": WHOLE, "name": WHOLE})}),
     }
 )
-BUDGET = Fields({"metadata": Fields({"namespace": WHOLE}), "spec": Fields({"selector": WHOLE, "minAvailable": WHOLE})})
 
 
 NODES = Kind("nodes", "nodes", "/api/v1/nodes", "Node", NODE)
@@ -261,15 +260,8 @@ AUTOSCALERS = Kind(
     "HorizontalPodAutoscaler",
     AUTOSCALER,
 )
-BUDGETS = Kind(
-    "poddisruptionbudgets",
-    "poddisruptionbudgets.policy",
-    "/apis/policy/v1/poddisruptionbudgets",
-    "PodDisruptionBudget",
-    BUDGET,
-)
-# Only the copies at quiet times need these two, so a cluster where one can't be read is still read without them.
-SCALING_KINDS = (AUTOSCALERS, BUDGETS)
+# Only the copies at quiet times need the autoscalers, so a cluster where they can't be read is still read without them.
+OPTIONAL_KINDS = (AUTOSCALERS,)
 
 
 # ---------------------------------------------------------------- keeping the allowed fields
@@ -345,15 +337,13 @@ JQ_HELPERS = (
     "def e(w; f): w as $w | map(select(.[$w]) | f); "
     "def sk: ((.matchLabels // {}) | keys) + [(.matchExpressions // [])[] | .key];"
 )
-# The label keys a required placement term of any pod in $p uses, the keys of each disruption budget's selector in $b,
-# and the add-on manager's mode, as a set.
+# The label keys a required placement term of any pod in $p uses, and the add-on manager's mode, as a set.
 LABEL_KEYS_JQ = (
     "[$p[] | .spec | ((.topologySpreadConstraints // [])[] "
     f'| select(.whenUnsatisfiable == "{DO_NOT_SCHEDULE}") '
     "| (((.labelSelector // {}) | sk) + (.matchLabelKeys // []))[]), "
     f"(((.affinity.podAffinity.{REQUIRED} // []) + (.affinity.podAntiAffinity.{REQUIRED} // []))[] "
     "| (((.labelSelector // {}) | sk) + (.matchLabelKeys // []) + (.mismatchLabelKeys // []))[])] "
-    "+ [$b[][] | (.spec.selector // empty) | sk[]] "
     f'+ ["{ADDON_MODE}"] | map({{(.): true}}) | add'
 )
 NARROW_LABELS_JQ = "if .metadata.labels != null then .metadata.labels |= with_entries(select($keep[.key])) else . end"
@@ -376,8 +366,7 @@ def jq(rule: Rule) -> str:
 def jq_filter(kind: Kind) -> str:
     """Write the jq program that turns kubectl get's answer for kind into what slim_page keeps, pod labels narrowed.
 
-    The pods' labels are narrowed inside the cluster, as with_kept_labels narrows them, so the answer stays small. The
-    program for pods reads the disruption budgets' answer as $b, which holds nothing when they couldn't be read.
+    The pods' labels are narrowed inside the cluster, as with_kept_labels narrows them, so the answer stays small.
     """
     test = "" if kind.test is None else f" | select({kind.test.jq()})"
     items = f"[.items[] | {jq(kind.item)}{test}]"
@@ -521,7 +510,7 @@ class Pod:
     controller: Optional[OwnerRef]
     # None for a pod not placed yet.
     node: Optional[str]
-    # Only the labels whose keys a required placement term or a disruption budget uses, and the add-on manager's mode.
+    # Only the labels whose keys a required placement term uses, and the add-on manager's mode.
     labels: Mapping[str, str]
     overhead: Mapping[str, int]
     # The pod-level resources; None when the pod sets none.
@@ -613,17 +602,6 @@ class Autoscaler:
     namespace: str
     kind: str
     name: str
-
-
-@dataclass(frozen=True)
-class DisruptionBudget:
-    """A PodDisruptionBudget: the pods it selects, and the copies it keeps available when that is a whole number."""
-
-    namespace: str
-    # None selects no pods; an empty selector selects every pod in the namespace.
-    selector: Optional[LabelSelector]
-    # None for a percentage, and for a budget that sets maxUnavailable instead.
-    min_available: Optional[int]
 
 
 # The API leaves an empty map or list out of an object, so one that is missing is empty.
@@ -861,17 +839,6 @@ def read_autoscaler(record: Record) -> Autoscaler:
     return Autoscaler(record.record("metadata").text("namespace"), target.text("kind"), target.text("name"))
 
 
-def read_budget(record: Record) -> DisruptionBudget:
-    """Read one PodDisruptionBudget; its minAvailable is a whole number or a percentage."""
-    metadata, spec = record.record("metadata"), record.optional_record("spec")
-    floor = None if spec is None else spec.optional_whole_or_text("minAvailable")
-    return DisruptionBudget(
-        metadata.text("namespace"),
-        None if spec is None else _selector(spec.optional_record("selector")),
-        floor if isinstance(floor, int) else None,
-    )
-
-
 # ---------------------------------------------------------------- the pod labels the run reads
 
 
@@ -882,13 +849,13 @@ def selector_keys(selector: Optional[LabelSelector]) -> Set[str]:
     return {*selector.match_labels, *(requirement.key for requirement in selector.match_expressions)}
 
 
-def label_keys(pods: Sequence[Pod], budgets: Sequence[DisruptionBudget]) -> FrozenSet[str]:
-    """Name the label keys a required placement term of any pod or a disruption budget uses, and the add-on mode.
+def label_keys(pods: Sequence[Pod]) -> FrozenSet[str]:
+    """Name the label keys a required placement term of any pod uses, and the add-on mode.
 
     Those are the keys of the label selectors and matchLabelKeys of DoNotSchedule spread constraints, and of required
-    pod affinity and anti-affinity terms, with their mismatchLabelKeys, and the keys of each budget's selector.
+    pod affinity and anti-affinity terms, with their mismatchLabelKeys.
     """
-    keys: Set[str] = {ADDON_MODE, *(key for budget in budgets for key in selector_keys(budget.selector))}
+    keys: Set[str] = {ADDON_MODE}
     for pod in pods:
         for constraint in pod.spread:
             if constraint.when_unsatisfiable == DO_NOT_SCHEDULE:
@@ -898,7 +865,7 @@ def label_keys(pods: Sequence[Pod], budgets: Sequence[DisruptionBudget]) -> Froz
     return frozenset(keys)
 
 
-def with_kept_labels(pods: Sequence[Pod], budgets: Sequence[DisruptionBudget]) -> Tuple[Pod, ...]:
-    """Keep of each pod's labels only those whose keys label_keys names for these pods and budgets."""
-    keys = label_keys(pods, budgets)
+def with_kept_labels(pods: Sequence[Pod]) -> Tuple[Pod, ...]:
+    """Keep of each pod's labels only those whose keys label_keys names for these pods."""
+    keys = label_keys(pods)
     return tuple(replace(pod, labels={key: value for key, value in pod.labels.items() if key in keys}) for pod in pods)

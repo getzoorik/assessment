@@ -15,7 +15,7 @@
      "name": "cluster-quiet",
      "region": "westeurope"
     },
-    "fewer_copies": "cannot list poddisruptionbudgets.policy: access denied (it needs cluster-wide read access; see github.com/getzoorik/assessment#access-it-needs)",
+    "fewer_copies": "cannot list horizontalpodautoscalers.autoscaling: access denied (it needs cluster-wide read access; see github.com/getzoorik/assessment#access-it-needs)",
     "lines": [
      {
       "after": 4,
@@ -80,7 +80,7 @@
      },
      {
       "after": 730,
-      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies (or its disruption budget's floor) for 12 hours a day",
+      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
       "before": 730,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times"
