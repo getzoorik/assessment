@@ -5,6 +5,7 @@ rows, so a long table goes on over pages, each part repeating the column titles.
 """
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import List, Optional, Protocol, Sequence, Tuple, Union
 
 from zoorik.report.pdf import (
@@ -388,7 +389,7 @@ class _LaidRow:
     cells: Tuple[_LaidCell, ...]
     total: bool
 
-    @property
+    @cached_property
     def height(self) -> float:
         """Give the row's height: its tallest cell, with 6 points above and below."""
         return 12 + max(cell.height for cell in self.cells)

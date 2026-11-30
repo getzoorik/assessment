@@ -226,6 +226,22 @@ class Filler:
         self.drawn.append(y)
 
 
+class Measured:
+    """A cell's art for tests: how many times its height was asked for."""
+
+    def __init__(self) -> None:
+        """Make an art that nobody has measured."""
+        self.times = 0
+
+    def height(self, width: float) -> float:
+        """Count the time, and give the art's height."""
+        self.times += 1
+        return 10
+
+    def draw(self, pdf: Pdf, x: float, y: float, width: float) -> None:
+        """Draw nothing."""
+
+
 class SampleTest(unittest.TestCase):
     """A made-up report that uses every block."""
 
@@ -320,6 +336,14 @@ class CardTest(unittest.TestCase):
         card = Card.of(rows(3, total=False))
         self.assertIsNone(card.split(card.min_height - 1))
         self.assertIsNone(card.split(card.height + 1))
+
+    def test_a_rows_height_is_worked_out_once(self) -> None:
+        """90 rows over pages: each cell is measured once for its row and once to centre it, 180 times in all."""
+        art = Measured()
+        report = Report("Title", "Subtitle", DATE, "Footer")
+        report.add(Card.of(Table([Column(1.0)], ["Row"], [[Cell("row", art=art)] for _ in range(90)])))
+        report.pdf()
+        self.assertEqual(art.times, 2 * 90)
 
 
 class PagesTest(unittest.TestCase):
