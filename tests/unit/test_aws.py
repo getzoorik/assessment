@@ -2,14 +2,20 @@
 
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Dict, List, Sequence
+from typing import Dict, List, Sequence, Tuple
 
+from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.cloud.aws import (
     EC2_PRICES,
     INSTANCE_TYPES_TIMEOUT,
+    METRIC_SUMS,
     PRICE_LIST_TIMEOUT,
+    REQUEST_METRICS,
+    AppBalancer,
+    AppListener,
     AttachedVolume,
     AwsCli,
     AwsScope,
@@ -17,8 +23,13 @@ from zoorik.cloud.aws import (
     EbsVolume,
     Ec2Instance,
     EksCluster,
+    InboundRule,
     Invocation,
+    ListenerAction,
+    ListenerRule,
     PriceDimension,
+    RuleCondition,
+    SecurityGroup,
     SpotPrice,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
@@ -586,3 +597,301 @@ class MetricsAndPricesTest(CloudTestCase):
         cli.volumes("eu-west-1")
         for argv in runner.argvs:
             self.assertIn("--region", argv)
+
+
+class LoadBalancersTest(CloudTestCase):
+    """Elastic Load Balancing, and what stands around a load balancer."""
+
+    def cli(self, *calls: Call) -> AwsCli:
+        """Make an AWS that answers from calls."""
+        host, _ = self.host(calls)
+        return AwsCli(host, StartedCommands())
+
+    def elb(self, *args: str) -> List[str]:
+        """Give an Elastic Load Balancing command of eu-west-1."""
+        return aws("elbv2", *args, "--region", "eu-west-1")
+
+    def test_application_load_balancers_are_read(self) -> None:
+        """The other kinds aren't asked about, and one that can't be read leaves out only itself."""
+        record: Dict[str, object] = {
+            "LoadBalancerArn": "arn-one",
+            "Type": "application",
+            "State": {"Code": "active"},
+            "Scheme": "internal",
+            "VpcId": "vpc-one",
+            "IpAddressType": "ipv4",
+            "AvailabilityZones": [{"ZoneName": "a", "SubnetId": "subnet-a"}, {"ZoneName": "b", "SubnetId": "subnet-b"}],
+            "SecurityGroups": ["sg-one", "sg-two"],
+            "CreatedTime": "2026-01-05T09:00:00.120000+00:00",
+        }
+        pooled = {
+            **record,
+            "LoadBalancerArn": "arn-two",
+            "CustomerOwnedIpv4Pool": "pool-one",
+            "IpamPools": {"Ipv4IpamPoolId": "pool-two"},
+        }
+        odd = {key: value for key, value in record.items() if key != "VpcId"}
+        others = [{"LoadBalancerArn": f"arn-{kind}", "Type": kind} for kind in ("network", "gateway")]
+        listing = answer(self.elb("describe-load-balancers"), {"LoadBalancers": [record, *others, odd, pooled]})
+        found = self.cli(listing).app_balancers("eu-west-1")
+        one = AppBalancer(
+            arn="arn-one",
+            state="active",
+            scheme="internal",
+            vpc="vpc-one",
+            addresses="ipv4",
+            subnets=frozenset(("subnet-a", "subnet-b")),
+            security_groups=frozenset(("sg-one", "sg-two")),
+            pools=(None, None),
+            created="2026-01-05T09:00:00.120000+00:00",
+        )
+        self.assertEqual(found.read, (one, replace(one, arn="arn-two", pools=("pool-one", "pool-two"))))
+        self.assertEqual([row.reason for row in found.unreadable], ["its record can't be read: VpcId is missing"])
+
+    def test_tags_are_read_twenty_load_balancers_at_a_time(self) -> None:
+        """21 load balancers take two calls; a tag may have no value, and a load balancer no tags."""
+        arns = [f"arn-{index}" for index in range(21)]
+        first: List[Dict[str, object]] = [{"ResourceArn": arn, "Tags": []} for arn in arns[1:20]]
+        first.append({"ResourceArn": "arn-0", "Tags": [{"Key": "team", "Value": "web"}, {"Key": "kept"}]})
+        second = [{"ResourceArn": "arn-20", "Tags": [{"Key": "team", "Value": "shop"}]}]
+        tags = self.cli(
+            answer(self.elb("describe-tags", "--resource-arns", *arns[:20]), {"TagDescriptions": first}),
+            answer(self.elb("describe-tags", "--resource-arns", "arn-20"), {"TagDescriptions": second}),
+        ).balancer_tags("eu-west-1", arns)
+        self.assertEqual(
+            (tags["arn-0"], tags["arn-1"], tags["arn-20"]), ({"team": "web", "kept": ""}, {}, {"team": "shop"})
+        )
+
+    def test_quotas_are_read_by_name(self) -> None:
+        """AWS gives each quota as text."""
+        limits = {"Limits": [{"Name": "rules-per-application-load-balancer", "Max": "100"}]}
+        found = self.cli(answer(self.elb("describe-account-limits"), limits)).balancer_limits("eu-west-1")
+        self.assertEqual(found, {"rules-per-application-load-balancer": 100})
+
+    def test_attributes_are_read(self) -> None:
+        """A load balancer's and a listener's, each with its key and value."""
+        listed = {"Attributes": [{"Key": "idle_timeout.timeout_seconds", "Value": "60"}]}
+        cli = self.cli(
+            answer(self.elb("describe-load-balancer-attributes", "--load-balancer-arn", "arn-one"), listed),
+            answer(self.elb("describe-listener-attributes", "--listener-arn", "listener-one"), {"Attributes": []}),
+        )
+        found = cli.balancer_attributes("eu-west-1", "arn-one")
+        self.assertEqual(found, frozenset((("idle_timeout.timeout_seconds", "60"),)))
+        self.assertEqual(cli.listener_attributes("eu-west-1", "listener-one"), frozenset())
+
+    def test_the_web_acl_of_a_load_balancer_is_named(self) -> None:
+        """None when it has none: the query gives an answer that is never empty, which aws would print nothing for."""
+        asked = ("wafv2", "get-web-acl-for-resource", "--resource-arn", "arn-one", "--query", "{acl: WebACL.ARN}")
+        argv = aws(*asked, "--region", "eu-west-1")
+        for acl in ("acl-one", None):
+            with self.subTest(acl):
+                found = self.cli(answer(argv, {"acl": acl})).balancer_firewall("eu-west-1", "arn-one")
+                self.assertEqual(found, acl)
+
+    def test_target_groups_are_read_by_load_balancer(self) -> None:
+        """One call gives the region's; a target group behind no load balancer is nobody's."""
+        groups: List[Dict[str, object]] = [
+            {"TargetGroupArn": "group-one", "LoadBalancerArns": ["arn-one"]},
+            {"TargetGroupArn": "group-two", "LoadBalancerArns": []},
+            {"TargetGroupArn": "group-three", "LoadBalancerArns": ["arn-one"]},
+            {"TargetGroupArn": "group-four"},
+        ]
+        found = self.cli(answer(self.elb("describe-target-groups"), {"TargetGroups": groups}))
+        self.assertEqual(found.balancer_target_groups("eu-west-1"), {"arn-one": ("group-one", "group-three")})
+
+    def test_targets_are_counted(self) -> None:
+        """Each target that is registered counts, healthy or not."""
+        argv = self.elb("describe-target-health", "--target-group-arn", "group-one")
+        targets = [{"Target": {"Id": name}, "TargetHealth": {"State": "unhealthy"}} for name in ("i-one", "i-two")]
+        found = self.cli(answer(argv, {"TargetHealthDescriptions": targets})).target_count("eu-west-1", "group-one")
+        self.assertEqual(found, 2)
+
+    def test_listeners_are_read(self) -> None:
+        """An HTTPS listener's TLS and client settings, and what each does with a request no rule takes."""
+        https = {
+            "ListenerArn": "listener-one",
+            "Port": 443,
+            "Protocol": "HTTPS",
+            "SslPolicy": "policy-one",
+            "MutualAuthentication": {
+                "Mode": "verify",
+                "TrustStoreArn": "store-one",
+                "IgnoreClientCertificateExpiry": False,
+                "AdvertiseTrustStoreCaNames": "off",
+                "TrustStoreAssociationStatus": "active",
+            },
+            "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}],
+        }
+        to = {
+            "Protocol": "HTTPS",
+            "Port": "443",
+            "Host": "#{host}",
+            "Path": "/#{path}",
+            "Query": "#{query}",
+            "StatusCode": "HTTP_301",
+        }
+        http = {
+            "ListenerArn": "listener-two",
+            "Port": 80,
+            "Protocol": "HTTP",
+            "DefaultActions": [{"Type": "redirect", "RedirectConfig": to}, {"Type": "forward"}],
+        }
+        argv = self.elb("describe-listeners", "--load-balancer-arn", "arn-one")
+        found = self.cli(answer(argv, {"Listeners": [https, http]})).app_listeners("eu-west-1", "arn-one")
+        not_found = ListenerAction("fixed-response", ("404", ""))
+        redirect = ListenerAction("redirect", ("HTTPS", "443", "#{host}", "/#{path}", "#{query}", "HTTP_301"))
+        self.assertEqual(
+            found,
+            (
+                AppListener(
+                    "listener-one",
+                    443,
+                    "HTTPS",
+                    "policy-one",
+                    ("verify", "store-one", "off", "False"),
+                    (not_found,),
+                ),
+                AppListener("listener-two", 80, "HTTP", None, (), (redirect, ListenerAction("forward", ()))),
+            ),
+        )
+
+    def test_rules_are_read_in_the_order_they_are_tried(self) -> None:
+        """By their priority as a number, without the default one; a condition on hosts or paths gives its values."""
+        path = {"Field": "path-pattern", "Values": ["/*"], "PathPatternConfig": {"Values": ["/*"]}}
+        host = {"Field": "host-header", "HostHeaderConfig": {"Values": ["a.com", "b.com"]}}
+        regex = {"Field": "host-header", "HostHeaderConfig": {"RegexValues": ["^a"]}, "RegexValues": ["^a"]}
+        header = {"Field": "http-header", "HttpHeaderConfig": {"HttpHeaderName": "x", "Values": ["1"]}}
+        forward = [{"Type": "forward", "TargetGroupArn": "group-one"}]
+        rules = [
+            {"Priority": "10", "IsDefault": False, "Conditions": [regex, header], "Actions": forward},
+            {"Priority": "9", "IsDefault": False, "Conditions": [host, path], "Actions": forward},
+            {"Priority": "default", "IsDefault": True, "Conditions": [], "Actions": forward},
+        ]
+        argv = self.elb("describe-rules", "--listener-arn", "listener-one")
+        found = self.cli(answer(argv, {"Rules": rules})).listener_rules("eu-west-1", "listener-one")
+        hosts, paths = RuleCondition("host-header", ("a.com", "b.com")), RuleCondition("path-pattern", ("/*",))
+        others = (RuleCondition("host-header", ()), RuleCondition("http-header", ()))
+        actions = (ListenerAction("forward", ()),)
+        self.assertEqual(found, (ListenerRule((hosts, paths), actions), ListenerRule(others, actions)))
+
+    def test_certificates_are_read(self) -> None:
+        """The default one with the others, each once."""
+        argv = self.elb("describe-listener-certificates", "--listener-arn", "listener-one")
+        listed = [{"CertificateArn": arn, "IsDefault": arn == "cert-one"} for arn in ("cert-one", "cert-two")]
+        found = self.cli(answer(argv, {"Certificates": listed})).listener_certificates("eu-west-1", "listener-one")
+        self.assertEqual(found, frozenset(("cert-one", "cert-two")))
+
+    def test_security_groups_are_read(self) -> None:
+        """What each lets in: addresses, prefix lists and other groups, on some ports or on all."""
+        permission = {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 444,
+            "IpRanges": [{"CidrIp": "10.0.0.0/8", "Description": "office"}],
+            "Ipv6Ranges": [{"CidrIpv6": "::/0"}],
+            "PrefixListIds": [{"PrefixListId": "pl-one"}],
+            "UserIdGroupPairs": [{"GroupId": "sg-two", "UserId": "account-one"}],
+        }
+        groups = [
+            {"GroupId": "sg-one", "Tags": [{"Key": "team", "Value": "web"}], "IpPermissions": [permission]},
+            {"GroupId": "sg-two", "IpPermissions": [{"IpProtocol": "-1", "IpRanges": []}]},
+        ]
+        argv = aws("ec2", "describe-security-groups", "--region", "eu-west-1")
+        found = self.cli(answer(argv, {"SecurityGroups": groups})).security_groups("eu-west-1")
+        sources = frozenset(("10.0.0.0/8", "::/0", "pl-one", "sg-two"))
+        self.assertEqual(
+            found,
+            {
+                "sg-one": SecurityGroup({"team": "web"}, (InboundRule("tcp", 443, 444, sources),)),
+                "sg-two": SecurityGroup({}, (InboundRule("-1", 0, 65535, frozenset()),)),
+            },
+        )
+
+
+class BalancerRequestsTest(CloudTestCase):
+    """The requests of Application Load Balancers."""
+
+    WINDOW = Window(datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 15, tzinfo=timezone.utc))
+
+    def asked(self, pairs: Sequence[Tuple[str, str]]) -> List[str]:
+        """Give the command that asks for some load balancers' metrics, each by its name and its metric."""
+        queries = [
+            {
+                "Id": f"m{index}",
+                "MetricStat": {
+                    "Metric": {
+                        "Namespace": "AWS/ApplicationELB",
+                        "MetricName": metric,
+                        "Dimensions": [{"Name": "LoadBalancer", "Value": f"app/{name}/1"}],
+                    },
+                    "Period": 86400,
+                    "Stat": "Sum",
+                },
+            }
+            for index, (name, metric) in enumerate(pairs)
+        ]
+        times = ("--start-time", "2026-01-01T00:00:00Z", "--end-time", "2026-01-15T00:00:00Z")
+        data = ("cloudwatch", "get-metric-data", "--metric-data-queries", json.dumps(queries))
+        return aws(*data, *times, "--query", METRIC_SUMS, "--region", "eu-west-1")
+
+    def results(self, *sums: float) -> List[Dict[str, object]]:
+        """Give what CloudWatch answers for some metrics, in the order they were asked for."""
+        return [{"Id": f"m{index}", "StatusCode": "Complete", "Sum": each} for index, each in enumerate(sums)]
+
+    def read(self, results: List[Dict[str, object]]) -> Dict[str, float]:
+        """Read one load balancer's requests from the results of its five metrics."""
+        argv = self.asked([("one", metric) for metric in REQUEST_METRICS])
+        host, _ = self.host([answer(argv, results)])
+        arn = "arn:aws:elasticloadbalancing:eu-west-1:1:loadbalancer/app/one/1"
+        found = AwsCli(host, StartedCommands()).balancer_requests("eu-west-1", [arn], self.WINDOW)
+        return {name.rsplit("/", 2)[1]: requests for name, requests in found.items()}
+
+    def test_the_requests_targets_took_and_those_it_answered_itself(self) -> None:
+        """The five metrics add up: 1,000 + 20 + 300 + 40 + 5 = 1,365."""
+        self.assertEqual(
+            REQUEST_METRICS,
+            (
+                "RequestCount",
+                "HTTP_Fixed_Response_Count",
+                "HTTPCode_ELB_3XX_Count",
+                "HTTPCode_ELB_4XX_Count",
+                "HTTPCode_ELB_5XX_Count",
+            ),
+        )
+        self.assertEqual(self.read(self.results(1000.0, 20.0, 300.0, 40.0, 5.0)), {"one": 1365.0})
+
+    def test_a_metric_in_two_parts_adds_up(self) -> None:
+        """Its first part says that there are more: 600 + 400 + 4 x 10 = 1,040."""
+        parts = self.results(600.0, 10.0, 10.0, 10.0, 10.0)
+        parts[0]["StatusCode"] = "PartialData"
+        parts.append({"Id": "m0", "StatusCode": "Complete", "Sum": 400.0})
+        self.assertEqual(self.read(parts), {"one": 1040.0})
+
+    def test_a_metric_that_is_not_given_is_unexpected(self) -> None:
+        """Left out, or not read: its load balancer would have too few requests."""
+        failed = self.results(1.0, 2.0, 3.0, 4.0, 5.0)
+        failed[4]["StatusCode"] = "InternalError"
+        for results in (failed, self.results(1.0, 2.0, 3.0, 4.0)):
+            with self.subTest(results):
+                reason = r"^unexpected answer: aws cloudwatch get-metric-data gave no HTTPCode_ELB_5XX_Count$"
+                with self.assertRaisesRegex(UnexpectedResponse, reason):
+                    self.read(results)
+
+    def test_ten_load_balancers_are_asked_for_at_a_time(self) -> None:
+        """11 load balancers take two calls: 50 metrics, and 5. Each metric of the first is 1, and of the second 2."""
+        pairs = [(str(index), metric) for index in range(11) for metric in REQUEST_METRICS]
+        host, runner = self.host(
+            [
+                answer(self.asked(pairs[:50]), self.results(*[1.0] * 50)),
+                answer(self.asked(pairs[50:]), self.results(*[2.0] * 5)),
+            ]
+        )
+        arns = [f"arn:aws:elasticloadbalancing:eu-west-1:1:loadbalancer/app/{index}/1" for index in range(11)]
+        found = AwsCli(host, StartedCommands()).balancer_requests("eu-west-1", arns, self.WINDOW)
+        self.assertEqual([found[arn] for arn in arns], [5.0] * 10 + [10.0])
+        self.assertEqual(len(runner.runs), 2)
+
+    def test_no_load_balancers_take_no_call(self) -> None:
+        """There is nothing to ask for."""
+        host, _ = self.host([])
+        self.assertEqual(AwsCli(host, StartedCommands()).balancer_requests("eu-west-1", [], self.WINDOW), {})

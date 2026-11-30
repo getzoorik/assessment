@@ -1,4 +1,4 @@
-"""AWS through aws: the account, EKS, EC2, CloudWatch, Systems Manager, the Price List and spot price history.
+"""AWS through aws: the account, EKS, EC2, load balancers, CloudWatch, Systems Manager and the prices.
 
 AwsCli is the only class that builds aws commands. Every call names its region, so no region is taken from the
 environment or a profile. Each answer is parsed into the dataclasses below, with a field Optional only where AWS
@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
-from zoorik.cloud.fields import Listed, Record, listed, parse_json, texts_of
+from zoorik.cloud.fields import Listed, Record, listed, parse_json, records_of, texts_of
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
     AccessDenied,
@@ -82,6 +82,24 @@ SPOT_PRODUCT = "Linux/UNIX"
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
 NITRO_ATTACHMENTS = 28
+# The tags of so many load balancers come in one call.
+TAGS_AT_ONCE = 20
+# The requests of an Application Load Balancer: those a target took, and those the load balancer answered itself. A
+# request may be in two of them, so their sum is the most there were.
+REQUEST_METRICS = (
+    "RequestCount",
+    "HTTP_Fixed_Response_Count",
+    "HTTPCode_ELB_3XX_Count",
+    "HTTPCode_ELB_4XX_Count",
+    "HTTPCode_ELB_5XX_Count",
+)
+# So many metrics are asked for at once: more make a command longer than Windows takes.
+METRICS_AT_ONCE = 50
+# A metric with no data answers with no values, which add up to 0.
+METRIC_SUMS = "MetricDataResults[].{Id: Id, StatusCode: StatusCode, Sum: sum(Values)}"
+METRIC_READ = ("Complete", "PartialData")
+DAY_SECONDS = 86400
+LAST_PORT = 65535
 
 
 @dataclass(frozen=True)
@@ -213,6 +231,82 @@ class SpotPrice:
     zone: str
     price: float
     stamp: str
+
+
+@dataclass(frozen=True)
+class AppBalancer:
+    """One Application Load Balancer."""
+
+    arn: str
+    state: str
+    # internal or internet-facing.
+    scheme: str
+    vpc: str
+    # ipv4, dualstack or dualstack-without-public-ipv4.
+    addresses: str
+    subnets: FrozenSet[str]
+    security_groups: FrozenSet[str]
+    # The account's own pools it takes its addresses from.
+    pools: Tuple[Optional[str], Optional[str]]
+    created: str
+
+
+@dataclass(frozen=True)
+class ListenerAction:
+    """What a listener does with a request."""
+
+    # Such as forward, redirect or fixed-response.
+    kind: str
+    # A redirect's protocol, port, host, path, query and status, or a fixed response's status and text.
+    answer: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RuleCondition:
+    """What a rule looks at, such as host-header, and the values it takes; none when it takes other things."""
+
+    field: str
+    values: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ListenerRule:
+    """One rule of a listener, besides its default one: what it takes a request for, and what it does with it."""
+
+    conditions: Tuple[RuleCondition, ...]
+    actions: Tuple[ListenerAction, ...]
+
+
+@dataclass(frozen=True)
+class AppListener:
+    """One listener of an Application Load Balancer, and what it does with a request none of its rules takes."""
+
+    arn: str
+    port: int
+    # HTTP or HTTPS.
+    protocol: str
+    tls_policy: Optional[str]
+    # How it checks its clients' certificates: the mode, the trust store and its two settings.
+    client_tls: Tuple[Optional[str], ...]
+    default: Tuple[ListenerAction, ...]
+
+
+@dataclass(frozen=True)
+class InboundRule:
+    """What a security group lets in: a protocol ("-1" for all), its ports, and from where."""
+
+    protocol: str
+    first_port: int
+    last_port: int
+    sources: FrozenSet[str]
+
+
+@dataclass(frozen=True)
+class SecurityGroup:
+    """One security group: its tags, and what it lets in."""
+
+    tags: Mapping[str, str]
+    inbound: Tuple[InboundRule, ...]
 
 
 class AwsCli:
@@ -399,6 +493,119 @@ class AwsCli:
         unknown = {entry.record.known_text("InstanceType") for entry in history.unreadable}
         return [price for price in history.read if price.machine_type not in unknown]
 
+    def app_balancers(self, region: str) -> Listed[AppBalancer]:
+        """Read the Application Load Balancers of a region."""
+        answer = self._cli.read(["aws", "elbv2", "describe-load-balancers", "--region", region])
+        records = Record(answer, "aws elbv2 describe-load-balancers").records("LoadBalancers")
+        return listed((each for each in records if each.known_text("Type") == "application"), _app_balancer)
+
+    def balancer_tags(self, region: str, balancers: Sequence[str]) -> Dict[str, Mapping[str, str]]:
+        """Read the tags of load balancers, by their ARN."""
+        tags: Dict[str, Mapping[str, str]] = {}
+        for start in range(0, len(balancers), TAGS_AT_ONCE):
+            arns = balancers[start : start + TAGS_AT_ONCE]
+            answer = self._cli.read(
+                ["aws", "elbv2", "describe-tags", "--resource-arns", *arns, "--region", region],
+            )
+            for record in Record(answer, "aws elbv2 describe-tags").records("TagDescriptions"):
+                tags[record.text("ResourceArn")] = _tags(record.records("Tags"))
+        return tags
+
+    def balancer_limits(self, region: str) -> Dict[str, int]:
+        """Read the account's Elastic Load Balancing quotas in a region, by name."""
+        answer = self._cli.read(["aws", "elbv2", "describe-account-limits", "--region", region])
+        limits = Record(answer, "aws elbv2 describe-account-limits").records("Limits")
+        return {limit.text("Name"): int(_decimal(limit, "Max")) for limit in limits}
+
+    def balancer_attributes(self, region: str, balancer: str) -> FrozenSet[Tuple[str, str]]:
+        """Read a load balancer's attributes: each one's key and value."""
+        argv = ["aws", "elbv2", "describe-load-balancer-attributes", "--load-balancer-arn", balancer]
+        answer = self._cli.read([*argv, "--region", region])
+        return _attributes(Record(answer, "aws elbv2 describe-load-balancer-attributes"))
+
+    def balancer_firewall(self, region: str, balancer: str) -> Optional[str]:
+        """Name the web ACL that guards a load balancer; None when none does."""
+        argv = ["aws", "wafv2", "get-web-acl-for-resource", "--resource-arn", balancer, "--query", "{acl: WebACL.ARN}"]
+        # aws prints nothing for an empty answer, so the query makes it one with a field.
+        answer = self._cli.read([*argv, "--region", region])
+        return Record(answer, "aws wafv2 get-web-acl-for-resource").optional_text("acl")
+
+    def balancer_target_groups(self, region: str) -> Dict[str, Tuple[str, ...]]:
+        """Read the target groups of each load balancer of a region, by its ARN."""
+        answer = self._cli.read(["aws", "elbv2", "describe-target-groups", "--region", region])
+        groups: Dict[str, Tuple[str, ...]] = {}
+        for record in Record(answer, "aws elbv2 describe-target-groups").records("TargetGroups"):
+            for balancer in record.optional_texts("LoadBalancerArns") or ():
+                groups[balancer] = (*groups.get(balancer, ()), record.text("TargetGroupArn"))
+        return groups
+
+    def target_count(self, region: str, group: str) -> int:
+        """Count the targets registered with a target group."""
+        argv = ["aws", "elbv2", "describe-target-health", "--target-group-arn", group, "--region", region]
+        answer = Record(self._cli.read(argv), "aws elbv2 describe-target-health")
+        return len(answer.records("TargetHealthDescriptions"))
+
+    def app_listeners(self, region: str, balancer: str) -> Tuple[AppListener, ...]:
+        """Read the listeners of an Application Load Balancer."""
+        argv = ["aws", "elbv2", "describe-listeners", "--load-balancer-arn", balancer, "--region", region]
+        answer = Record(self._cli.read(argv), "aws elbv2 describe-listeners")
+        return tuple(_app_listener(record) for record in answer.records("Listeners"))
+
+    def listener_attributes(self, region: str, listener: str) -> FrozenSet[Tuple[str, str]]:
+        """Read a listener's attributes: each one's key and value."""
+        argv = ["aws", "elbv2", "describe-listener-attributes", "--listener-arn", listener, "--region", region]
+        return _attributes(Record(self._cli.read(argv), "aws elbv2 describe-listener-attributes"))
+
+    def listener_rules(self, region: str, listener: str) -> Tuple[ListenerRule, ...]:
+        """Read a listener's rules in the order they are tried, without its default one."""
+        argv = ["aws", "elbv2", "describe-rules", "--listener-arn", listener, "--region", region]
+        records = Record(self._cli.read(argv), "aws elbv2 describe-rules").records("Rules")
+        rules = [record for record in records if not record.flag("IsDefault")]
+        return tuple(_listener_rule(record) for record in sorted(rules, key=lambda each: _decimal(each, "Priority")))
+
+    def listener_certificates(self, region: str, listener: str) -> FrozenSet[str]:
+        """Read the certificates of an HTTPS listener, its default one with them."""
+        argv = ["aws", "elbv2", "describe-listener-certificates", "--listener-arn", listener, "--region", region]
+        answer = Record(self._cli.read(argv), "aws elbv2 describe-listener-certificates")
+        return frozenset(record.text("CertificateArn") for record in answer.records("Certificates"))
+
+    def security_groups(self, region: str) -> Dict[str, SecurityGroup]:
+        """Read the security groups of a region, by their id."""
+        answer = self._cli.read(["aws", "ec2", "describe-security-groups", "--region", region])
+        records = Record(answer, "aws ec2 describe-security-groups").records("SecurityGroups")
+        return {record.text("GroupId"): _security_group(record) for record in records}
+
+    def balancer_requests(self, region: str, balancers: Sequence[str], window: Window) -> Dict[str, float]:
+        """Count the most requests Application Load Balancers got in a window of whole days, by their ARN."""
+        asked = [(arn, metric) for arn in balancers for metric in REQUEST_METRICS]
+        requests = dict.fromkeys(balancers, 0.0)
+        for start in range(0, len(asked), METRICS_AT_ONCE):
+            part = {f"m{index}": each for index, each in enumerate(asked[start : start + METRICS_AT_ONCE])}
+            argv = [
+                "aws",
+                "cloudwatch",
+                "get-metric-data",
+                "--metric-data-queries",
+                json.dumps([_request_query(name, arn, metric) for name, (arn, metric) in part.items()]),
+                "--start-time",
+                utc_text(window.start),
+                "--end-time",
+                utc_text(window.end),
+                "--query",
+                METRIC_SUMS,
+                "--region",
+                region,
+            ]
+            sums: Dict[str, float] = {}
+            for each in records_of(self._cli.read(argv), "aws cloudwatch get-metric-data"):
+                if each.text("StatusCode") in METRIC_READ:
+                    sums[each.text("Id")] = sums.get(each.text("Id"), 0.0) + each.number("Sum")
+            for name, (arn, metric) in part.items():
+                if name not in sums:
+                    raise UnexpectedResponse(f"unexpected answer: aws cloudwatch get-metric-data gave no {metric}")
+                requests[arn] += sums[name]
+        return requests
+
     def _read_cluster_names(self, region: str) -> Tuple[str, ...]:
         """Read the names of a region's EKS clusters."""
         answer = self._cli.read(["aws", "eks", "list-clusters", "--region", region])
@@ -540,3 +747,104 @@ def _product(record: Record) -> PriceProduct:
 def _dimension(record: Record) -> PriceDimension:
     """Read one price of a Price List term."""
     return PriceDimension(usd=_decimal(record.record("pricePerUnit"), "USD"), unit=record.text("unit"))
+
+
+def _tags(records: Sequence[Record]) -> Dict[str, str]:
+    """Read a thing's tags."""
+    return {tag.text("Key"): tag.optional_text("Value") or "" for tag in records}
+
+
+def _attributes(answer: Record) -> FrozenSet[Tuple[str, str]]:
+    """Read the attributes of a load balancer or a listener."""
+    return frozenset((each.text("Key"), each.text("Value")) for each in answer.records("Attributes"))
+
+
+def _app_balancer(record: Record) -> AppBalancer:
+    """Read one Application Load Balancer of aws elbv2 describe-load-balancers."""
+    pools = record.optional_record("IpamPools")
+    return AppBalancer(
+        arn=record.text("LoadBalancerArn"),
+        state=record.record("State").text("Code"),
+        scheme=record.text("Scheme"),
+        vpc=record.text("VpcId"),
+        addresses=record.text("IpAddressType"),
+        subnets=frozenset(zone.text("SubnetId") for zone in record.records("AvailabilityZones")),
+        security_groups=frozenset(record.optional_texts("SecurityGroups") or ()),
+        pools=(
+            record.optional_text("CustomerOwnedIpv4Pool"),
+            None if pools is None else pools.optional_text("Ipv4IpamPoolId"),
+        ),
+        created=record.text("CreatedTime"),
+    )
+
+
+def _app_listener(record: Record) -> AppListener:
+    """Read one listener of aws elbv2 describe-listeners."""
+    client = record.optional_record("MutualAuthentication")
+    ignores = None if client is None else client.optional_flag("IgnoreClientCertificateExpiry")
+    settings = ("Mode", "TrustStoreArn", "AdvertiseTrustStoreCaNames")
+    return AppListener(
+        arn=record.text("ListenerArn"),
+        port=record.integer("Port"),
+        protocol=record.text("Protocol"),
+        tls_policy=record.optional_text("SslPolicy"),
+        client_tls=() if client is None else (*(client.optional_text(key) for key in settings), str(ignores)),
+        default=_actions(record.records("DefaultActions")),
+    )
+
+
+def _listener_rule(record: Record) -> ListenerRule:
+    """Read one rule of aws elbv2 describe-rules."""
+    conditions = tuple(_condition(condition) for condition in record.records("Conditions"))
+    return ListenerRule(conditions, _actions(record.records("Actions")))
+
+
+def _condition(record: Record) -> RuleCondition:
+    """Read one condition of a rule: the values of one on hosts or paths."""
+    configs = (record.optional_record(key) for key in ("HostHeaderConfig", "PathPatternConfig"))
+    values = [text for config in configs if config is not None for text in config.optional_texts("Values") or ()]
+    return RuleCondition(record.text("Field"), tuple(values))
+
+
+def _actions(records: Sequence[Record]) -> Tuple[ListenerAction, ...]:
+    """Read the actions of a listener or a rule."""
+    return tuple(ListenerAction(record.text("Type"), _answer(record)) for record in records)
+
+
+def _answer(record: Record) -> Tuple[str, ...]:
+    """Read what an action answers a request with itself: nothing for one that answers with neither of these."""
+    for key, fields in (
+        ("RedirectConfig", ("Protocol", "Port", "Host", "Path", "Query", "StatusCode")),
+        ("FixedResponseConfig", ("StatusCode", "MessageBody")),
+    ):
+        config = record.optional_record(key)
+        if config is not None:
+            return tuple(config.optional_text(field) or "" for field in fields)
+    return ()
+
+
+def _security_group(record: Record) -> SecurityGroup:
+    """Read one security group of aws ec2 describe-security-groups."""
+    inbound = tuple(_inbound(rule) for rule in record.records("IpPermissions"))
+    return SecurityGroup(_tags(record.optional_records("Tags") or ()), inbound)
+
+
+def _inbound(record: Record) -> InboundRule:
+    """Read one inbound rule of a security group."""
+    lists = (
+        ("IpRanges", "CidrIp"),
+        ("Ipv6Ranges", "CidrIpv6"),
+        ("PrefixListIds", "PrefixListId"),
+        ("UserIdGroupPairs", "GroupId"),
+    )
+    sources = frozenset(each.text(name) for key, name in lists for each in record.optional_records(key) or ())
+    # A rule for every protocol names no ports: it lets every port in.
+    first, last = record.optional_integer("FromPort"), record.optional_integer("ToPort")
+    return InboundRule(record.text("IpProtocol"), first or 0, LAST_PORT if last is None else last, sources)
+
+
+def _request_query(name: str, balancer: str, metric: str) -> Dict[str, object]:
+    """Ask for one metric of an Application Load Balancer, added up over each day."""
+    dimension = {"Name": "LoadBalancer", "Value": balancer.split(":loadbalancer/", 1)[-1]}
+    asked = {"Namespace": "AWS/ApplicationELB", "MetricName": metric, "Dimensions": [dimension]}
+    return {"Id": name, "MetricStat": {"Metric": asked, "Period": DAY_SECONDS, "Stat": "Sum"}}

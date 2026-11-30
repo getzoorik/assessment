@@ -84,6 +84,10 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **Machine prices,** each region's list, for today's machines and the types step 3 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`.
 
+**The load balancers of EKS clusters,** in each region with an EKS cluster:
+- the Application Load Balancers (state, scheme, network, subnets, kind of addresses, address pools, security groups and when each was made) and their tags, from `aws elbv2`;
+- only where two or more of a cluster could share one: each one's attributes, target groups, number of targets, listeners, listener attributes, certificates (their ARNs) and rules, and your account's quotas, from `aws elbv2`; its web ACL's ARN, from `aws wafv2`; the region's security groups (tags and inbound rules), from `aws ec2`; its requests over 14 days, from CloudWatch (RequestCount, HTTP_Fixed_Response_Count and HTTPCode_ELB_3XX_Count, 4XX and 5XX, each day's Sum); and the list prices of an hour and of a capacity unit, from the AWS Price List API. CloudWatch charges $0.01 for each 1,000 metrics read, so 200 load balancers cost 1 cent.
+
 ### Disks
 
 The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once.
@@ -217,6 +221,7 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 **AWS:**
 - `ec2:DescribeRegions`;
 - for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
+- for the load balancers of the clusters, `elasticloadbalancing:DescribeLoadBalancers`, `elasticloadbalancing:DescribeTags`, `elasticloadbalancing:DescribeAccountLimits`, `elasticloadbalancing:DescribeLoadBalancerAttributes`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth`, `elasticloadbalancing:DescribeListeners`, `elasticloadbalancing:DescribeListenerAttributes`, `elasticloadbalancing:DescribeListenerCertificates`, `elasticloadbalancing:DescribeRules`, `elasticloadbalancing:DescribeWebACLAssociation`, `wafv2:GetWebACLForResource`, `wafv2:GetWebACL`, `ec2:DescribeSecurityGroups` and `cloudwatch:GetMetricData`;
 - for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricStatistics`;
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
@@ -312,6 +317,17 @@ Only Linux machines are priced. A machine whose labels don't give its type, or t
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
 - Without metrics-server there is no usage. The cluster's pods then keep today's requests, and the report says why.
 
+### What you can change on a cluster yourself
+
+No step above changes these. Each is its own row, at list prices over 730 hours a month.
+
+**Shared load balancer (EKS).** The AWS Load Balancer Controller makes an Application Load Balancer for each Ingress that is in no group. Those of a cluster that one load balancer can serve are put together on one, first fit, the one with the most rules first. That saves the hourly fee of each one that goes. The report states the assumption beside the figure: one name and one set of tags do for all of them, each host name leads to one load balancer, and you move its DNS.
+- Those that share one have the same scheme, network, subnets, kind of addresses, address pools, security groups of your own, attributes (such as the idle timeout and the access logs) and web ACL. On a port several listen on, they have the same protocol, TLS policy, check of the client's certificate, listener attributes and sources let in. The controller refuses a group whose Ingresses say different things, and what one doesn't say would change for its app. Deletion protection may differ.
+- Every request gets the answer it gets today. Two that answer the same host on a port stay apart, where a wildcard, and one that takes any host, answers every host it fits. The exception is a host one of them names, with a rule for every path, and the other doesn't: they share when an order of the group puts the one that names it first. Two that redirect every request of a port to the same place go together. A redirect the controller makes with no rule takes every plain HTTP port of the group, so it needs the same redirect on each.
+- The shared one keeps to your account's quotas of listeners, rules, certificates, target groups and targets, and to 2 listeners that check clients' certificates. A security group the controller makes for it holds 60 inbound rules, or as many as one of today's holds.
+- Capacity units follow the traffic, except that each request may be tried on more rules, the first 10 of them free. Every request of the last 14 days is taken as tried on every rule of its port, and what that adds is taken off. The requests of a load balancer made in those days aren't known, so it shares only where none of them is tried on more than the free rules.
+- An Ingress that is in a group shares already. Network Load Balancers can't be shared this way. EKS Auto Mode's load balancers aren't counted.
+
 ### Disks
 
 The run estimates a saving for each Linux VM whose disk usage was read: the data disks it can move to a pool of new disks that costs less.
@@ -367,13 +383,14 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
-- in clusters: storage, network, load balancers, control-plane fees and licences, and pods not yet placed on a machine;
+- in clusters: storage, network, load balancers that stay, control-plane fees and licences, and pods not yet placed on a machine;
 - for disks: transaction and I/O request charges, bursting and snapshots; OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances; unattached disks.
 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
 - in an assessed cluster: machines with no list price, usage or LimitRanges that couldn't be read, pods with no controller, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or a node the allocatable rules don't reproduce), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
+- in a region with EKS clusters: load balancers that couldn't be read;
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size that takes no premium disks or has fewer than 8 data-disk slots;
