@@ -8,7 +8,7 @@ free, and the machine runs the OS and CPU architecture of the pod's machine toda
 
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import AbstractSet, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import AbstractSet, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from zoorik.kubectl.objects import (
     DO_NOT_SCHEDULE,
@@ -427,10 +427,18 @@ def mark_of(selector: Optional[Selector]) -> Mark:
 class Count:
     """One spread constraint's eligible machines, their domains, and the matching pods in each, kept as pods go."""
 
-    names: FrozenSet[str]
+    names: Set[str]
     domains: Set[str]
     # A domain no matching pod is in holds none.
     pods: Dict[str, int]
+
+
+@dataclass(frozen=True)
+class Eligible:
+    """The machines a spread constraint counts: the test of one, and those of the universe, added as it grows."""
+
+    accepts: Callable[[Machine], bool]
+    machines: List[Machine]
 
 
 @dataclass(frozen=True)
@@ -502,13 +510,13 @@ class Board:
         self, universe: Sequence[Machine], overheads: Mapping[str, Overhead], waiting: AbstractSet[str]
     ) -> None:
         """Start with no machine open and no pod placed; waiting names the machines that may open."""
-        self._universe = tuple(universe)
+        self._universe = {machine.name: machine for machine in universe}
         self._overheads = overheads
         self._waiting = set(waiting)
         self._rooms: Dict[str, Room] = {}
         self._empty: Dict[str, Room] = {}
         self._placed: Dict[Mark, List[Placed]] = {}
-        self._eligible: Dict[Tuple[object, ...], Tuple[Machine, ...]] = {}
+        self._eligible: Dict[Tuple[object, ...], Eligible] = {}
         self._spreads: Dict[Mark, Dict[SpreadKey, Count]] = {}
         self._affinities: Dict[Mark, Dict[Tuple[Term, ...], Set[Tuple[str, str]]]] = {}
         self._anti: Dict[Mark, Dict[Term, Set[str]]] = {}
@@ -525,6 +533,20 @@ class Board:
                 for (_, _, topology, _), count in counts.items():
                     if topology == HOSTNAME and machine.name in count.names:
                         count.domains.add(machine.labels[HOSTNAME])
+
+    def add(self, machine: Machine) -> None:
+        """Put machine in the universe, when it isn't there yet, and count its domains."""
+        if machine.name in self._universe:
+            return
+        self._universe[machine.name] = machine
+        for key, eligible in self._eligible.items():
+            if eligible.accepts(machine):
+                eligible.machines.append(machine)
+                for counts in self._spreads.values():
+                    for (_, _, topology, eligibility), count in counts.items():
+                        if eligibility == key:
+                            count.names.add(machine.name)
+                            count.domains.add(machine.labels[topology])
 
     def place(self, pod: Pod, machine: Machine) -> None:
         """Put pod on machine, which takes its room if it is opened, and add it to every count it matches."""
@@ -558,6 +580,20 @@ class Board:
         affinity = self._affinity(pod.source) if pod.source.affinity else None
         return Rules(spreads, affinity, self._forbidden(pod.source))
 
+    def met(self, terms: Tuple[Term, ...]) -> AbstractSet[Tuple[str, str]]:
+        """Give the domains, each with its topology key, where a placed pod matches every one of terms."""
+        mark = mark_of(terms[0].selector)
+        kept = self._affinities.setdefault(mark, {})
+        if terms not in kept:
+            kept[terms] = {
+                (term.key, placed.machine.labels[term.key])
+                for placed in self._placed.get(mark, ())
+                if all(each.covers(placed.pod.source) for each in terms)
+                for term in terms
+                if term.key in placed.machine.labels
+            }
+        return kept[terms]
+
     def _count(self, placed: Placed) -> None:
         """Add a placed pod to every kept count it matches."""
         source, labels = placed.pod.source, placed.machine.labels
@@ -575,7 +611,7 @@ class Board:
 
     def _eligible_machines(
         self, pod: ApiPod, constraint: SpreadConstraint, keys: Tuple[str, ...]
-    ) -> Tuple[Tuple[object, ...], Tuple[Machine, ...]]:
+    ) -> Tuple[Tuple[object, ...], Sequence[Machine]]:
         """Give the universe's machines a spread constraint counts, and the key they are kept under.
 
         A machine counts when it has every DoNotSchedule topology key of the pod and passes the constraint's node
@@ -590,15 +626,18 @@ class Board:
             pod.node_affinity if honor_affinity else None,
             pod.tolerations if honor_taints else None,
         )
-        if key not in self._eligible:
-            self._eligible[key] = tuple(
-                machine
-                for machine in self._universe
-                if all(name in machine.labels for name in keys)
+
+        def accepts(machine: Machine) -> bool:
+            return (
+                all(name in machine.labels for name in keys)
                 and (not honor_affinity or node_selected(pod, machine.labels, machine.name))
                 and (not honor_taints or tolerated(pod.tolerations, machine.taints))
             )
-        return key, self._eligible[key]
+
+        if key not in self._eligible:
+            machines = [machine for machine in self._universe.values() if accepts(machine)]
+            self._eligible[key] = Eligible(accepts, machines)
+        return key, self._eligible[key].machines
 
     def _spread(self, pod: ApiPod, constraint: SpreadConstraint, keys: Tuple[str, ...]) -> Spread:
         """Give one DoNotSchedule constraint's counts for pod, counting them from the placed pods the first time."""
@@ -608,7 +647,7 @@ class Board:
         counts = self._spreads.setdefault(mark, {})
         key = (pod.namespace, selector, topology, eligibility)
         if key not in counts:
-            names = frozenset(machine.name for machine in machines)
+            names = {machine.name for machine in machines}
             matching = Counter(
                 placed.machine.labels[topology]
                 for placed in self._placed.get(mark, ())
@@ -632,20 +671,11 @@ class Board:
         return Spread(topology, constraint.max_skew, count.pods, lowest, own)
 
     def _affinity(self, pod: ApiPod) -> Affinity:
-        """Give the domains where a placed pod matches every required affinity term of pod."""
+        """Give pod's required affinity as it stands: the domains that meet it, and whether pod may be the first."""
         terms = tuple(term_of(item, pod) for item in pod.affinity)
-        mark = mark_of(terms[0].selector)
-        kept = self._affinities.setdefault(mark, {})
-        if terms not in kept:
-            kept[terms] = {
-                (term.key, placed.machine.labels[term.key])
-                for placed in self._placed.get(mark, ())
-                if all(each.covers(placed.pod.source) for each in terms)
-                for term in terms
-                if term.key in placed.machine.labels
-            }
-        first = not kept[terms] and all(term.covers(pod) for term in terms)
-        return Affinity(tuple(term.key for term in terms), kept[terms], first)
+        pairs = self.met(terms)
+        first = not pairs and all(term.covers(pod) for term in terms)
+        return Affinity(tuple(term.key for term in terms), pairs, first)
 
     def _forbidden(self, pod: ApiPod) -> Dict[str, Set[str]]:
         """Give the domains pod may not join, by topology key.

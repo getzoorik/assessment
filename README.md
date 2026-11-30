@@ -263,12 +263,13 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 
 **Step 2, spare machines.** Each pool's pods are packed onto as few of today's machines as hold them, keeping the machines that give the most room for their price.
 - A pod goes only where Kubernetes would let it run: every resource it requests, its volumes' CSI drivers, their attach limits and their kinds of Azure disk (premium disks, Ultra Disk), its node selector and required node affinity, taints with the NoSchedule and NoExecute effects against its tolerations, topology spread with DoNotSchedule, required pod affinity and anti-affinity in both directions, host ports, the machine's operating system, CPU architecture and type labels, and its volumes' node affinity and zone and region labels.
-- Spread over machines counts the machines that stay, not those that go.
+- The pods that other pods limit (by required anti-affinity, or topology spread with DoNotSchedule) are placed first, then the largest, and a pod with required affinity after the pods it selects. Spread over machines counts the machines that stay, not those that go.
+- A pod that finds no machine stays on its own, which stays too, and the rest is packed again. So does a pod that the required affinity of a pod that stays needs beside it.
 - A pool with a machine that has no list price takes no part.
 - A packing that needs as many machines as today is not applied.
 - An AKS system pool keeps at least 1 machine. Any other pool may reach 0. The autoscaler's minimum is not kept.
 
-**Step 3, cheaper machine types.** Each pool moves to the cheapest machine type, or mix of two types, that the search below finds, when that costs less than the pool after step 2. The packing follows step 2's rules, on new machines of each type in the pool's zones.
+**Step 3, cheaper machine types.** Each pool moves to the cheapest machine type, or mix of two types, that the search below finds, when that costs less than the pool after step 2. The packing follows step 2's rules, on new machines of each type in the pool's zones, and a type that leaves a pod with no new machine is left out.
 - A candidate type has the pool's CPU architecture, doesn't burst (Azure's B-series, AWS's burstable types), has no GPU (on Azure, isn't of the N-series), and is offered to your subscription or account in every zone the pool uses. On AKS it has at least 2 vCPUs and 4 GiB, below which AKS refuses a node size. Where the pool's pods use Azure disks of a premium tier (Premium SSD, Premium SSD v2 or Ultra Disk, or an in-tree `azureDisk` volume, which doesn't name its tier), it takes premium disks, and where they use Ultra Disk, it offers Ultra Disk in those zones.
 - These pools keep their machine types: a pool with GPUs; a pool whose machines are bought both regular and spot, or one with a machine that has no list price; and a pool with a pod that selects its machine type (`node.kubernetes.io/instance-type`, or another label that comes from the type) or requests a resource other than CPU, memory and ephemeral storage, such as a GPU or hugepages.
 - What a new machine would give pods comes from your nodes. CPU is the type's vCPUs (on Azure, those the size runs, fewer than its parent's on a constrained size). Memory is its listed memory × the smallest share of their listed memory your nodes report. Pods and ephemeral storage are the pool's, and the attach limit follows the CSI driver's rule for the type. From these it takes the platform's reservation for the pool's Kubernetes version and max pods (AKS's, or the EKS node images'), and the eviction threshold. The run first checks these rules on each node of the pools that may change: allocatable CPU and memory within 1%, pods and attach limits exactly. When a node misses, the cluster gets no step 3, and the report says why.
@@ -281,8 +282,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - Each pool keeps the machine types step 3 left it. A pool can take new machines of each of its types in each zone where it has that type. A new machine has the labels and taints that the pool's machines of that type in that zone all share.
 - A pool on spot today takes pods only into room on its machines, so it gains no machine.
 - A pool with a machine that has no list price takes no part: its pods stay, and it takes none.
-- A pod that fits no empty machine stays on its machine.
-- An AKS system pool keeps at least 1 machine. Any other pool may reach 0.
+- An AKS system pool keeps at least 1 machine, which opens first. Any other pool may reach 0.
 - A packing that doesn't make the cluster cost less is not applied.
 
 **Step 5, fewer copies at quiet times.** Apps with copies to spare run fewer of them for half of the hours, 12 a day, and today's count for the other half.

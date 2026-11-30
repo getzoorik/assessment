@@ -1,8 +1,7 @@
 """Step 2, spare machines: each pool's pods are packed onto as few of today's machines as hold them.
 
-A pool with an unpriced machine takes no part. Pods that stay put keep their nodes, which stay in the set; a pod that
-fits no empty machine of its pool stays too. A packing that needs as many machines as today is not applied. An AKS
-system pool keeps at least one machine.
+A pool with an unpriced machine takes no part. A pod that may not move keeps its machine, and so does one that finds no
+other. A packing that needs as many machines as today is not applied. An AKS system pool keeps at least one machine.
 """
 
 from dataclasses import replace
@@ -12,7 +11,7 @@ from typing import Iterable, Mapping, Optional, Sequence, Tuple
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Pod, Pool, Resources
 from zoorik.kubernetes.packing import Job, pack
-from zoorik.kubernetes.placement import Overhead, Placed, demand_of, empty_room, fits_machine, overheads
+from zoorik.kubernetes.placement import Overhead, Placed, demand_of, empty_room, overheads
 from zoorik.kubernetes.steps import SHARED_ROW, fleet_month, minimum, priced_pools
 
 # Cheapest first: a machine's month per share of the pods' demand, or, for a machine with no room for that demand, last.
@@ -49,23 +48,23 @@ def spare(state: ClusterState, pool: Pool) -> ClusterState:
     overhead = overheads(state)
     names = {machine.name for machine in machines}
     pods = [pod for pod in state.pods if pod.node in names and not pod.overhead]
-    staying = {pod.key for pod in pods if pod.stays is not None or not fits_empty(pod, machines, overhead)}
-    moving = tuple(pod for pod in pods if pod.key not in staying)
-    kept = {pod.node for pod in pods if pod.key in staying}
+    moving = tuple(pod for pod in pods if pod.stays is None)
+    kept = {pod.node for pod in pods if pod.stays is not None}
     candidates = rank([machine for machine in machines if machine.name not in kept], moving, overhead[pool.id])
     fixed = tuple(
         Placed(pod, by_name[pod.node])
         for pod in state.pods
-        if not pod.overhead and pod.node in by_name and (pod.node not in names or pod.key in staying)
+        if not pod.overhead and pod.node in by_name and (pod.node not in names or pod.stays is not None)
     )
     job = Job(
         pods=moving,
+        homes={pod.key: by_name[pod.node] for pod in moving},
         fixed=fixed,
         opened=tuple(machine for machine in machines if machine.name in kept),
         candidates=candidates,
+        templates=(),
         others=tuple(machine for machine in state.machines if machine.pool != pool.id),
         overheads=overhead,
-        cap=len(machines) - 1,
     )
     packing = pack(job)
     if packing is None:
@@ -82,11 +81,6 @@ def spare(state: ClusterState, pool: Pool) -> ClusterState:
         machines=tuple(machine for machine in state.machines if machine.pool != pool.id or machine.name in left),
         pods=tuple(moved(pod, packing.where) for pod in state.pods),
     )
-
-
-def fits_empty(pod: Pod, machines: Sequence[Machine], overhead: Mapping[str, Overhead]) -> bool:
-    """Tell whether the pod fits one of machines when empty, by the rules that need no other pod."""
-    return any(fits_machine(pod, machine, empty_room(machine, overhead[machine.pool])) for machine in machines)
 
 
 def rank(machines: Iterable[Machine], pods: Sequence[Pod], overhead: Overhead) -> Tuple[Machine, ...]:

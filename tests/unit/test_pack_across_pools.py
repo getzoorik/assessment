@@ -5,17 +5,24 @@ from collections import Counter
 from dataclasses import replace
 from typing import Any, Dict
 
-from tests.unit.fleet import GIB, TYPE, api_pod, disk, machine, placed, pool, state, taint
+from tests.unit.fleet import APPS, GIB, TYPE, api_pod, disk, machine, placed, pool, state, taint
 from tests.unit.test_cheaper_types import D8S, offer, search_of
-from zoorik.kubectl.objects import NodeSelectorTerm, PersistentVolume, Requirement, Toleration
+from zoorik.kubectl.objects import (
+    LabelSelector,
+    NodeSelectorTerm,
+    PersistentVolume,
+    Requirement,
+    SpreadConstraint,
+    Toleration,
+)
 from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM
-from zoorik.kubernetes.collect import NODE_GROUP, TYPE_LABEL
+from zoorik.kubernetes.collect import NO_CONTROLLER, NODE_GROUP, TYPE_LABEL
 from zoorik.kubernetes.model import ClusterState, Machine, Pod
-from zoorik.kubernetes.placement import ARCH_LABEL, ZONE_LABEL
+from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, ZONE_LABEL, Overhead
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, month
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes
-from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools, across
+from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools, across, new_machines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spare_machines import SpareMachines
 from zoorik.pricing.machines import Capacity
@@ -138,6 +145,18 @@ class BlockedMoveTest(unittest.TestCase):
                 before = state([CHEAP, DEAR], [p_machine, q_machine], [p_pod, q_pod])
                 self.assertEqual(PackAcrossPools().apply(before), before)
 
+    def test_a_pod_that_stays_takes_its_room(self) -> None:
+        """P-1 (3 cores) has no controller, so it stays on p1. Q-1 (2) gets a new machine of p: $219 to $146.
+
+        When p-1 has 2 cores, q-1 joins it on p1: $219 to $73.
+        """
+        p1, q1 = machine("p1", pool=CHEAP.id, hourly=0.1), machine("q1", pool=DEAR.id)
+        for cpu, expected in ((3000, 146), (2000, 73)):
+            with self.subTest(cpu):
+                bare = placed(api_pod("p-1", cpu, controller=None), "p1", CHEAP.id, stays=NO_CONTROLLER)
+                before = state([CHEAP, DEAR], [p1, q1], [bare, placed(api_pod("q-1", 2000), "q1", DEAR.id)])
+                self.assertEqual((month(before), month(PackAcrossPools().apply(before))), (219, expected))
+
     def test_a_premium_disk_moves_only_to_a_machine_that_takes_premium_disks(self) -> None:
         """q-1's Premium SSD keeps it off p's size at $0.10, which takes none: $73 + $146 = $219 stays, else $73."""
         volume = disk("pv-q", "Premium_LRS")
@@ -177,7 +196,7 @@ class PoolLimitTest(unittest.TestCase):
     """The platform minimum, spot pools, unpriced pools, and a packing that would cost more."""
 
     def test_a_system_pool_keeps_one_machine_and_an_emptied_pool_shows_0(self) -> None:
-        """Every pod fits the cheap pool's machine: the System pool keeps one of its two machines, and user has none."""
+        """The System pool keeps one machine, which opens first and holds the four pods: $511 to $146."""
         system, user, cheap = pool("system"), pool("user"), pool("cheap")
         machines = [
             machine("s1", pool=system.id, system=True),
@@ -188,9 +207,35 @@ class PoolLimitTest(unittest.TestCase):
         pods = [placed(api_pod(f"{each.name}-pod", 1000, GIB), each.name, each.pool) for each in machines]
         before = state([system, user, cheap], machines, pods)
         after = PackAcrossPools().apply(before)
-        self.assertEqual(([each.name for each in after.machines], set(where(after).values())), (["c1", "s1"], {"c1"}))
+        self.assertEqual((month(before), month(after), set(where(after).values())), (511, 146, {"s1"}))
         lines = [(each.pool, each.today, each.after) for each in line_results(before, after, {TYPE: 0.08})]
-        self.assertEqual(lines, [("system", 2, 1), ("user", 1, 0), ("cheap", 1, 1)])
+        self.assertEqual(lines, [("system", 2, 1), ("user", 1, 0), ("cheap", 1, 0)])
+
+    def test_spread_counts_the_machine_a_system_pool_keeps(self) -> None:
+        """Two of web, spread over machines, join on the System machine, which stays alone: $438 to $146.
+
+        When its taint keeps web off it, it is still a machine with none, so u1 can't hold both (1 + 1 - 0): $438 stays.
+        """
+        system, user = pool("system"), pool("user")
+        over = SpreadConstraint(1, HOSTNAME, "DoNotSchedule", LabelSelector({"app": "web"}, ()), None, None, None, ())
+        for taints, expected in (((), 146), ((taint("CriticalAddonsOnly"),), 438)):
+            with self.subTest(taints):
+                machines = [machine("s1", pool=system.id, system=True, taints=taints)]
+                machines += [machine(name, pool=user.id) for name in ("u1", "u2")]
+                pods = [
+                    placed(api_pod(f"web-{n}", labels={"app": "web"}, spread=(over,)), f"u{n}", user.id) for n in (1, 2)
+                ]
+                before = state([system, user], machines, pods)
+                self.assertEqual((month(before), month(PackAcrossPools().apply(before))), (438, expected))
+
+    def test_a_line_gets_no_more_new_machines_than_the_pools_pay_for(self) -> None:
+        """Two machines of D, $292, and five pods that each fit a new one: the third would cost more than the two."""
+        machines = [machine("m1"), machine("m2")]
+        pods = [placed(api_pod(f"web-{n}"), "m1") for n in range(5)]
+        overhead = {APPS: Overhead({}, frozenset())}
+        for number, expected in ((5, 2), (1, 1)):
+            with self.subTest(number):
+                self.assertEqual(len(new_machines(machines, pods[:number], overhead)), expected)
 
     def test_a_pool_on_spot_today_grows_by_no_machine(self) -> None:
         """The spot machine takes two of regular's pods into its room, and one regular machine stays: $321 to $175.

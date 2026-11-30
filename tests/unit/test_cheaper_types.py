@@ -13,14 +13,25 @@ from unittest import mock
 from tests.unit.fleet import APPS, GIB, TYPE, api_pod, disk, machine, placed, pool, state, taint
 from zoorik.cloud.azure import ComputeSku
 from zoorik.cloud.keys import AZURE
-from zoorik.kubectl.objects import Container, Node, NodeSelectorTerm, PersistentVolume, Requirement, Toleration
+from zoorik.kubectl.objects import (
+    AffinityTerm,
+    Container,
+    LabelSelector,
+    Node,
+    NodeSelectorTerm,
+    PersistentVolume,
+    Requirement,
+    SpreadConstraint,
+    Toleration,
+)
 from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.allocatable import ClusterNodes, TypeRoom
 from zoorik.kubernetes.assessment import Price, PriceKey, candidate_keys, searches
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA, MachineType, azure_type
-from zoorik.kubernetes.collect import AGENT_POOL_LABEL, MODE_LABEL, TYPE_LABEL
+from zoorik.kubernetes.collect import AGENT_POOL_LABEL, MODE_LABEL, NO_CONTROLLER, TYPE_LABEL
 from zoorik.kubernetes.model import ClusterId, ClusterState, Machine, Pod, Rate, Workload
 from zoorik.kubernetes.packing import Job, pack
+from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL
 from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps import cheaper_types as step3
 from zoorik.kubernetes.steps.cheaper_types import (
@@ -391,6 +402,81 @@ class MixTest(unittest.TestCase):
         self.assertEqual((result.before, result.after, after), (438, 438, kept))
 
 
+class HomesTest(unittest.TestCase):
+    """A pod that finds no new machine, and one that a staying pod needs."""
+
+    def test_a_type_that_leaves_a_pod_on_its_old_machine_is_left_out(self) -> None:
+        """V needs to be on h's rack, and the pool's new machines have no rack: v would keep m2, so the pool stays.
+
+        Without v's affinity m1 stays with h, and v and w (2 cores each) go on one D4as v5 at $0.05: 146 + 36.5, $183.
+        """
+        racks = {"m1": {"rack": "1"}, "m2": {"rack": "1"}, "m3": {}}
+        near = AffinityTerm(LabelSelector({"app": "h"}, ()), (), None, "rack", (), ())
+        for affinity, expected in (((near,), 438), ((), 183)):
+            with self.subTest(affinity):
+                pods = [
+                    placed(api_pod("h", 3000, labels={"app": "h"}, controller=None), "m1", stays=NO_CONTROLLER),
+                    placed(api_pod("v", 2000, affinity=affinity), "m2"),
+                    placed(api_pod("w", 2000), "m3"),
+                ]
+                before = state([pool()], [machine(name, labels=labels) for name, labels in racks.items()], pods)
+                after = CheaperTypes(search_of(before, [offer("Standard_D4as_v5", 0.05, 4, 16)])).apply(before)
+                self.assertEqual((month(before), month(after)), (438, expected))
+
+    def test_no_machine_is_made_in_a_zone_no_pod_may_run_in(self) -> None:
+        """Two of web, spread over zones, have disks of zone 1, so zone 2 isn't one in their spread: one new machine.
+
+        $292 becomes $36.50 at $0.05. With zone 2 counted, the second of web would be refused in zone 1 (1 + 1 - 0).
+        """
+        zones = {"m1": "zone-1", "m2": "zone-2"}
+        in_zone_1 = NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("zone-1",)),), ())
+        over = SpreadConstraint(1, ZONE_LABEL, "DoNotSchedule", LabelSelector({"app": "web"}, ()), None, None, None, ())
+        pods = [
+            placed(
+                api_pod(f"web-{n}", labels={"app": "web"}, spread=(over,)),
+                "m1",
+                volumes=(replace(disk(f"pv-{n}"), node_affinity=(in_zone_1,)),),
+            )
+            for n in (1, 2)
+        ]
+        slots = {AZURE_DISK: 8}
+        machines = [machine(name, zone, attach=slots) for name, zone in zones.items()]
+        before = state([pool()], machines, pods)
+        found = replace(offer("Standard_D4as_v5", 0.05, 4, 16), attach=slots)
+        after = CheaperTypes(search_of(before, [found])).apply(before)
+        self.assertEqual((month(before), [each.zone for each in after.machines], month(after)), (292, ["zone-1"], 37))
+
+    def test_in_a_mix_a_pods_home_is_its_machine_of_the_first_type(self) -> None:
+        """By then the pods are on three new D4s v5, $438: the mix moves those of the last two to a D8s v5, $409.
+
+        No D8s v5 is packed for one of them ($292 + $262.80), or for all three (two, $525.60).
+        """
+        homes: List[List[str]] = []
+
+        def recorded(job: Job) -> Any:
+            homes.append(sorted({home.name for home in job.homes.values()}))
+            return pack(job)
+
+        before = state([pool()], [machine(f"m{n}") for n in (1, 2, 3)], three_pods((3500, 3500, 3500)))
+        with mock.patch.object(step3, "pack", recorded):
+            CheaperTypes(search_of(before, MixTest.OFFERS)).apply(before)
+        first = f"{APPS}/{TYPE}/zone-1"
+        self.assertEqual(homes, [["m1", "m2", "m3"], [f"{first}/2", f"{first}/3"]])
+
+    def test_a_pod_that_a_staying_pod_needs_keeps_the_machine_they_are_on(self) -> None:
+        """H stays on m1 and needs v there: v stays too, and w moves to a D4as v5 at $0.05: 146 + 36.5, $183."""
+        near = AffinityTerm(LabelSelector({"app": "v"}, ()), (), None, HOSTNAME, (), ())
+        pods = [
+            placed(api_pod("h", 2000, controller=None, affinity=(near,)), "m1", stays=NO_CONTROLLER),
+            placed(api_pod("v", 1000, labels={"app": "v"}), "m1"),
+            placed(api_pod("w", 2000), "m2"),
+        ]
+        before = state([pool()], [machine("m1"), machine("m2")], pods)
+        after = CheaperTypes(search_of(before, [offer("Standard_D4as_v5", 0.05, 4, 16)])).apply(before)
+        self.assertEqual((month(before), month(after)), (292, 183))
+        self.assertEqual({pod.source.name: pod.node for pod in after.pods if pod.node == "m1"}.keys(), {"h", "v"})
+
+
 class SystemPoolTest(unittest.TestCase):
     """An AKS pool in System mode, which keeps at least one machine."""
 
@@ -430,7 +516,7 @@ class CoverTest(unittest.TestCase):
         packed: List[str] = []
 
         def counted(job: Job) -> Any:
-            packed.append(job.candidates[0].machine_type or "")
+            packed.append(job.templates[0].machine_type or "")
             return pack(job)
 
         with mock.patch.object(step3, "pack", counted):

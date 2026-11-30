@@ -3,14 +3,24 @@
 import unittest
 from dataclasses import replace
 from typing import Any, Dict, List
+from unittest import mock
 
 from tests.unit.fleet import GIB, api_pod, disk, local_volume, machine, peaks, placed, pool, state
-from zoorik.kubectl.objects import AffinityTerm, LabelSelector, SpreadConstraint, with_kept_labels
+from zoorik.kubectl.objects import (
+    AffinityTerm,
+    LabelSelector,
+    NodeSelectorTerm,
+    PersistentVolume,
+    Requirement,
+    SpreadConstraint,
+    with_kept_labels,
+)
 from zoorik.kubectl.usage import MEBIBYTE
+from zoorik.kubernetes import packing
 from zoorik.kubernetes.catalogue import AZURE_DISK
 from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONTROLLER
 from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Pod, StepResult, Workload
-from zoorik.kubernetes.placement import HOSTNAME, OS_LABEL
+from zoorik.kubernetes.placement import HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
@@ -147,7 +157,7 @@ class SpreadAndAffinityTest(unittest.TestCase):
     def test_replicas_with_hostname_spread_end_on_the_machines_that_stay(self) -> None:
         """Three replicas of 1 core, spread over machines, all run on m1 once it is the only machine: $438 to $146.
 
-        With app-1 (3 cores) on m2, it and one replica fill m1, so the other two run on m2: 2 - 1 is within the skew of
+        With app-1 (3 cores) on m2, it and one replica fill m2, so the other two run on m1: 2 - 1 is within the skew of
         1: $438 to $292.
         """
         machines = [machine(f"m{n}") for n in (1, 2, 3)]
@@ -156,7 +166,7 @@ class SpreadAndAffinityTest(unittest.TestCase):
         self.assertEqual((names(after), month(after)), (["m1"], 146))
         after = SpareMachines().apply(state([pool()], machines, [*replicas, placed(api_pod("app-1", 3000), "m2")]))
         self.assertEqual((names(after), month(after)), (["m1", "m2"], 292))
-        self.assertEqual(where(after), {"app-1": "m1", "web-1": "m1", "web-2": "m2", "web-3": "m2"})
+        self.assertEqual(where(after), {"app-1": "m2", "web-1": "m1", "web-2": "m2", "web-3": "m1"})
 
     def test_zone_spread_counts_an_empty_zone(self) -> None:
         """Two replicas spread over zones keep a machine in each zone: a third zone with no pod counts as 0."""
@@ -219,6 +229,77 @@ class SpreadAndAffinityTest(unittest.TestCase):
         full = SpareMachines().apply(state([pool()], machines, pods))
         lean = SpareMachines().apply(state([pool()], machines, dropped))
         self.assertEqual((names(full), where(full)), (names(lean), where(lean)))
+
+
+def zonal(name: str, zone: str) -> PersistentVolume:
+    """Make an Azure disk of a zone."""
+    return replace(disk(name), node_affinity=(NodeSelectorTerm((Requirement(ZONE_LABEL, "In", (zone,)),), ()),))
+
+
+class StayingTest(unittest.TestCase):
+    """A pod that finds no machine keeps its own, and the rest of the pool is packed again."""
+
+    @staticmethod
+    def zonal_pool() -> ClusterState:
+        """Make m1 in zone 1 with d (2 cores, a disk of zone 1), and m2 (x, 2.4) and m3 (e, 0.4) in zone 2."""
+        zones = {"m1": "zone-1", "m2": "zone-2", "m3": "zone-2"}
+        pods = [
+            placed(api_pod("d", 2000), "m1", volumes=(zonal("pv", "zone-1"),)),
+            placed(api_pod("x", 2400), "m2"),
+            placed(api_pod("e", 400), "m3"),
+        ]
+        machines = [machine(name, zone, attach={AZURE_DISK: 8}) for name, zone in zones.items()]
+        return state([pool()], machines, pods)
+
+    def test_the_pod_stays_and_the_rest_is_packed_again(self) -> None:
+        """X goes first and opens m1; d finds 1.6 cores left there, and no other machine of zone 1.
+
+        So d stays on m1, x opens m2, and e joins d: 2.4 of m1's 4 cores. m3 goes: $438 to $292.
+        """
+        after = SpareMachines().apply(self.zonal_pool())
+        self.assertEqual((names(after), month(after)), (["m1", "m2"], 292))
+        self.assertEqual(where(after), {"d": "m1", "x": "m2", "e": "m1"})
+
+    def test_a_packing_that_takes_too_many_rounds_is_not_applied(self) -> None:
+        """Two rounds where one is the most: the pool stays as it was, at $438."""
+        today = self.zonal_pool()
+        with mock.patch.object(packing, "ROUNDS", 1):
+            self.assertEqual((SpareMachines().apply(today), month(today)), (today, 438))
+
+    def test_a_pod_that_a_staying_pods_affinity_needs_stays_beside_it(self) -> None:
+        """Q stays on m1 (1 core) and needs v (0.4) there, so y (2.8) doesn't fit m1's 2.6 left and keeps m2.
+
+        W (0.4) joins m1: $438 to $292. Without q's affinity y joins q, and v and w go on m2, at the same $292.
+        """
+        near = AffinityTerm(LabelSelector({"app": "v"}, ()), (), None, HOSTNAME, (), ())
+        for affinity, expected in (((near,), "m1"), ((), "m2")):
+            with self.subTest(affinity):
+                pods = [
+                    placed(api_pod("q", 1000, controller=None, affinity=affinity), "m1", stays=NO_CONTROLLER),
+                    placed(api_pod("v", 400, labels={"app": "v"}), "m1"),
+                    placed(api_pod("y", 2800), "m2"),
+                    placed(api_pod("w", 400), "m3"),
+                ]
+                after = SpareMachines().apply(state([pool()], [machine(f"m{n}") for n in (1, 2, 3)], pods))
+                self.assertEqual((names(after), month(after), where(after)["v"]), (["m1", "m2"], 292, expected))
+
+    def test_a_machine_the_last_pass_leaves_with_no_pod_goes(self) -> None:
+        """Two of web's pods stay on m1 (zone 1), one on m2 (zone 2), which is full: $584 for the four machines.
+
+        While m4 may open, zone 3 counts as one with none of them, so x, which spreads over zones from web, can't join
+        m1 (2 - 0 is over the skew of 1) and opens m3 (1 - 0). With m4 gone the fewest is zone 2's one: m1 takes x
+        (2 - 1), m3 is left with no pod, and it goes too: $292.
+        """
+        zones = {"m1": "zone-1", "m2": "zone-2", "m3": "zone-2", "m4": "zone-3"}
+        pods = [
+            placed(api_pod(f"web-{n}", cpu, labels={"app": "web"}, controller=None), node, stays=NO_CONTROLLER)
+            for n, (node, cpu) in enumerate((("m1", 1000), ("m1", 1000), ("m2", 4000)))
+        ]
+        pods.append(placed(api_pod("x", 1000, spread=(spread(ZONE_LABEL),)), "m3"))
+        today = state([pool()], [machine(name, zone) for name, zone in zones.items()], pods)
+        after = SpareMachines().apply(today)
+        self.assertEqual((month(today), names(after), month(after)), (584, ["m1", "m2"], 292))
+        self.assertEqual(where(after)["x"], "m1")
 
 
 class PoolsTest(unittest.TestCase):

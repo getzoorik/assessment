@@ -299,6 +299,8 @@ class Split:
     """
 
     pods: Tuple[Pod, ...]
+    # Each pod's machine now, by pod key.
+    homes: Mapping[str, Machine]
     demand: Resources
     opened: Tuple[Machine, ...]
     spare: Resources
@@ -408,6 +410,8 @@ class PoolSearch:
         self._pinned = tuple(machine for machine in machines if machine.name in pinned)
         self._today = tuple(machines)
         self._moving = tuple(pod for pod in pods if pod.stays is None)
+        self._homes = {pod.key: by_name[pod.node] for pod in self._moving}
+        self._beta = any(BETA_TYPE_LABEL in machine.labels for machine in machines)
         self._fixed = tuple(
             Placed(pod, by_name[pod.node])
             for pod in state.pods
@@ -440,7 +444,8 @@ class PoolSearch:
         The cheapest single type is found whatever it costs, since the mixes start from it.
         """
         current = self.cost(counts_of(self._today))
-        single = Split(self._moving, demand_of(self._moving), self._pinned, self._leftover(self._pinned), (), {})
+        demand = demand_of(self._moving)
+        single = Split(self._moving, self._homes, demand, self._pinned, self._leftover(self._pinned), (), {})
         cheapest = self._search_split(single, self._offers, None)
         if cheapest is None:
             return None
@@ -506,16 +511,19 @@ class PoolSearch:
         staying = tuple(Placed(pod, machine) for machine in split.closed for pod in split.on.get(machine.name, ()))
         job = Job(
             pods=split.pods,
+            homes=split.homes,
             fixed=(*self._fixed, *staying),
             opened=split.opened,
-            candidates=self._machines(offer, target, self._per_zone(split.pods, target, offer.architecture)),
+            candidates=(),
+            templates=self._templates(offer, target, split.pods),
             others=(*self._others, *split.closed),
             overheads=self._overheads,
-            cap=len(split.opened) + len(split.pods),
         )
         self._packings += 1
         packing = pack(job)
-        if packing is None:
+        # A pod that finds no new machine would keep its old one, which this try moves every pod off.
+        old = {machine.name for machine in split.homes.values()} - {machine.name for machine in split.opened}
+        if packing is None or any(machine.name in old for machine in packing.machines):
             return None
         machines = self._with_minimum((*split.closed, *packing.machines), offer)
         where = {**{placed.pod.key: placed.machine.name for placed in staying}, **packing.where}
@@ -523,13 +531,9 @@ class PoolSearch:
 
     def _with_minimum(self, machines: Tuple[Machine, ...], offer: Offer) -> Tuple[Machine, ...]:
         """Give machines with the platform's minimum in the pool: any machine missing is one of the offer's."""
-        missing = self._minimum - sum(1 for machine in machines if machine.pool == self._pool.id)
-        if missing <= 0:
+        if sum(1 for machine in machines if machine.pool == self._pool.id) >= self._minimum:
             return machines
-        names = {machine.name for machine in machines}
-        first = {self._search.zones[0].name: self._minimum}
-        spare = [machine for machine in self._machines(offer, self._pool.id, first) if machine.name not in names]
-        return (*machines, *spare[:missing])
+        return (*machines, self._template(offer, self._pool.id, self._search.zones[0]))
 
     # -------------------------------------------------------- mixes of two types
 
@@ -539,6 +543,7 @@ class PoolSearch:
         if self._search.one_type and len(types) > 1:
             # A pool of one type that holds two already, its pinned machines' and a new pool's, takes no third.
             return None
+        by_name = {machine.name: machine for machine in base.machines}
         pinned = {machine.name for machine in self._pinned}
         movable = [machine for machine in base.machines if machine.name not in pinned]
         on: Dict[str, List[Pod]] = {}
@@ -561,7 +566,8 @@ class PoolSearch:
             pods.extend(on.get(machine.name, ()))
             demand = added(demand, used.get(machine.name, {}))
             closed = tuple(each for each in base.machines if each.name not in emptied)
-            outcome = self._search_split(Split(tuple(pods), demand, (), {}, closed, on), offers, bound)
+            homes = {pod.key: by_name[base.where[pod.key]] for pod in pods}
+            outcome = self._search_split(Split(tuple(pods), homes, demand, (), {}, closed, on), offers, bound)
             if outcome is not None:
                 best, bound = outcome, outcome.cost
         return best
@@ -624,42 +630,34 @@ class PoolSearch:
                 labels[MODE_LABEL] = USER_MODE
         return labels
 
-    def _per_zone(self, pods: Sequence[Pod], target: str, architecture: str) -> Dict[str, int]:
-        """Give how many new machines each zone may need: one for each pod that can run there."""
-        accepts = self._accepted(target, architecture)
-        return {zone.name: sum(1 for pod in pods if zone.name in accepts[pod.key]) for zone in self._search.zones}
+    def _templates(self, offer: Offer, target: str, pods: Sequence[Pod]) -> Tuple[Machine, ...]:
+        """Give the machine new ones of the offer are made after, in each zone where a new machine may take a pod."""
+        accepts = self._accepted(target, offer.architecture)
+        zones = {name for pod in pods for name in accepts[pod.key]}
+        return tuple(self._template(offer, target, zone) for zone in self._search.zones if zone.name in zones)
 
-    def _machines(self, offer: Offer, target: str, counts: Mapping[str, int]) -> Tuple[Machine, ...]:
-        """Make new machines of the offer for target, as many in each zone as counts says, the zones in turn."""
-        made = []
-        beta = any(BETA_TYPE_LABEL in machine.labels for machine in self._today)
-        for index in range(max(counts.values(), default=0)):
-            for zone in self._search.zones:
-                if index >= counts.get(zone.name, 0):
-                    continue
-                name = f"{target}/{offer.machine_type}/{zone.name}/{index}"
-                labels = self._labels(zone, target, offer.architecture)
-                labels.update({HOSTNAME: name, TYPE_LABEL: offer.machine_type})
-                if beta:
-                    labels[BETA_TYPE_LABEL] = offer.machine_type
-                made.append(
-                    Machine(
-                        name=name,
-                        pool=target,
-                        machine_type=offer.machine_type,
-                        capacity=self._search.capacity,
-                        zone=zone.name,
-                        labels=labels,
-                        taints=zone.taints,
-                        allocatable=offer.allocatable,
-                        attach=offer.attach,
-                        gives=offer.gives,
-                        # A new pool runs in User mode.
-                        system=self._minimum > 0 and target == self._pool.id,
-                        rate=offer.rate,
-                    )
-                )
-        return tuple(made)
+    def _template(self, offer: Offer, target: str, zone: Zone) -> Machine:
+        """Give a new machine of the offer for target in zone."""
+        name = f"{target}/{offer.machine_type}/{zone.name}"
+        labels = self._labels(zone, target, offer.architecture)
+        labels.update({HOSTNAME: name, TYPE_LABEL: offer.machine_type})
+        if self._beta:
+            labels[BETA_TYPE_LABEL] = offer.machine_type
+        return Machine(
+            name=name,
+            pool=target,
+            machine_type=offer.machine_type,
+            capacity=self._search.capacity,
+            zone=zone.name,
+            labels=labels,
+            taints=zone.taints,
+            allocatable=offer.allocatable,
+            attach=offer.attach,
+            gives=offer.gives,
+            # A new pool runs in User mode.
+            system=self._minimum > 0 and target == self._pool.id,
+            rate=offer.rate,
+        )
 
 
 # ---------------------------------------------------------------- the state the step leaves

@@ -284,6 +284,49 @@ class SpreadTest(unittest.TestCase):
         made.open(machines[1])
         self.assertEqual(allowed(made, pod, machines), ["m1"])
 
+    def test_a_machine_added_counts_as_one_of_the_universe(self) -> None:
+        """With m1 alone a replica may join web-1 there: 1 + 1 - 1. Once m2, in zone 2, is added: 1 + 1 - 0, so m2 only.
+
+        So it is for the api's pods, whose counts are first kept once the machine is there, by the same machines or by
+        those they select. A replica on m2 counts.
+        """
+        machines = [machine("m1", "zone-1"), machine("m2", "zone-2")]
+        for key in (HOSTNAME, ZONE_LABEL):
+            with self.subTest(key):
+                api = replace(spread(key), label_selector=LabelSelector({"app": "api"}, ()))
+                api_1, api_2 = (
+                    placed(api_pod(name, labels={"app": "api"}, spread=(api,)), "m1") for name in ("api-1", "api-2")
+                )
+                made = board(machines[:1], [web("web-1", "m1", spread(key)), api_1])
+                pod = web("web-2", "m1", spread(key))
+                self.assertEqual(allowed(made, pod, machines[:1]), ["m1"])
+                made.add(machines[1])
+                made.open(machines[1])
+                self.assertEqual(allowed(made, pod, machines), ["m2"])
+                self.assertEqual(allowed(made, api_2, machines), ["m2"])
+                on_linux = replace(api_2.source, node_selector={OS_LABEL: "linux"})
+                self.assertEqual(allowed(made, replace(api_2, source=on_linux), machines), ["m2"])
+                made.place(pod, machines[1])
+                self.assertEqual(allowed(made, pod, machines), ["m1", "m2"])
+
+    def test_a_machine_added_is_counted_by_the_pods_that_may_run_there_alone(self) -> None:
+        """db-2 selects tier=db, which m2 hasn't: m2 adds a domain for any-1 (1 + 1 - 0 on m1), and none for db-2."""
+        machines = [machine("m1", labels={"tier": "db"}), machine("m2")]
+        made = board(machines[:1], [web("db-1", "m1", spread(HOSTNAME))])
+        pods = [web("db-2", "m1", spread(HOSTNAME), node_selector={"tier": "db"}), web("any-1", "m1", spread(HOSTNAME))]
+        self.assertEqual([allowed(made, pod, machines[:1]) for pod in pods], [["m1"], ["m1"]])
+        made.add(machines[1])
+        self.assertEqual([allowed(made, pod, machines) for pod in pods], [["m1"], ["m2"]])
+
+    def test_a_machine_the_universe_holds_is_added_once(self) -> None:
+        """m2 waits, and to add it changes nothing: until it opens, it is no machine in the spread."""
+        machines = [machine("m1"), machine("m2")]
+        made = board(machines, [web("web-1", "m1", spread(HOSTNAME))], {"m2"})
+        pod = web("web-2", "m1", spread(HOSTNAME))
+        self.assertEqual(allowed(made, pod, machines), ["m1", "m2"])
+        made.add(machines[1])
+        self.assertEqual(allowed(made, pod, machines), ["m1", "m2"])
+
     def test_only_pods_of_its_own_namespace_count(self) -> None:
         """m2's one replica rules m2 out (1 + 1 - 0), however many pods of another namespace with its label m1 has.
 
