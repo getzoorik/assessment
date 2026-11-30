@@ -3,7 +3,7 @@
 import re
 
 from zoorik.cloud.keys import AWS
-from zoorik.format import GIB, half_up, usd
+from zoorik.format import GIB, cents, half_up, usd
 from zoorik.report.blocks import Cell
 from zoorik.report.pdf import GREEN_INK, SEPARATOR
 
@@ -25,6 +25,11 @@ COMMANDS = frozenset({"az", "aws", "kubectl", "kubelogin"})
 def less(dollars: int) -> str:
     """Write a saving: the minus sign and the dollars, or $0."""
     return MINUS + usd(dollars) if dollars > 0 else "$0"
+
+
+def to_the_cent(dollars: float) -> str:
+    """Write what one item saves: the minus sign and the dollars with two decimals, such as -$3.65."""
+    return f"{MINUS}${cents(dollars):,.2f}"
 
 
 def percent(part: int, whole: int) -> int:
