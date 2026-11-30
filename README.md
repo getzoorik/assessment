@@ -389,7 +389,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
   - a VPN gateway with no connection and no addresses for point-to-site clients;
   - a running application gateway with no member in any backend pool, no scale set behind it and no redirect: its fixed price and, on v2, ten capacity units for each instance it keeps. WAF v2 costs less in a network with DDoS protection, and it counts at that price unless its network has none;
   - a running firewall with no rules, neither its own nor those of its policy and the policies that one inherits from, and no DNS proxy;
-  - an App Service plan that runs no app and no deployment slot, at the Dev/Test price in a subscription that pays it, where the list has one. A plan in an App Service Environment on hosts of its own isn't charged for;
+  - an App Service plan that runs no app and no deployment slot, at the Dev/Test price in a subscription that pays it, where the list has one. The list doesn't name the rate of a plan in an App Service Environment on hosts of its own, so it isn't counted;
   - the machines a reservation is charged for and no VM is in, at the machine's list price. A reservation shared with other subscriptions, paid for in advance, scheduled, or used by VMs that don't name it isn't counted, nor is one whose group a scale set uses.
 
   Nothing counts in a resource group that another Azure service runs, such as Databricks, or that an AKS cluster locks (node resource group lockdown): Azure denies changes there.

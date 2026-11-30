@@ -556,13 +556,15 @@ class PlanTest(AzureUnusedTest):
         slotted = plan("I1v2", "IsolatedV2", id=other, environment=here)
         self.assert_unused(292.0, self.WHY, mine, environment(), slotted, slot(other))
 
-    def test_a_plan_on_an_environments_own_hosts_is_not_charged(self) -> None:
-        """The hosts are charged instead, whatever runs on them."""
+    def test_a_plan_on_an_environments_own_hosts_is_named(self) -> None:
+        """It is charged by its vCPUs besides the hosts, at a rate the list doesn't name; one with apps stays."""
         mine = plan("I1v2", "IsolatedV2", environment={"id": ENVIRONMENT})
-        self.assert_used(mine, environment(hosts=2))
+        reason = "1 App Service plan not counted: plans on hosts of their own are not priced"
+        self.assert_not_counted(reason, mine, environment(hosts=2))
+        self.assert_used({**mine, "sites": 1}, environment(hosts=2))
 
     def test_an_environment_that_is_not_readable_leaves_its_plan_out(self) -> None:
-        """Its hosts may be charged instead."""
+        """It may have hosts of its own."""
         reason = "1 App Service plan not counted: its App Service Environment is not readable"
         self.assert_not_counted(reason, plan("I1v2", "IsolatedV2", environment={"id": ENVIRONMENT}))
 

@@ -434,8 +434,8 @@ def plan(others: Others, row: Record) -> Optional[Spare]:
         if hosts is None:
             raise UnexpectedResponse("its App Service Environment is not readable")
         if hosts:
-            # On hosts of its own, the hosts are charged instead of the plans.
-            return None
+            # Besides the hosts, each vCPU of the plan is charged, at a rate the list doesn't name.
+            raise UnexpectedResponse("plans on hosts of their own are not priced")
         if not others.busy.use(environment):
             # An environment with no plan is charged too.
             why += "; delete its App Service Environment with it"
