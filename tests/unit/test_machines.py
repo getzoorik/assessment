@@ -255,6 +255,22 @@ class AzureMachinePricesTest(CloudTestCase):
         )
         self.assertEqual(server.urls, [URL, PLAN_URL])
 
+    def test_the_lowest_positive_plan_is_a_types_1_year_price(self) -> None:
+        """Two meters of D4s v5 are on a plan, as two may be for its regular price: 0.1316736, whichever is last.
+
+        One at 0 isn't a price: it would make all of the machine's cost a saving.
+        """
+        machine = item("Standard_D4s_v5", "D4s v5", 0.192)
+        plans = [0.1316736, 0.1404, 0.0]
+        for order in (plans, plans[::-1]):
+            items = [planned("Standard_D4s_v5", "D4s v5", 0.192, {"1 Year": plan}) for plan in order]
+            server = PriceServer({URL: {"Items": [machine]}, PLAN_URL: {"Items": items}})
+            committed = AzureMachinePrices(server).committed(REGION, "Standard_D4s_v5", System.LINUX)
+            self.assertEqual(committed, Committed(regular=0.192, hourly=0.1316736))
+        server = PriceServer({URL: {"Items": [machine]}, PLAN_URL: {"Items": items[:1]}})
+        with self.assertRaisesRegex(PriceNotFound, r"^no 1-year price for Standard_D4s_v5 in westeurope$"):
+            AzureMachinePrices(server).committed(REGION, "Standard_D4s_v5", System.LINUX)
+
     def test_a_type_sold_on_no_commitment_has_no_1_year_price(self) -> None:
         """Its price list has neither form: it is on no savings plan, or on the 3-year one only."""
         machine = item("Standard_D4s_v5", "D4s v5", 0.192)

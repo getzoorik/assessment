@@ -256,13 +256,14 @@ class AzureMachinePrices:
         return AzureMachines(hourly, reserved, machine_meters(items, hourly))
 
     def _read_plans(self, region: str) -> Dict[str, float]:
-        """Read every machine type's price per hour on a 1-year savings plan, by its name in lowercase."""
+        """Read every machine type's lowest positive price per hour on a 1-year savings plan, by its lowercase name."""
         query = f"armRegionName eq '{region}' and serviceName eq 'Virtual Machines' and priceType eq 'Consumption'"
         plans: Dict[str, float] = {}
         for found in listed(savings_plan_items(self._http, query), plan_item).read:
+            name, price = found.item.sku.lower(), found.one_year
             regular = item_capacity(found.item) is Capacity.REGULAR
-            if found.one_year is not None and regular and price_system(found.item) is System.LINUX:
-                plans[found.item.sku.lower()] = found.one_year
+            if price is not None and price > 0 and regular and price_system(found.item) is System.LINUX:
+                plans[name] = min(price, plans.get(name, price))
         return plans
 
 
