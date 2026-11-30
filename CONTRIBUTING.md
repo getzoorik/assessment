@@ -17,7 +17,7 @@ Thanks for helping. This repo holds the `zoorik` Python package. Its one command
 - **Never guess a figure.** When a value can't be known, don't show it as 0: leave it out and let the report give the reason, such as under Not in the saving yet.
 - **One rule per decision.** No fallbacks: no "try one way, then another", no aliases for removed commands or options, no old paths kept alive. How a cluster is read is decided from its settings, before the read.
 - **Run everywhere.** The package runs on Linux, macOS and Windows. Every program starts through the command runner in `zoorik/system/process.py`, which finds `az.cmd` on Windows, and `zoorik/cloud/cli.py` passes any `az` argument that `cmd.exe` would change through a file. Calls that exist on one platform only sit under `sys.platform` checks.
-- **Name the two parts `kubernetes` and `disks`,** in modules, files, classes, functions and messages.
+- **Name the three parts `kubernetes`, `disks` and `account`,** in modules, files, classes, functions and messages.
 - **Keep the docs in step.** If you change what the run reads, changes or writes, or how it estimates, update the README in the same pull request. A new permission goes under "Access it needs", and a new Kubernetes kind in the `kubectl create clusterrole` line there, because people grant exactly that role.
 
 ## Set up
@@ -68,7 +68,8 @@ zoorik/
   account/         the account part: azure_inventory.py and aws_inventory.py (the account's disks and VMs),
                    reading.py (what the two share), disks.py (what each disk costs), free_disks.py (disks attached to
                    nothing), cheaper_disks.py, disk_types.py, azure_disk_types.py and aws_disk_types.py (what each
-                   disk may become), model.py and assessment.py
+                   disk may become), billing.py (the bills, and the saving with their discounts), model.py and
+                   assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
@@ -147,6 +148,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `DiskTypes`: how fast a disk can be, and what it may become | `zoorik/account/disk_types.py` |
 | `UseMetrics`: what a VM did, and a disk's busiest minute of each hour | `zoorik/metrics/model.py` |
 | `DiskPrices`: a disk's monthly list price | `zoorik/pricing/disks.py` |
+| `BillReader`: what a subscription or an account pays | `zoorik/account/billing.py` |
 
 A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds its commands), an implementation of each protocol, and the wiring in `cli.py`, which alone builds the concrete classes. Prices must be public list prices, read through a public URL or the cloud's own CLI. Add replay scenarios for it, and its permissions to "Access it needs" in the README.
 
