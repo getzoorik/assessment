@@ -8,27 +8,14 @@ name. Machine types, disk types and regions stay. The console keeps the real nam
 
 import hashlib
 import re
-from enum import Enum
 from typing import Mapping
 
 from zoorik.cloud.keys import AZURE
+from zoorik.savings import Kind
 
 DIGITS = 8
 # A mount point inside a reason, such as /data: a slash that starts a word, up to a space or a mark that ends it.
 MOUNT_POINT = re.compile(r"(?<![\w.])/[^\s,;()]+")
-
-
-class Kind(Enum):
-    """A kind of name the report shows, by the prefix its hash takes."""
-
-    SUBSCRIPTION = "sub-"
-    ACCOUNT = "acct-"
-    CLUSTER = "cluster-"
-    POOL = "pool-"
-    NAMESPACE = "ns-"
-    WORKLOAD = "wl-"
-    VM = "vm-"
-    MOUNT = "mount-"
 
 
 class Names:

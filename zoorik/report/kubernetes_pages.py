@@ -39,8 +39,9 @@ from zoorik.report.figures import (
     saving_cell,
     size_name,
 )
-from zoorik.report.names import Kind, Names
+from zoorik.report.names import Names
 from zoorik.report.pdf import MUTED
+from zoorik.savings import Kind
 
 # The workloads a cluster's table names one by one; the others share one row.
 TOP_WORKLOADS = 6

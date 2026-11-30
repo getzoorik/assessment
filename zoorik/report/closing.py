@@ -18,8 +18,9 @@ from zoorik.format import count, half_up, usd
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
 from zoorik.report.blocks import GAP, SECTION_GAP, Card, Cell, Column, NextSteps, Report, Row, Section, Table, fine
 from zoorik.report.figures import DOT, sentence
-from zoorik.report.names import Kind, Names
+from zoorik.report.names import Names
 from zoorik.report.pdf import MUTED, WHITE, Span
+from zoorik.savings import Kind
 
 BOOKING = "cal.com/zoorik/talk"
 FINE_PRINT = "An estimate, not a quote. The run read your accounts and sent nothing."

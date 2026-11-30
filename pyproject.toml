@@ -57,6 +57,7 @@ layers = [
   "zoorik.kubectl | zoorik.pricing",
   "zoorik.cloud",
   "zoorik.system",
+  "zoorik.savings | zoorik.environment",
   "zoorik.console | zoorik.format | zoorik.output",
   "zoorik.errors",
 ]

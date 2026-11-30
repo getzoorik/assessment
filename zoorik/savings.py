@@ -1,0 +1,66 @@
+"""The values every saving ends as: the row the report draws for it, and the things it counts."""
+
+from dataclasses import dataclass
+from enum import Enum
+from typing import Iterable, Tuple
+
+from zoorik.format import cents, half_up
+
+
+class Kind(Enum):
+    """A kind of name the report shows, by the prefix its hash takes."""
+
+    SUBSCRIPTION = "sub-"
+    ACCOUNT = "acct-"
+    CLUSTER = "cluster-"
+    POOL = "pool-"
+    NAMESPACE = "ns-"
+    WORKLOAD = "wl-"
+    VM = "vm-"
+    DISK = "disk-"
+    RESOURCE = "res-"
+    MOUNT = "mount-"
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where a thing is: its cloud, its subscription or account, its region, and its cluster ("" when it is in none)."""
+
+    cloud: str
+    account: str
+    region: str
+    cluster: str = ""
+
+
+@dataclass(frozen=True)
+class Item:
+    """One thing a saving counts: what it is, where, what changes ("" for nothing to add), and its dollars a month."""
+
+    kind: Kind
+    name: str
+    place: Place
+    change: str
+    dollars: float
+
+
+@dataclass(frozen=True)
+class Saving:
+    """A saving: its row, what it assumes ("" for nothing), what to do for it, its items, and what it lacks."""
+
+    row: str
+    assumption: str
+    todo: str
+    items: Tuple[Item, ...]
+    # What couldn't be read for it, each once.
+    unread: Tuple[str, ...] = ()
+
+    @property
+    def month(self) -> int:
+        """Give the saving a month in whole dollars: its items added to the cent, then rounded half up."""
+        return half_up(sum(item.dollars for item in self.items))
+
+
+def counted(items: Iterable[Item]) -> Tuple[Item, ...]:
+    """Give the items that save a cent or more, the largest first, then by name."""
+    worth = [item for item in items if cents(item.dollars) > 0]
+    return tuple(sorted(worth, key=lambda item: (-item.dollars, item.name)))

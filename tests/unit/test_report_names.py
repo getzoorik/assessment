@@ -3,7 +3,8 @@
 import unittest
 
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.report.names import Kind, Names
+from zoorik.report.names import Names
+from zoorik.savings import Kind
 
 SUBSCRIPTIONS = {"sub-id": "subscription-one"}
 
