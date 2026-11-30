@@ -109,11 +109,13 @@ class TypeRoom:
 
 @dataclass(frozen=True)
 class ClusterNodes:
-    """A cluster as the rules are checked on it: its cloud, its state and its nodes by name."""
+    """A cluster as the rules are checked on it: its cloud, its state, and its nodes' records and limits by name."""
 
     cloud: str
     state: ClusterState
     nodes: Mapping[str, Node]
+    # Each CSI driver's attach limit as the node's CSINode gives it.
+    attach: Mapping[str, Mapping[str, int]]
 
 
 @dataclass(frozen=True)
@@ -274,7 +276,7 @@ def pool_model(cluster: ClusterNodes, observed: Sequence[Observed]) -> PoolModel
         pods=rule,
         # The pool's new machines get its smallest node's ephemeral storage, when every node gives it.
         ephemeral=min(known) if len(known) == len(storage) else None,
-        held=held_slots(observed, cluster.state),
+        held=held_slots(observed, cluster),
     )
 
 
@@ -319,7 +321,7 @@ def pods_rule(cloud: str, observed: Sequence[Observed]) -> PodsRule:
     return PodsRule(figures[0], PREFIX if beyond else STANDARD)
 
 
-def held_slots(observed: Sequence[Observed], state: ClusterState) -> Dict[str, Dict[str, int]]:
+def held_slots(observed: Sequence[Observed], cluster: ClusterNodes) -> Dict[str, Dict[str, int]]:
     """Give, for each CSI driver the pool's pods use with a limit, the slots its nodes hold back, by how they count.
 
     It is the type's slots less the driver's count on the node, one value for each way of counting; Missed when the
@@ -329,7 +331,7 @@ def held_slots(observed: Sequence[Observed], state: ClusterState) -> Dict[str, D
     drivers = sorted(
         {
             volume.driver
-            for pod in state.pods
+            for pod in cluster.state.pods
             if pod.node in names
             for volume in pod.volumes
             if volume.driver is not None
@@ -337,7 +339,7 @@ def held_slots(observed: Sequence[Observed], state: ClusterState) -> Dict[str, D
     )
     held: Dict[str, Dict[str, int]] = {}
     for driver in drivers:
-        counts = [each.machine.attach.get(driver) for each in observed]
+        counts = [cluster.attach.get(each.machine.name, {}).get(driver) for each in observed]
         if all(count is None for count in counts):
             # The pool's nodes give no limit for the driver, so neither do its new machines.
             continue

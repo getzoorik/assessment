@@ -123,6 +123,15 @@ class FitTest(unittest.TestCase):
         other = PersistentVolume("pv-two", "disk.csi.azure.com", None, None, False)
         self.assertFalse(fits_machine(placed(api_pod("b"), "m1", volumes=(other,)), target, room))
 
+    def test_an_attach_limit_never_refuses_a_pod_that_adds_no_volume(self) -> None:
+        """A machine with more disks than its limit takes a pod with none, or with a disk it has, but no new disk."""
+        disks = [PersistentVolume(f"pv-{number}", "disk.csi.azure.com", None, None, False) for number in range(3)]
+        target = machine("m1", attach={"disk.csi.azure.com": 1})
+        room = Room(dict(target.allocatable), set(), {"disk.csi.azure.com": {"pv-0", "pv-1"}})
+        self.assertTrue(fits_machine(placed(api_pod("web"), "m1"), target, room))
+        self.assertTrue(fits_machine(placed(api_pod("reader"), "m1", volumes=(disks[0],)), target, room))
+        self.assertFalse(fits_machine(placed(api_pod("db"), "m1", volumes=(disks[2],)), target, room))
+
     def test_the_node_selector_must_match(self) -> None:
         """A pod that selects a label goes only where the label has that value."""
         pod = placed(api_pod("a", node_selector={"tier": "db"}), "m1")

@@ -4,16 +4,18 @@ A node's pool is its Karpenter NodePool, its AKS node pool or its EKS managed no
 label belongs to its Auto Scaling group. Fargate, virtual and AKS-hosted nodes, and nodes that give pods no room, are
 not machines: they are counted, and their pods left out. A machine's type, zone, CPU architecture and OS come from its
 labels, and so does how it is bought; what an EKS node's labels leave out of its pool and of how it is bought, its EC2
-instance says. A pod's workload is the top controller found above it.
+instance says. A pod's workload is the top controller found above it. A machine with a pod whose volume claim the run
+can't follow to a volume takes no more volumes than the run knows on it, since that volume may hold its other slots.
 """
 
-from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from collections import Counter
+from dataclasses import dataclass, replace
+from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.azure import node_subscription
 from zoorik.cloud.keys import AWS
-from zoorik.kubectl.objects import Node, OwnerRef, PersistentVolume
+from zoorik.kubectl.objects import CsiNode, Node, OwnerRef, PersistentVolume
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.model import (
@@ -244,6 +246,13 @@ def line_order(key: LineKey) -> Tuple[str, str, str]:
     return (pool, "" if machine_type is None else machine_type, "" if capacity is None else capacity.value)
 
 
+def attach_counts(csi_nodes: Sequence[CsiNode]) -> Dict[str, Dict[str, int]]:
+    """Give how many volumes each CSI driver that gives a count can attach to each node, by the node's name."""
+    return {
+        csi.name: {driver: count for driver, count in csi.drivers.items() if count is not None} for csi in csi_nodes
+    }
+
+
 def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Machine, ...], Tuple[Pool, ...]]:
     """Give the cluster's machines and their pools, each pool's lines by machine type and capacity.
 
@@ -257,10 +266,7 @@ def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Mac
             key = (membership.pool, node.labels.get(TYPE_LABEL), membership.capacity)
             lines.setdefault(key, []).append((node, membership))
     system = {each.pool for members in lines.values() for _, each in members if each.system}
-    attach = {
-        csi.name: {driver: count for driver, count in csi.drivers.items() if count is not None}
-        for csi in read.snapshot.storage.csi_nodes
-    }
+    attach = attach_counts(read.snapshot.storage.csi_nodes)
     machines: List[Machine] = []
     pools: Dict[str, Tuple[Membership, List[Line]]] = {}
     for key in sorted(lines, key=line_order):
@@ -307,29 +313,31 @@ def workload_of(pod: ApiPod, owners: Mapping[Tuple[str, str, str], OwnerRef]) ->
 
 def volumes_of(
     pod: ApiPod, claims: Mapping[Tuple[str, str], Optional[str]], volumes: Mapping[str, PersistentVolume]
-) -> Optional[Tuple[PersistentVolume, ...]]:
-    """Give the volumes the pod's claims are bound to; None when one isn't bound to a volume the run read."""
-    found: List[PersistentVolume] = []
-    for claim in pod.claims:
-        name = claims.get((pod.namespace, claim))
-        volume = None if name is None else volumes.get(name)
-        if volume is None:
-            return None
-        found.append(volume)
-    return tuple(found)
+) -> Tuple[Optional[PersistentVolume], ...]:
+    """Give the volume each of the pod's claims is bound to; None for one that isn't bound to a volume the run read."""
+    names = (claims.get((pod.namespace, claim)) for claim in pod.claims)
+    return tuple(None if name is None else volumes.get(name) for name in names)
 
 
-def stays(pod: ApiPod, volumes: Optional[Sequence[PersistentVolume]]) -> Optional[str]:
-    """Say why a pod stays on its node; None for a pod that may move."""
+def stays(pod: ApiPod, bound: Sequence[Optional[PersistentVolume]]) -> Optional[str]:
+    """Say why a pod stays on its node, by what its claims are bound to; None for a pod that may move."""
     if pod.controller is None:
         return NO_CONTROLLER
-    if volumes is None:
+    if None in bound:
         return VOLUME_UNKNOWN
-    if any(bound_to_one_node(volume) for volume in volumes):
+    if any(volume is not None and bound_to_one_node(volume) for volume in bound):
         return LOCAL_VOLUME
     if selects_namespaces_by_label(pod):
         return NAMESPACES_BY_LABEL
     return None
+
+
+def known_slots(machine: Machine, pods: Sequence[Pod]) -> Machine:
+    """Give a machine attach limits of the volumes known on it today, those of its overhead left out."""
+    on_it = (pod for pod in pods if pod.node == machine.name and not pod.overhead)
+    known = {volume.name: volume.driver for pod in on_it for volume in pod.volumes}
+    taken = Counter(known.values())
+    return replace(machine, attach={driver: min(limit, taken[driver]) for driver, limit in machine.attach.items()})
 
 
 def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
@@ -341,12 +349,16 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
     claims = {(claim.namespace, claim.name): claim.volume_name for claim in snapshot.storage.claims}
     volumes = {volume.name: volume for volume in snapshot.storage.volumes}
     pods: List[Pod] = []
+    # The machines with a pod whose claim the run can't follow to a volume.
+    unknown: Set[str] = set()
     for source in snapshot.pods:
         machine = None if source.node is None else by_name.get(source.node)
         if machine is None:
             # A pod not placed yet, or on a node that is not a machine, holds no machine's room.
             continue
         bound = volumes_of(source, claims, volumes)
+        if None in bound:
+            unknown.add(machine.name)
         pods.append(
             Pod(
                 source=source,
@@ -354,7 +366,7 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
                 node=machine.name,
                 pool=machine.pool,
                 request=pod_request(source, requests_of(source), source.requests),
-                volumes=() if bound is None else bound,
+                volumes=tuple(volume for volume in bound if volume is not None),
                 os=machine.labels.get(OS_LABEL),
                 arch=machine.labels.get(ARCH_LABEL),
                 stays=stays(source, bound),
@@ -362,5 +374,6 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
                 held=False,
             )
         )
+    machines = tuple(known_slots(each, pods) if each.name in unknown else each for each in machines)
     not_machines = sum(1 for node in snapshot.nodes if not_machine(cluster, node))
     return Collected(ClusterState(pools, machines, tuple(sorted(pods, key=lambda pod: pod.key))), not_machines)

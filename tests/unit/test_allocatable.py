@@ -104,13 +104,13 @@ def aks_cluster(
 
     The second node reports second instead, when given. Each node attaches 8 Azure disks, and its pod uses volumes.
     """
-    machines = [machine(name, attach={AZURE_DISK: 8}) for name in ("m1", "m2")]
+    machines = [machine(name) for name in ("m1", "m2")]
     pods = [placed(api_pod(f"db-{each.name}"), each.name, volumes=tuple(volumes)) for each in machines]
     nodes = {
         "m1": Node("m1", {}, (), None, D4S_CAPACITY, allocatable, version),
         "m2": Node("m2", {}, (), None, D4S_CAPACITY, allocatable if second is None else second, version),
     }
-    return ClusterNodes(AZURE, state([pool()], machines, pods), nodes)
+    return ClusterNodes(AZURE, state([pool()], machines, pods), nodes, {name: {AZURE_DISK: 8} for name in nodes})
 
 
 def eks_cluster(nodes: Sequence[Tuple[str, Figures]]) -> ClusterNodes:
@@ -119,8 +119,7 @@ def eks_cluster(nodes: Sequence[Tuple[str, Figures]]) -> ClusterNodes:
     Each node attaches 25 EBS volumes, and its pod uses one.
     """
     machines = [
-        machine(f"n{index}", "eu-west-1a", GROUP.id, machine_type=kind, attach={EBS: 25})
-        for index, (kind, _) in enumerate(nodes)
+        machine(f"n{index}", "eu-west-1a", GROUP.id, machine_type=kind) for index, (kind, _) in enumerate(nodes)
     ]
     volume = PersistentVolume("pv", EBS, None, None, False)
     pods = [placed(api_pod(f"db-{each.name}"), each.name, GROUP.id, volumes=(volume,)) for each in machines]
@@ -128,7 +127,7 @@ def eks_cluster(nodes: Sequence[Tuple[str, Figures]]) -> ClusterNodes:
         each.name: Node(each.name, {}, (), None, capacity, allocatable, EKS_KUBELET)
         for each, (_, (capacity, allocatable)) in zip(machines, nodes)
     }
-    return ClusterNodes(AWS, state([GROUP], machines, pods), records)
+    return ClusterNodes(AWS, state([GROUP], machines, pods), records, {name: {EBS: 25} for name in records})
 
 
 def model_of(cluster: ClusterNodes, types: Mapping[str, MachineType]) -> Union[MachineModel, str]:
@@ -225,9 +224,7 @@ class AttachLimitTest(unittest.TestCase):
         with_store = replace(EC2_TYPES["m6i.large"], name="m6id.large", attach={EBS: ebs_slots(kind)})
         types = {**EC2_TYPES, "m6id.large": with_store}
         cluster = eks_cluster([("m6i.large", M6I_LARGE), ("m6id.large", M6I_LARGE)])
-        first, second = cluster.state.machines
-        machines = (first, replace(second, attach={EBS: 24}))
-        changed = replace(cluster, state=replace(cluster.state, machines=machines))
+        changed = replace(cluster, attach={"n0": {EBS: 25}, "n1": {EBS: 24}})
         self.assertEqual(room(changed, types, "m6i.2xlarge").attach, {EBS: 25})
 
     def test_a_node_whose_csinode_count_misses_is_named(self) -> None:
@@ -235,10 +232,16 @@ class AttachLimitTest(unittest.TestCase):
         for count in (6, None):
             with self.subTest(count):
                 cluster = aks_cluster(volumes=[PREMIUM_DISK])
-                first, second = cluster.state.machines
-                second = replace(second, attach={} if count is None else {AZURE_DISK: count})
-                changed = replace(cluster, state=replace(cluster.state, machines=(first, second)))
+                second = {} if count is None else {AZURE_DISK: count}
+                changed = replace(cluster, attach={"m1": {AZURE_DISK: 8}, "m2": second})
                 self.assertEqual(model_of(changed, AZURE_TYPES), ATTACH_MISS.format(driver=AZURE_DISK, type=TYPE))
+
+    def test_a_machine_held_to_the_volumes_known_on_it_is_checked_by_its_csinode(self) -> None:
+        """A pod's unknown volume holds m1 to one disk, but its CSINode says 8, so a D8s v5 still attaches 16."""
+        cluster = aks_cluster(volumes=[PREMIUM_DISK])
+        first, second = cluster.state.machines
+        held = replace(cluster.state, machines=(replace(first, attach={AZURE_DISK: 1}), second))
+        self.assertEqual(room(replace(cluster, state=held), AZURE_TYPES, D8S).attach, {AZURE_DISK: 16})
 
     def test_a_driver_no_pod_uses_sets_no_limit(self) -> None:
         """Without a pod that uses an Azure disk, a new size's room has no attach limit."""

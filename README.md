@@ -246,7 +246,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 **Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead. These pods keep their machines:
 - a pod with no controller, since nothing would recreate it;
 - a pod whose volume is bound to its node;
-- a pod whose volume claim is not bound to a volume the run read, which is every pod with a volume claim where the cluster's volumes can't be read;
+- a pod whose volume claim is not bound to a volume the run read, which is every pod with a volume claim where the cluster's volumes can't be read. Its machine takes no more volumes than the run knows on it today, since the slots the unknown one takes can't be known;
 - a pod whose required affinity selects namespaces by label.
 
 **Step 1, smaller pods.**

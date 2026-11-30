@@ -20,7 +20,7 @@ from zoorik.format import count
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.allocatable import ClusterNodes
 from zoorik.kubernetes.catalogue import AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
-from zoorik.kubernetes.collect import NO_CONTROLLER, VOLUME_UNKNOWN, Collected, collect
+from zoorik.kubernetes.collect import NO_CONTROLLER, VOLUME_UNKNOWN, Collected, attach_counts, collect
 from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Readers, Target
 from zoorik.kubernetes.model import (
     AppResult,
@@ -255,11 +255,13 @@ def candidate_keys(cluster: ClusterId, planned: Planned) -> Set[PriceKey]:
 
 
 def cluster_nodes(reading: Reading) -> ClusterNodes:
-    """Give a cluster as the allocatable rules are checked on it: its nodes by name."""
+    """Give a cluster as the allocatable rules are checked on it: its nodes and their attach limits by name."""
+    snapshot = reading.source.snapshot
     return ClusterNodes(
         cloud=reading.cluster.cloud,
         state=reading.collected.state,
-        nodes={node.name: node for node in reading.source.snapshot.nodes},
+        nodes={node.name: node for node in snapshot.nodes},
+        attach=attach_counts(snapshot.storage.csi_nodes),
     )
 
 

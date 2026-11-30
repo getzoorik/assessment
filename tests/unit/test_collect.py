@@ -31,9 +31,9 @@ from zoorik.kubernetes.collect import (
     collect,
     unmarked,
 )
-from zoorik.kubernetes.model import ClusterId, ClusterRead, Workload
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
-from zoorik.kubernetes.steps import Pipeline
+from zoorik.kubernetes.steps import Pipeline, Step
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spare_machines import SpareMachines
 from zoorik.pricing.machines import Capacity
@@ -41,6 +41,7 @@ from zoorik.pricing.machines import Capacity
 AKS_CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
 EKS_CLUSTER = ClusterId(AWS, "123456789012", "eu-west-1", "cluster-two")
 TYPE_LABEL = "node.kubernetes.io/instance-type"
+DISK = "disk.csi.azure.com"
 NO_VOLUMES = Storage((), (), (), None)
 
 
@@ -49,6 +50,12 @@ def node(name: str, labels: Mapping[str, str], provider_id: Optional[str] = None
     own = {HOSTNAME: name, OS_LABEL: "linux", ARCH_LABEL: "amd64", ZONE_LABEL: "zone-1", TYPE_LABEL: "m5.xlarge"}
     resources = {"cpu": 4000, "memory": 16 * 2**30, "pods": 110}
     return Node(name, {**own, **labels}, (), provider_id, resources, resources, "v1.30.4")
+
+
+def figures(state: ClusterState, *steps: Step) -> List[Tuple[int, int]]:
+    """Run steps on a state of machines at $0.20 an hour, $146 a month, and give each step's cost before and after."""
+    pools = tuple(replace(pool, lines=tuple(replace(line, hourly=0.2) for line in pool.lines)) for pool in state.pools)
+    return [(step.before, step.after) for step in Pipeline(steps).run(replace(state, pools=pools))[1]]
 
 
 def snapshot(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> Snapshot:
@@ -348,6 +355,23 @@ class PodsTest(unittest.TestCase):
         nodes = [node("aks-apps-0", {"kubernetes.azure.com/agentpool": "apps"})]
         return collect(AKS_CLUSTER, aks_read(nodes, pods, **kinds))
 
+    def db(self, name: str, machine: str) -> ApiPod:
+        """Make a pod of a StatefulSet with two claims, data-0 and data-1."""
+        claims = tuple(f"data-{index}-{name}" for index in range(2))
+        return api_pod(name, controller=("StatefulSet", "db"), claims=claims, node=machine)
+
+    def with_disks(self, pods: Sequence[ApiPod], unbound: Optional[str]) -> ClusterState:
+        """Collect pods on two AKS nodes that take three disks each, each claim bound to its disk but unbound."""
+        names = [claim for pod in pods for claim in pod.claims if claim != unbound]
+        storage = Storage(
+            tuple(PersistentVolumeClaim("shop", name, f"pv-{name}") for name in names),
+            tuple(PersistentVolume(f"pv-{name}", DISK, None, None, False) for name in names),
+            tuple(CsiNode(f"node-{index}", {DISK: 3, "file.csi.azure.com": None}) for index in range(2)),
+            None,
+        )
+        nodes = [node(f"node-{index}", {"kubernetes.azure.com/agentpool": "apps"}) for index in range(2)]
+        return collect(AKS_CLUSTER, aks_read(nodes, pods, storage=storage)).state
+
     def test_a_pods_workload_is_its_top_controller(self) -> None:
         """A ReplicaSet leads to its Deployment and a Job to its CronJob; a pod with no controller is its own."""
         pods = [
@@ -404,6 +428,46 @@ class PodsTest(unittest.TestCase):
         cache = next(pod for pod in collected.state.pods if pod.source.name == "cache-0")
         self.assertEqual(cache.volumes, (zonal,))
 
+    def test_a_claim_bound_to_no_volume_read_holds_its_machine_to_the_volumes_known_on_it(self) -> None:
+        """Two machines take three disks each, and each runs a db pod with two. Neither takes all four: $292 to $292.
+
+        That holds when one of db-0's claims is bound to no volume the run read. If neither of db-0's disks counted, or
+        only the known one, node-0 would have room for db-1's two: $292 to $146.
+        """
+        for unbound in (None, "data-1-db-0"):
+            with self.subTest(unbound=unbound):
+                pods = [self.db(f"db-{index}", f"node-{index}") for index in range(2)]
+                state = self.with_disks(pods, unbound)
+                self.assertEqual(figures(state, SpareMachines()), [(292, 292)])
+
+    def test_the_volumes_known_on_a_machine_stay_there_and_pods_without_one_join_them(self) -> None:
+        """cache-0's one claim is unknown, and db-0's disk is known on the same machine, which web-0 can join: $146."""
+        pods = [
+            api_pod("cache-0", claims=("data-0-cache-0",), node="node-0"),
+            api_pod("db-0", claims=("data-0-db-0",), node="node-0"),
+            api_pod("web-0", node="node-1"),
+        ]
+        state = self.with_disks(pods, "data-0-cache-0")
+        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 1}, {DISK: 3}])
+        self.assertEqual(figures(state, SpareMachines()), [(292, 146)])
+
+    def test_only_the_disks_of_pods_that_move_count_as_known(self) -> None:
+        """A bare pod's unknown claim holds its machine too; a DaemonSet's disk stays, so no other takes its slot."""
+        pods = [
+            api_pod("debug", claims=("data-0-debug", "data-1-debug"), controller=None, node="node-0"),
+            api_pod("agent-0", claims=("data-0-agent-0",), controller=("DaemonSet", "agent"), node="node-0"),
+        ]
+        state = self.with_disks(pods, "data-0-debug")
+        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 1}, {DISK: 3}])
+        debug = next(pod for pod in state.pods if pod.source.name == "debug")
+        self.assertEqual((debug.stays, [volume.name for volume in debug.volumes]), (NO_CONTROLLER, ["pv-data-1-debug"]))
+
+    def test_a_machine_held_to_its_known_volumes_keeps_its_drivers_limit(self) -> None:
+        """node-0 has four known disks, though its driver now takes three, and one unknown: it takes three."""
+        pods = [self.db("db-0", "node-0"), self.db("db-1", "node-0"), self.db("db-2", "node-0")]
+        state = self.with_disks([*pods[:2], replace(pods[2], claims=("data-0-db-2",))], "data-0-db-2")
+        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 3}, {DISK: 3}])
+
     def test_pending_pods_and_pods_on_nodes_that_are_not_machines_are_left_out(self) -> None:
         """A pod not placed yet holds no machine, nor does one on a Fargate node."""
         nodes = [
@@ -458,13 +522,9 @@ class PodsTest(unittest.TestCase):
         logs = [api_pod(f"logs-{name}", 100, controller=("DaemonSet", "logs"), node=name) for name in names]
         web = [api_pod(f"web-{index}", 1300, node=names[index // 2]) for index in range(8)]
         state = collect(AKS_CLUSTER, aks_read(nodes, [*logs, *web])).state
-        priced = tuple(
-            replace(pool, lines=tuple(replace(line, hourly=0.2) for line in pool.lines)) for pool in state.pools
-        )
         found = {ContainerKey("shop", pod.name, "app"): Peak(800, 2**20) for pod in logs}
         found.update({ContainerKey("shop", pod.name, "app"): Peak(1000, 2**20) for pod in web})
-        _, steps = Pipeline([SmallerPods(found, ()), SpareMachines()]).run(replace(state, pools=priced))
-        self.assertEqual([(step.before, step.after) for step in steps], [(584, 584), (584, 584)])
+        self.assertEqual(figures(state, SmallerPods(found, ()), SpareMachines()), [(584, 584), (584, 584)])
 
     def test_a_node_aks_hosts_is_not_a_machine(self) -> None:
         """Its VM is in a subscription other than the cluster's, written in any case; its pod is left out.

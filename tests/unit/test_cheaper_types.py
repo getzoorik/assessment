@@ -112,7 +112,7 @@ def aks_cluster(before: ClusterState) -> ClusterNodes:
         each.name: Node(each.name, each.labels, each.taints, None, D4S_CAPACITY, each.allocatable, "v1.30.4")
         for each in before.machines
     }
-    return ClusterNodes(AZURE, before, nodes)
+    return ClusterNodes(AZURE, before, nodes, {})
 
 
 def apps_cluster(volumes: Sequence[PersistentVolume] = ()) -> ClusterState:

@@ -96,7 +96,7 @@ class Machine:
     labels: Mapping[str, str]
     taints: Tuple[Taint, ...]
     allocatable: Resources
-    # How many volumes each CSI driver can attach to it.
+    # How many volumes of each CSI driver that limits them it takes.
     attach: Mapping[str, int]
 
 

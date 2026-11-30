@@ -281,11 +281,14 @@ def resources_fit(request: Resources, room: Room) -> bool:
 
 
 def attach_fits(volumes: Sequence[PersistentVolume], attach: Mapping[str, int], room: Room) -> bool:
-    """Tell whether the pod's volumes fit each CSI driver's attach limit on the machine, a shared volume once."""
+    """Tell whether the volumes the pod adds fit each CSI driver's attach limit on the machine, a shared volume once.
+
+    The scheduler never refuses a pod for the limit of a driver it adds no volume of.
+    """
     for driver, limit in attach.items():
         attached = room.volumes.get(driver, set())
         new = {volume.name for volume in volumes if volume.driver == driver} - attached
-        if len(attached) + len(new) > limit:
+        if new and len(attached) + len(new) > limit:
             return False
     return True
 

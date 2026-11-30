@@ -6,7 +6,7 @@ import unittest
 from typing import Dict, List
 
 from tests.replay import golden
-from tests.replay.clusters import container, owner, pod
+from tests.replay.clusters import claim, container, owner, pod
 from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
     MACHINE_PRICES,
@@ -17,6 +17,7 @@ from tests.replay.kubernetes import (
     azure_scenario,
     d4s_reads,
     quiet_hours,
+    with_disks,
 )
 from tests.replay.replay import ReplayHttp, ReplayRunner
 from tests.replay.scenarios import FACTS
@@ -194,6 +195,20 @@ class VolumesNotReadTest(unittest.TestCase):
         figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
         self.assertEqual(figures, [("Spare machines", 584, 292)])
         self.assertEqual(cluster.volumes, f"cannot list persistentvolumes: {ACCESS_DENIED}")
+
+    def test_an_unbound_claim_on_one_machine_leaves_step_3_its_attach_limits(self) -> None:
+        """db-0's claim is bound to no volume, so its machine takes no other disk; step 3's rule is still checked.
+
+        db-0 stays, and db-1's disk can go on any other machine, so two machines hold the four pods: $584 to $292. Every
+        CSINode says 8 disks, as a D4s v5's eight slots do.
+        """
+        disks = with_disks()
+        claims = [claim("shop", "data-db-0", None), disks.objects["persistentvolumeclaims"][1]]
+        cluster = dataclasses.replace(disks, objects={**disks.objects, "persistentvolumeclaims": claims})
+        outcome = run(azure_scenario("aks-claim", d4s_reads("cluster-disks", cluster, None), (MACHINE_PRICES,)))
+        result = outcome.result.clusters[0]
+        self.assertEqual((result.today, result.after), (584, 292))
+        self.assertEqual((result.cheaper_types, result.volumes), (None, None))
 
     def test_no_reason_is_named_when_it_leaves_no_pod_in_place(self) -> None:
         """Only a DaemonSet's pod has a disk, and it stays on its machine whether its volume is known or not."""
