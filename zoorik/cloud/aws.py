@@ -527,7 +527,8 @@ class AwsCli:
         token: Sequence[str] = ()
         while True:
             page = Record(self._cli.read([*argv, *token]), "aws ce get-cost-and-usage")
-            costs.extend(_cost(group) for month in page.records("ResultsByTime") for group in month.records("Groups"))
+            months = page.records("ResultsByTime")
+            costs.extend(_cost(group, len(groups)) for month in months for group in month.records("Groups"))
             following = page.optional_text("NextPageToken")
             if not following:
                 return costs
@@ -746,12 +747,15 @@ def _offering(record: Record) -> Tuple[str, str]:
     return record.text("InstanceType"), record.text("Location")
 
 
-def _cost(group: Record) -> AwsCost:
-    """Read one group of aws ce get-cost-and-usage."""
+def _cost(group: Record, dimensions: int) -> AwsCost:
+    """Read one group of aws ce get-cost-and-usage, which is named by its value of each dimension."""
+    keys = tuple(group.texts("Keys"))
+    if len(keys) != dimensions:
+        raise UnexpectedResponse(f"unexpected answer: {group.path}.Keys is not one value for each dimension")
     metrics = group.record("Metrics")
     paid, used = (metrics.record(metric) for metric in COST_METRICS)
     return AwsCost(
-        keys=tuple(group.texts("Keys")),
+        keys=keys,
         quantity=_decimal(used, "Amount"),
         unit=used.text("Unit"),
         paid=_decimal(paid, "Amount"),

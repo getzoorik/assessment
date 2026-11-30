@@ -831,6 +831,19 @@ class MetricsAndPricesTest(CloudTestCase):
             kinds = {"SERVICE": ("EC2 - Other",), "RECORD_TYPE": ("Usage",)}
             AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS)
 
+    def test_a_group_without_a_value_for_each_dimension_is_unexpected(self) -> None:
+        """A usage type alone, where its operation was asked for too, or no name at all."""
+        dimensions = ("USAGE_TYPE", "OPERATION")
+        argv = cost_and_usage(COMPUTE, ["Usage"], dimensions)
+        kinds = {"SERVICE": (COMPUTE,), "RECORD_TYPE": ("Usage",)}
+        place = r"aws ce get-cost-and-usage\.ResultsByTime\[0\]\.Groups\[0\]\.Keys"
+        for keys in (["EU-BoxUsage:m6i.xlarge"], [], ["EU-BoxUsage:m6i.xlarge", "RunInstances", "EU"]):
+            with self.subTest(keys=keys):
+                host, _ = self.host([answer(argv, {"ResultsByTime": [cost_month([(keys, "720", "Hrs", "144")])]})])
+                message = rf"^unexpected answer: {place} is not one value for each dimension$"
+                with self.assertRaisesRegex(UnexpectedResponse, message):
+                    AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, dimensions, DAYS)
+
     def test_cost_explorers_own_limit_is_a_throttle(self) -> None:
         """Its LimitExceededException is tried again, as every throttled call is."""
         argv = cost_and_usage("EC2 - Other", ["Usage"], ["USAGE_TYPE"])
