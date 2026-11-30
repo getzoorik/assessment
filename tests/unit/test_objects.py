@@ -27,6 +27,7 @@ from zoorik.kubectl.objects import (
     AUTOSCALER,
     JQ_HELPERS,
     KINDS,
+    LIMIT_RANGE,
     NODE,
     OPTIONAL_KINDS,
     POD,
@@ -62,6 +63,7 @@ from zoorik.kubectl.objects import (
     jq,
     jq_filter,
     label_keys,
+    read_limit_range,
     read_volume,
     slim,
     slim_page,
@@ -275,6 +277,14 @@ class ReadTest(unittest.TestCase):
                 kubelet_version="v1.30.4",
             ),
         )
+
+    def test_a_limit_range_with_no_limits_is_read_with_none(self) -> None:
+        """A LimitRange with no spec, an empty one or null limits, as the API stores an empty list, limits nothing."""
+        cases: List[Dict[str, Json]] = [{}, {"spec": {}}, {"spec": {"limits": None}}]
+        for spec in cases:
+            with self.subTest(spec=spec):
+                kept = slim({"metadata": {"namespace": "shop"}, **spec}, LIMIT_RANGE, "limits")
+                self.assertEqual(read_limit_range(Record(kept, "limits")), LimitRange("shop", ()))
 
     def test_requests_are_read_as_stored_with_no_limit_fallback(self) -> None:
         """A container that sets only limits has no requests; the limits are never read as requests."""

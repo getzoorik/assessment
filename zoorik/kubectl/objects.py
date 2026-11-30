@@ -818,7 +818,7 @@ def _count(allocatable: Optional[Record]) -> Optional[int]:
 
 def read_limit_range(record: Record) -> LimitRange:
     """Read one LimitRange."""
-    limits = record.record("spec").records("limits")
+    limits = _records(record.optional_record("spec"), "limits")
     return LimitRange(
         record.record("metadata").text("namespace"),
         tuple(
