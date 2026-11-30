@@ -3,7 +3,7 @@
 import unittest
 from typing import List
 
-from tests.unit.rows import FIRST, LAST, drawn, parts_of, saving
+from tests.unit.rows import FIRST, LAST, apart, drawn, parts_of, saving
 from zoorik.report.blocks import Kpi
 from zoorik.report.part_one import (
     DISKS_BY,
@@ -165,6 +165,12 @@ class SavedTest(unittest.TestCase):
         self.assertIn(f"1 What {BOTH} save ", table_of(parts_of(kubernetes=[SPARE], disks=[POOL])))
         self.assertIn(f"1 What {KUBERNETES_BY} saves ", table_of(parts_of(kubernetes=[SPARE])))
         self.assertEqual(products(parts_of(disks=[POOL])), f"{DISKS_BY} saves")
+
+    def test_the_title_stays_on_the_page_where_its_table_starts(self) -> None:
+        """Wherever the title falls on a page, its first line is under it."""
+        parts = parts_of(kubernetes=[SPARE])
+        title = f"What {KUBERNETES_BY} saves"
+        self.assertEqual(apart(lambda report: saved_section(report, 1, parts), title, "Spare"), [])
 
     def test_what_direct_and_indirect_mean_is_said_when_a_line_has_it(self) -> None:
         """Both ways are explained when both are there, else the one that is."""

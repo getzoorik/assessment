@@ -1,11 +1,11 @@
 """Made-up savings for the report's tests, the parts they make, and the text the report draws of them."""
 
 from datetime import date
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from tests.replay.golden import text
 from zoorik.cloud.keys import AZURE
-from zoorik.report.blocks import Report
+from zoorik.report.blocks import Report, Section
 from zoorik.report.parts import Discount, Parts, gather
 from zoorik.savings import DIRECT, Item, Kind, Place, Saving
 
@@ -33,6 +33,21 @@ def parts_of(
 
 def drawn(add: Callable[[Report], None]) -> str:
     """Give the text that add draws on a report's pages, its words parted by one space."""
+    return " ".join(word for page in pages(add) for word in page)
+
+
+def pages(add: Callable[[Report], None], above: int = 0) -> List[List[str]]:
+    """Give the text of each page that add draws under above headings of 19.5 points each."""
     report = Report("Title", "Subtitle", "5 January 2026", "Footer")
+    for number in range(above):
+        report.add(Section(number, "Above"))
     add(report)
-    return " ".join(word for page in text(report.pdf()) for word in page)
+    return text(report.pdf())
+
+
+def apart(add: Callable[[Report], None], title: str, row: str) -> List[int]:
+    """Give how many headings above put title and the first word of its first row on two pages, of 0 to 44.
+
+    44 headings are 858 points, more than a page of 842, so title stands at every height of one.
+    """
+    return [above for above in range(45) if not any({title, row} <= set(page) for page in pages(add, above))]

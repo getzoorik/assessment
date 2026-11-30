@@ -1,11 +1,13 @@
 """The report's two parts: savings become rows, the rows add up, and what couldn't be read is said once."""
 
 import unittest
+from dataclasses import replace
 
 from tests.replay.test_disks import result_of as disks_of
 from tests.unit.rows import FIRST, LAST, parts_of, saving
+from zoorik.cloud.keys import AZURE
 from zoorik.report.parts import DISKS_ROW, Discount, Unread, disks_saving, merged, unread
-from zoorik.savings import DIRECT, Kind
+from zoorik.savings import DIRECT, Kind, Place
 
 
 class RowsTest(unittest.TestCase):
@@ -105,6 +107,15 @@ class DisksTest(unittest.TestCase):
         row = disks_saving(disks)
         self.assertEqual((row.row, row.todo, row.month, disks.saving), (DISKS_ROW, DIRECT, 176, 176))
         self.assertEqual([(item.kind, item.name) for item in row.items], [(Kind.VM, "vm-one")])
+
+    def test_a_vm_saves_its_rounded_costs_difference(self) -> None:
+        """$100.50 today and a $60.40 pool are $101 and $60 on its page: 101 - 60 = $41, where 40.10 would be $40."""
+        disks = disks_of("linux-vm")
+        [vm] = disks.in_saving
+        assert vm.saving is not None
+        costs = replace(vm.saving, today=100.5, pool_cost=60.4, staying_cost=0.0)
+        [item] = disks_saving(replace(disks, vms=(replace(vm, saving=costs),))).items
+        self.assertEqual((item.dollars, item.place), (41, Place(AZURE, vm.vm.account, "westeurope")))
 
     def test_every_estate_adds_up(self) -> None:
         """The row is DisksResult.saving to the dollar, on each made-up estate with VMs, also one that saves nothing."""

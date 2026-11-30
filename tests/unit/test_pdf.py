@@ -359,6 +359,18 @@ class CardTest(unittest.TestCase):
         [(_, after), (_, bare)] = [parts for parts in later if parts is not None]
         self.assertAlmostEqual(after.height - bare.height, 16.5)
 
+    def test_a_later_part_has_no_legend(self) -> None:
+        """A part that goes on gives the legend neither room nor ink: the first part has it."""
+        cards = [Card.of(rows(4, total=False), legend=keys) for keys in ([Key("Today", RULE)], [])]
+        later = [card.split(card.height - card.rows[-1].height) for card in cards]
+        [(_, after), (_, bare)] = [parts for parts in later if parts is not None]
+        self.assertAlmostEqual(after.height, bare.height)
+        report = Report("Title", "Subtitle", DATE, "Footer")
+        report.add(Card.of(rows(90, total=False), legend=[Key("Today", RULE)]))
+        first, *rest = pages_of(report.pdf())
+        self.assertIn("Today", first)
+        self.assertEqual([page for page in rest if "Today" in page], [])
+
     def test_a_rows_height_is_worked_out_once(self) -> None:
         """90 rows over pages: each cell is measured once for its row and once to centre it, 180 times in all."""
         art = Measured()

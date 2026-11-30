@@ -2,12 +2,13 @@
 
 import re
 import unittest
+from functools import partial
 from typing import Mapping, Optional
 
-from tests.unit.rows import PLACE, drawn, parts_of, saving
+from tests.unit.rows import PLACE, apart, drawn, parts_of, saving
 from zoorik.cloud.keys import AWS
 from zoorik.report.names import Names
-from zoorik.report.part_two import items_section, manual_section
+from zoorik.report.part_two import ITEMS_TITLE, TITLE, items_section, manual_section
 from zoorik.report.parts import Parts
 from zoorik.savings import Item, Kind, Place, Saving
 
@@ -57,6 +58,11 @@ class ManualTest(unittest.TestCase):
         self.assertIn(SET_APART, table_of(parts_of(kubernetes=[saving("spot", 66)], manual=[FEES])))
         self.assertNotIn("added", table_of(parts_of(manual=[FEES])))
 
+    def test_the_title_stays_on_the_page_where_its_table_starts(self) -> None:
+        """Wherever the title falls on a page, its first line is under it, with what sets the total apart between."""
+        parts = parts_of(kubernetes=[saving("spot", 66)], manual=[STOPPED])
+        self.assertEqual(apart(lambda report: manual_section(report, 2, parts), TITLE, "Stopped"), [])
+
 
 class ItemsTest(unittest.TestCase):
     """items_section: a card for each saving, with every item it counts."""
@@ -89,6 +95,12 @@ class ItemsTest(unittest.TestCase):
         parts = parts_of(manual=[FEES, STOPPED])
         text = drawn(lambda report: items_section(report, 5, parts, SUBSCRIPTIONS, PLAIN))
         self.assertLess(text.index("Cluster fees 1 item"), text.index("Stopped VMs 1 item"))
+
+    def test_the_title_stays_on_the_page_where_its_first_card_starts(self) -> None:
+        """Wherever the title falls on a page, the first saving's first item is under it."""
+        parts = parts_of(manual=[STOPPED])
+        add = partial(items_section, number=5, parts=parts, subscriptions=SUBSCRIPTIONS, names=PLAIN)
+        self.assertEqual(apart(add, ITEMS_TITLE, "a"), [])
 
     def test_every_item_is_printed_the_largest_first(self) -> None:
         """400 disks of $1.01 to $5.00, over many pages: each once, from $5.00 down to $1.01."""
