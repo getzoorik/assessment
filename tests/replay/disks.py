@@ -135,6 +135,7 @@ def vm_row(name: str, data: Sequence[Json], **changes: object) -> Json:
         "generation": "V2",
         "controller": "SCSI",
         "ultra": "",
+        "hibernation": "",
         "interfaces": 1,
     }
     row.update(changes)

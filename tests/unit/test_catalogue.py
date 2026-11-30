@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any, Mapping, Optional
 from unittest import mock
 
+from tests.unit.ec2 import NO_TYPE_FACTS
 from zoorik.cloud.aws import AwsCli, InstanceType
 from zoorik.cloud.azure import AzureCli, ComputeSku, RegionSkus
 from zoorik.kubernetes.catalogue import (
@@ -72,6 +73,7 @@ def instance_type(name: str = "m6i.large", **changes: Any) -> InstanceType:
         store_nvme=None,
         max_interfaces=3,
         ipv4_per_interface=10,
+        facts=NO_TYPE_FACTS,
     )
     return replace(made, **changes)
 

@@ -1,13 +1,15 @@
 """What reading an account has in common on both clouds: what couldn't be read, and what is new."""
 
 from collections import Counter
-from typing import Callable, Iterable, List, Optional, Tuple, TypeVar
+from typing import Callable, Iterable, List, Mapping, Optional, Tuple, TypeVar
 
 from zoorik.cloud.fields import Unreadable
 from zoorik.errors import AssessmentError
 from zoorik.format import count
 
 Value = TypeVar("Value")
+# What is in a key of the tags that the tools of Kubernetes and Amazon ECS give the VMs they schedule on.
+SCHEDULER_TAGS = ("kubernetes.io", "k8s.io", "AmazonECSManaged")
 
 
 class Unread:
@@ -48,3 +50,8 @@ def made_since(created: str, start: str) -> bool:
     """Tell whether a resource was created since start, or may have been; both times are in UTC."""
     seconds = len("2026-01-05T09:00:00")
     return not created or created[:seconds] >= start[:seconds]
+
+
+def scheduled_on(tags: Mapping[str, str]) -> bool:
+    """Tell whether a VM's tags say that a scheduler fills it by its size, whatever it uses."""
+    return any(part in key for key in tags for part in SCHEDULER_TAGS)

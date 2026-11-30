@@ -102,6 +102,11 @@ class Stays(Enum):
     MIXED = "a group of mixed sizes"
     HIBERNATION = "hibernation"
     ENCLAVE = "an enclave"
+    IMAGE = "an image that not every size takes"
+    PROCESSOR = "a processor feature that few sizes have"
+    NETWORK = "a network interface of a special kind"
+    # It may end when it stops.
+    ENDS = "a one-time spot request"
 
 
 class Feature(Enum):
@@ -118,6 +123,8 @@ class Feature(Enum):
     ENA = "ENA"
     LEGACY_BIOS = "legacy-bios"
     UEFI = "uefi"
+    TPM = "NitroTPM"
+    WRITE_ACCELERATOR = "Write Accelerator"
 
 
 @dataclass(frozen=True)
@@ -139,20 +146,25 @@ class Machine:
     # Its availability zone; "" for none.
     zone: str
     kind: str
-    # It pays for Windows.
+    # It runs Linux. Not every VM that doesn't pays for Windows.
+    linux: bool
     windows: bool
     capacity: Capacity
     power: Power
     stays: FrozenSet[Stays]
     # The scale set or Auto Scaling group it is in, by its id; "" for none.
     group: str
-    # The group's number of VMs doesn't follow their load; true for a VM in none.
+    # No autoscaler or scheduler goes by its size, so it needs only what it uses.
     fixed: bool
     # Made, or given another size, in the metric window, or perhaps.
     new: bool
     disks: Tuple[MachineDisk, ...]
+    # How many of its type's places for disks it takes.
+    slots: int
     # How many network interfaces it has; None where that isn't known.
     nics: Optional[int]
+    # The most addresses that one of them has; 0 where no type limits them.
+    addresses: int
     has: FrozenSet[Feature]
     non_production: bool
 

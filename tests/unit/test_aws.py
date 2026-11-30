@@ -9,6 +9,7 @@ from unittest import mock
 
 from tests.unit.bills import COMPUTE, DAYS, cost_and_usage, cost_month
 from tests.unit.clis import CloudTestCase, answer, aws, failing
+from tests.unit.ec2 import NO_FACTS, NO_TYPE_FACTS
 from zoorik.cloud.aws import (
     EC2_PRICES,
     INSTANCE_TYPES_TIMEOUT,
@@ -27,6 +28,7 @@ from zoorik.cloud.aws import (
     Maxima,
     PriceDimension,
     SpotPrice,
+    TypeFacts,
     VolumeHolder,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
@@ -59,22 +61,6 @@ INSTANCES = aws(
     "Name=instance-state-name,Values=pending,running,stopping,stopped",
     "--region",
     "eu-west-1",
-)
-
-NO_FACTS = InstanceFacts(
-    launched="",
-    operation="",
-    zone="",
-    outpost="",
-    tenancy="",
-    placement_group="",
-    reservation="",
-    hibernation=False,
-    enclave=False,
-    managed=False,
-    ena=False,
-    boot_mode="",
-    root_on_host=False,
 )
 
 
@@ -258,6 +244,11 @@ class Ec2Test(CloudTestCase):
             EnaSupport=True,
             CurrentInstanceBootMode="uefi",
             RootDeviceType="instance-store",
+            ProductCodes=[{"ProductCodeId": "code-one", "ProductCodeType": "marketplace"}],
+            CpuOptions={"CoreCount": 1, "ThreadsPerCore": 2, "AmdSevSnp": "enabled"},
+            NetworkInterfaces=[{"InterfaceType": "efa", "PrivateIpAddresses": [{"Primary": True}]}],
+            TpmSupport="v2.0",
+            IamInstanceProfile={"Arn": "arn:aws:iam::123456789012:instance-profile/ecsInstanceRole", "Id": "AIP"},
         )
         expected = InstanceFacts(
             launched="2025-01-15T08:00:00+00:00",
@@ -273,6 +264,12 @@ class Ec2Test(CloudTestCase):
             ena=True,
             boot_mode="uefi",
             root_on_host=True,
+            limited_image=True,
+            processor_feature=True,
+            network_feature=True,
+            tpm=True,
+            addresses=1,
+            profile="arn:aws:iam::123456789012:instance-profile/ecsInstanceRole",
         )
         self.assertEqual(found, expected)
 
@@ -285,8 +282,55 @@ class Ec2Test(CloudTestCase):
             Operator={"Managed": False},
             EnaSupport=False,
             RootDeviceType="ebs",
+            ProductCodes=[{"ProductCodeId": "code-one", "ProductCodeType": "devpay"}],
+            Architecture="x86_64",
+            VirtualizationType="hvm",
+            CpuOptions={"AmdSevSnp": "disabled", "NestedVirtualization": "disabled"},
+            NetworkInterfaces=[{"InterfaceType": "interface", "Attachment": {"EnaSrdSpecification": {}}}],
         )
         self.assertEqual(found, NO_FACTS)
+
+    def test_an_image_that_not_every_type_takes(self) -> None:
+        """One sold on the Marketplace may be allowed on some types alone; few take 32 bits or a paravirtual image."""
+        for changes in (
+            {"ProductCodes": [{"ProductCodeType": "marketplace"}]},
+            {"Architecture": "i386"},
+            {"VirtualizationType": "paravirtual"},
+        ):
+            with self.subTest(changes):
+                self.assertTrue(self.facts(**changes).limited_image)
+
+    def test_each_processor_feature(self) -> None:
+        """Each is enough."""
+        for name in ("AmdSevSnp", "NestedVirtualization"):
+            with self.subTest(name):
+                self.assertTrue(self.facts(CpuOptions={name: "enabled"}).processor_feature)
+
+    def test_a_network_interface_of_a_special_kind(self) -> None:
+        """An EFA, any other kind, and one with ENA Express on; it may be any of the instance's."""
+        plain = {"InterfaceType": "interface"}
+        for odd in (
+            {"InterfaceType": "efa"},
+            {"InterfaceType": "trunk"},
+            {"InterfaceType": "interface", "Attachment": {"EnaSrdSpecification": {"EnaSrdEnabled": True}}},
+        ):
+            with self.subTest(odd):
+                self.assertTrue(self.facts(NetworkInterfaces=[plain, odd]).network_feature)
+
+    def test_the_most_addresses_of_a_network_interface(self) -> None:
+        """Of IPv4 or of IPv6, each with its blocks of addresses, whichever is more, on the interface with most."""
+        one: List[Dict[str, object]] = [{}]
+        two, three = one * 2, one * 3
+        for interfaces, most in (
+            ([], 0),
+            ([{"PrivateIpAddresses": three, "Ipv6Addresses": two}], 3),
+            ([{"PrivateIpAddresses": one, "Ipv6Addresses": two}], 2),
+            ([{"PrivateIpAddresses": one, "Ipv4Prefixes": three}], 4),
+            ([{"PrivateIpAddresses": one, "Ipv6Prefixes": two}], 2),
+            ([{"PrivateIpAddresses": one}, {"PrivateIpAddresses": three}], 3),
+        ):
+            with self.subTest(interfaces):
+                self.assertEqual(self.facts(NetworkInterfaces=interfaces).addresses, most)
 
     def test_an_instance_is_named_by_its_name_tag_or_by_its_id(self) -> None:
         """An instance with no tags, with no Name tag, and with an empty one."""
@@ -459,6 +503,32 @@ class Ec2Test(CloudTestCase):
         self.assertEqual(sorted(name for name, kind in types.items() if kind.gpu), ["g0.large", "g1.large", "g2.large"])
         self.assertFalse(types["m5.large"].gpu)
 
+    def test_a_types_accelerators_are_named(self) -> None:
+        """Of every kind, each by its number and name; a type that lists none has none."""
+        for info, named in (
+            ({"GpuInfo": {"Gpus": [{"Name": "T4", "Manufacturer": "NVIDIA", "Count": 4}]}}, "4 x T4"),
+            ({"InferenceAcceleratorInfo": {"Accelerators": [{"Name": "Inferentia", "Count": 1}]}}, "1 x Inferentia"),
+            ({"NeuronInfo": {"NeuronDevices": [{"Name": "Trainium2", "Count": 16}]}}, "16 x Trainium2"),
+            ({"FpgaInfo": {"Fpgas": [{"Name": "VU47P", "Count": 2}]}}, "2 x VU47P"),
+            ({"MediaAcceleratorInfo": {"Accelerators": [{"Name": "U30", "Count": 2}]}}, "2 x U30"),
+            ({"GpuInfo": {}}, ""),
+            ({}, ""),
+        ):
+            host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [{**instance_type("x1.large"), **info}]})])
+            with self.subTest(info):
+                kind = AwsCli(host, StartedCommands()).instance_types("eu-west-1")["x1.large"]
+                self.assertEqual(kind.facts.accelerators, named)
+
+    def test_what_a_type_says_of_ena_and_nitro_tpm(self) -> None:
+        """ENA that it needs or takes, and NitroTPM that it takes."""
+        for said, ena in (("required", True), ("supported", True), ("unsupported", False)):
+            record = {**instance_type("x1.large"), "NetworkInfo": {**NETWORK, "EnaSupport": said}}
+            record["NitroTpmSupport"] = said
+            host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [record]})])
+            facts = AwsCli(host, StartedCommands()).instance_types("eu-west-1")["x1.large"].facts
+            with self.subTest(said):
+                self.assertEqual((facts.ena, facts.tpm), (ena, said == "supported"))
+
     def test_an_offering_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """The type is offered in the zones its other offerings name."""
         offers = [
@@ -478,24 +548,44 @@ class Ec2Test(CloudTestCase):
         """
         full = {
             "InstanceType": "m5d.large",
-            "VCpuInfo": {"DefaultVCpus": 2},
+            "CurrentGeneration": True,
+            "Hypervisor": "nitro",
+            "SupportedBootModes": ["legacy-bios", "uefi"],
+            "NitroTpmSupport": "supported",
+            "VCpuInfo": {"DefaultVCpus": 2, "DefaultThreadsPerCore": 2},
             "MemoryInfo": {"SizeInMiB": 8192},
-            "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
+            "ProcessorInfo": {"SupportedArchitectures": ["x86_64"], "SustainedClockSpeedInGhz": 3.1},
             "BurstablePerformanceSupported": False,
             "EbsInfo": {
                 "MaximumEbsAttachments": 27,
                 "AttachmentLimitType": "shared",
                 "NvmeSupport": "required",
-                "EbsOptimizedInfo": {"BaselineIops": 3600, "BaselineThroughputInMBps": 81.25},
+                "EbsOptimizedInfo": {
+                    "BaselineIops": 3600,
+                    "BaselineThroughputInMBps": 81.25,
+                    "MaximumIops": 18750,
+                    "MaximumThroughputInMBps": 593.75,
+                },
             },
             "InstanceStorageInfo": {"Disks": [{"Count": 1, "SizeInGB": 75}], "NvmeSupport": "required"},
             "NetworkInfo": {
                 "MaximumNetworkInterfaces": 6,
                 "Ipv4AddressesPerInterface": 10,
                 "DefaultNetworkCardIndex": 1,
+                "EnaSupport": "required",
                 "NetworkCards": [
-                    {"NetworkCardIndex": 0, "MaximumNetworkInterfaces": 4},
-                    {"NetworkCardIndex": 1, "MaximumNetworkInterfaces": 3},
+                    {
+                        "NetworkCardIndex": 0,
+                        "MaximumNetworkInterfaces": 4,
+                        "BaselineBandwidthInGbps": 0.75,
+                        "PeakBandwidthInGbps": 10.0,
+                    },
+                    {
+                        "NetworkCardIndex": 1,
+                        "MaximumNetworkInterfaces": 3,
+                        "BaselineBandwidthInGbps": 0.5,
+                        "PeakBandwidthInGbps": 5.0,
+                    },
                 ],
             },
         }
@@ -518,6 +608,22 @@ class Ec2Test(CloudTestCase):
         self.assertEqual((large.max_attachments, large.attachment_limit, large.ebs_nvme), (27, "shared", "required"))
         self.assertEqual((large.baseline_iops, large.baseline_mbps, large.store_disks), (3600, 81.25, 1))
         self.assertEqual((large.store_nvme, large.max_interfaces, large.ipv4_per_interface), ("required", 3, 10))
+        facts = TypeFacts(
+            current=True,
+            clock_ghz=3.1,
+            threads=2,
+            hypervisor="nitro",
+            boot_modes=("legacy-bios", "uefi"),
+            ena=True,
+            tpm=True,
+            # Over both of its network cards.
+            network_gbps=1.25,
+            network_burst_gbps=15.0,
+            burst_iops=18750,
+            burst_mbps=593.75,
+            accelerators="",
+        )
+        self.assertEqual((large.facts, micro.facts), (facts, NO_TYPE_FACTS))
         self.assertEqual((micro.burstable, micro.max_attachments, micro.baseline_iops), (True, None, None))
         self.assertEqual((micro.store_disks, micro.store_nvme), (0, None))
         zones = cli.type_zones("eu-west-1")

@@ -369,6 +369,7 @@ class MachinesTest(AccountCase):
             place=HERE,
             zone="1",
             kind="Standard_D8s_v5",
+            linux=True,
             windows=False,
             capacity=Capacity.REGULAR,
             power=Power.ON,
@@ -380,7 +381,9 @@ class MachinesTest(AccountCase):
                 MachineDisk(disk_id("vm-one-os", GROUP.upper()), OS_DISK, cached=True),
                 MachineDisk(disk_id("data-one", GROUP.upper()), 3, cached=False),
             ),
+            slots=1,
             nics=1,
+            addresses=0,
             has=frozenset((Feature.SCSI, Feature.GENERATION_2, Feature.PREMIUM)),
             non_production=False,
         )
@@ -420,6 +423,8 @@ class MachinesTest(AccountCase):
         cases += [{"security": "ConfidentialVM"}, {"osDisk": host_disk}, {"resourceGroup": "Group-Lake"}]
         keeps = [Stays.SPOT, Stays.SPOT, Stays.HOST, Stays.RESERVATION, Stays.PLACEMENT, Stays.CONFIDENTIAL]
         keeps += [Stays.OS_ON_HOST, Stays.SERVICE]
+        cases.append({"hibernation": "true"})
+        keeps.append(Stays.HIBERNATION)
         for changed, stay in zip(cases, keeps):
             with self.subTest(changed):
                 found = self.machine({**vm(), **changed})
@@ -458,8 +463,16 @@ class MachinesTest(AccountCase):
                 self.assertIs(self.machine(vm(**changed), containers=containers).windows, pays)
         self.assertFalse(self.machine(vm(**windows), failing=["containers"]).windows)
 
+    def test_whether_a_vm_runs_linux_is_known_apart_from_what_it_pays(self) -> None:
+        """A Windows VM on a licence of the customer's own pays no Windows price."""
+        for changed, linux in (({}, True), ({"osType": "Windows", "licence": "Windows_Server"}, False)):
+            with self.subTest(changed):
+                found = self.machine(vm(**changed))
+                self.assertEqual((found.linux, found.windows), (linux, False))
+
     def test_what_a_size_must_offer(self) -> None:
         """Each field alone; a VM whose generation isn't known needs both, and one with no controller named has SCSI."""
+        accelerated = {**attached(0, "vm-one-os", 30), "writeAcceleratorEnabled": True}
         for changed, has in (
             ({"controller": "NVMe"}, {Feature.NVME, Feature.GENERATION_2}),
             ({"controller": ""}, {Feature.SCSI, Feature.GENERATION_2}),
@@ -468,6 +481,11 @@ class MachinesTest(AccountCase):
             ({"ultra": "true"}, {Feature.SCSI, Feature.GENERATION_2, Feature.ULTRA}),
             ({"hostEncryption": "true"}, {Feature.SCSI, Feature.GENERATION_2, Feature.HOST_ENCRYPTION}),
             ({"security": "TrustedLaunch"}, {Feature.SCSI, Feature.GENERATION_2, Feature.TRUSTED_LAUNCH}),
+            ({"osDisk": accelerated}, {Feature.SCSI, Feature.GENERATION_2, Feature.WRITE_ACCELERATOR}),
+            (
+                {"dataDisks": [{**attached(3, "data-one", 512), "writeAcceleratorEnabled": True}]},
+                {Feature.SCSI, Feature.GENERATION_2, Feature.WRITE_ACCELERATOR},
+            ),
         ):
             disks = [disk_row(name, 128, "E30", "StandardSSD_LRS") for name in ("data-one", "vm-one-os")]
             with self.subTest(changed):
@@ -513,6 +531,19 @@ class MachinesTest(AccountCase):
         estate = self.estate(Account({"disks": [data()], "vms": [vm()]}, ["changes"]))
         self.assertEqual([disk.new for disk in estate.disks], [True])
         self.assertEqual([machine.new for machine in estate.machines], [True])
+
+    def test_a_vm_takes_a_place_for_each_data_disk(self) -> None:
+        """Its OS disk takes none."""
+        for number in (0, 1, 2):
+            row = vm_row("vm-one", [attached(lun, f"data-{lun}", 512) for lun in range(number)])
+            with self.subTest(number):
+                self.assertEqual(self.machine(row).slots, number)
+
+    def test_a_vm_that_a_scheduler_fills_isnt_fixed(self) -> None:
+        """A machine of a cluster that AKS doesn't run; what its VM uses doesn't say what the scheduler asks of it."""
+        for tags, fixed in (({"kubernetes.io_cluster_one": "owned"}, False), ({"team": "web"}, True)):
+            with self.subTest(tags):
+                self.assertIs(self.machine(vm(tags=tags)).fixed, fixed)
 
     def test_how_many_network_interfaces_a_vm_has_may_not_be_known(self) -> None:
         """Azure gives none of a VM it lists no network profile of."""
@@ -562,6 +593,13 @@ class ScaleSetsTest(AccountCase):
             with self.subTest(rows):
                 self.assertIs(self.member(scale_set("web"), autoscale=rows).fixed, fixed)
         self.assertFalse(self.member(scale_set("web"), failing=["autoscale"]).fixed)
+
+    def test_a_set_that_a_scheduler_fills_isnt_fixed(self) -> None:
+        """Its own tags say so, or its VM's."""
+        tags: Json = {"kubernetes.io_cluster_one": "owned"}
+        row = vm_row("web_0", [], id=WEB_VM, tags=tags)
+        self.assertFalse(self.member(scale_set("web", tags=tags)).fixed)
+        self.assertFalse(self.member(scale_set("web"), set_vms=[row]).fixed)
 
     def test_a_sets_vm_is_as_old_as_the_oldest_of_its_vms(self) -> None:
         """One that the set made in the window does what an older one of the same set did, and no other."""
@@ -788,5 +826,9 @@ class TextsTest(AccountCase):
                 Stays.MIXED: "a group of mixed sizes",
                 Stays.HIBERNATION: "hibernation",
                 Stays.ENCLAVE: "an enclave",
+                Stays.IMAGE: "an image that not every size takes",
+                Stays.PROCESSOR: "a processor feature that few sizes have",
+                Stays.NETWORK: "a network interface of a special kind",
+                Stays.ENDS: "a one-time spot request",
             },
         )

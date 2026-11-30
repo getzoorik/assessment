@@ -4,7 +4,8 @@ import dataclasses
 import unittest
 from typing import Mapping, Optional, Tuple
 
-from zoorik.cloud.aws import AttachedVolume, Ec2Instance, InstanceFacts, InstanceType
+from tests.unit.ec2 import NO_FACTS, NO_TYPE_FACTS
+from zoorik.cloud.aws import AttachedVolume, Ec2Instance, InstanceType
 from zoorik.cloud.azure import ComputeSku, RegionSkus
 from zoorik.cloud.keys import AZURE
 from zoorik.disks.facts import azure_limits, ebs_limits, positive
@@ -82,8 +83,8 @@ class AzureLimitsTest(unittest.TestCase):
 def instance(devices: Tuple[str, ...], interfaces: int = 1) -> Tuple[Ec2Instance, Tuple[DataDisk, ...]]:
     """Make an instance with data volumes at devices, and its data disks."""
     attached = tuple(AttachedVolume(device, f"vol-{index}", "") for index, device in enumerate(devices))
-    facts = InstanceFacts("", "", "", "", "", "", "", False, False, False, False, "", False)
-    record = Ec2Instance("i-01", "m6i.2xlarge", "running", None, None, None, "/dev/xvda", attached, interfaces, facts)
+    name, kind, root = "i-01", "m6i.2xlarge", "/dev/xvda"
+    record = Ec2Instance(name, kind, "running", None, None, None, root, attached, interfaces, NO_FACTS)
     return record, tuple(DataDisk(index, 100, None, "", device) for index, device in enumerate(devices))
 
 
@@ -103,6 +104,7 @@ NITRO = InstanceType(
     store_nvme=None,
     max_interfaces=4,
     ipv4_per_interface=15,
+    facts=NO_TYPE_FACTS,
 )
 
 

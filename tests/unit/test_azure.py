@@ -84,6 +84,7 @@ NO_FACTS = VmFacts(
     generation="",
     controller="",
     ultra=False,
+    hibernation=False,
     interfaces=None,
     os_disk="",
     os_cached=False,
@@ -115,6 +116,7 @@ def vm_row(name: str, **changes: object) -> Dict[str, object]:
         "generation": "",
         "controller": "",
         "ultra": "",
+        "hibernation": "",
         "interfaces": None,
     }
     row.update(changes)
@@ -628,6 +630,7 @@ class ResourceGraphTest(CloudTestCase):
             generation="V2",
             controller="NVMe",
             ultra="True",
+            hibernation="true",
             interfaces=2,
         )
         expected = VmFacts(
@@ -640,6 +643,7 @@ class ResourceGraphTest(CloudTestCase):
             generation="V2",
             controller="NVMe",
             ultra=True,
+            hibernation=True,
             interfaces=2,
             os_disk="",
             os_cached=False,
@@ -1124,6 +1128,51 @@ class ComputeSkusTest(CloudTestCase):
         """Read one VM size with changes to its record."""
         (read,) = self.sizes(self.sku("virtualMachines", "Standard_X", **changes)).values()
         return read
+
+    def test_a_size_says_what_it_holds(self) -> None:
+        """Each from its own capability; the cache's throughput is the lower of its reads' and its writes'."""
+        said = {
+            "ACUs": "195",
+            "vCPUsPerCore": "2",
+            "MaxNetworkInterfaces": "4",
+            "CombinedTempDiskAndCachedIOPS": "19000",
+            "CombinedTempDiskAndCachedReadBytesPerSecond": "250000000",
+            "CombinedTempDiskAndCachedWriteBytesPerSecond": "200000000",
+            "MaxResourceVolumeMB": "76800",
+            "DiskControllerTypes": "SCSI,NVMe",
+            "HyperVGenerations": "V1,V2",
+            "EncryptionAtHostSupported": "True",
+            "AcceleratedNetworkingEnabled": "True",
+            "RetirementDateUtc": "05/01/2028",
+        }
+        read = self.size(capabilities=[{"name": name, "value": value} for name, value in said.items()])
+        self.assertEqual((read.acus, read.threads_per_core, read.max_interfaces), (195, 2, 4))
+        self.assertEqual((read.cached_iops, read.cached_mbps, read.temp_disk_mb), (19000, 200, 76800))
+        self.assertEqual((read.controllers, read.generations), ({"SCSI", "NVMe"}, {"V1", "V2"}))
+        self.assertTrue(read.host_encryption and read.accelerated_network and read.retires and read.trusted_launch)
+
+    def test_a_size_that_lists_nothing(self) -> None:
+        """Every size takes SCSI that names no controller, and none is known to have anything else."""
+        read = self.size()
+        self.assertEqual((read.acus, read.threads_per_core, read.max_interfaces), (None, None, None))
+        self.assertEqual((read.cached_iops, read.cached_mbps, read.temp_disk_mb), (None, None, 0))
+        self.assertEqual(read.controllers, {"SCSI"})
+        self.assertFalse(read.host_encryption or read.accelerated_network or read.retires or read.trusted_launch)
+
+    def test_trusted_launch_is_of_generation_2_where_it_isnt_turned_off(self) -> None:
+        """A size says only that it has it not."""
+        for generations, disabled, has in (("V1,V2", "False", True), ("V1,V2", "True", False), ("V1", "", False)):
+            listed = {"HyperVGenerations": generations, "TrustedLaunchDisabled": disabled}
+            read = self.size(capabilities=[{"name": name, "value": value} for name, value in listed.items()])
+            with self.subTest(listed):
+                self.assertIs(read.trusted_launch, has)
+
+    def test_a_size_that_azure_keeps_retires_in_the_year_9999(self) -> None:
+        """Any other day is one that Azure has set."""
+        for day, retires in (("01/01/9999", False), ("11/15/2028", True)):
+            with self.subTest(day):
+                read = self.size(capabilities=[{"name": "RetirementDateUtc", "value": day}])
+                self.assertIs(read.retires, retires)
 
     def test_a_capability_of_another_form_is_not_listed(self) -> None:
         """A capability the run reads as a number or a flag, written otherwise, reads as one the SKU doesn't list."""

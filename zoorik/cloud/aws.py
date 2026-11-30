@@ -93,6 +93,18 @@ NITRO_ATTACHMENTS = 28
 EKS_TAG_KEYS = ("eks:cluster-name", "eks:eks-cluster-name", "aws:eks:cluster-name")
 CLUSTER_TAG = "kubernetes.io/cluster/"
 NAME_TAG = "Name"
+# What an instance's CpuOptions says is enabled or not, and few types have.
+PROCESSOR_FEATURES = ("AmdSevSnp", "NestedVirtualization")
+# The lists of a network interface's IPv4 addresses, and of its IPv6 ones; a block of addresses takes the room of one.
+ADDRESSES = (("PrivateIpAddresses", "Ipv4Prefixes"), ("Ipv6Addresses", "Ipv6Prefixes"))
+# What lists the GPUs and other accelerators of an instance type, and the list's name there.
+ACCELERATORS = (
+    ("GpuInfo", "Gpus"),
+    ("InferenceAcceleratorInfo", "Accelerators"),
+    ("NeuronInfo", "NeuronDevices"),
+    ("FpgaInfo", "Fpgas"),
+    ("MediaAcceleratorInfo", "Accelerators"),
+)
 
 
 @dataclass(frozen=True)
@@ -149,6 +161,17 @@ class InstanceFacts:
     boot_mode: str
     # Its root volume is its host's, and no EBS volume.
     root_on_host: bool
+    # Its image is sold on the AWS Marketplace, 32-bit or paravirtual, so not every type takes it.
+    limited_image: bool
+    # It uses AMD SEV-SNP or nested virtualization, which few types have.
+    processor_feature: bool
+    # One of its network interfaces is an EFA or of another special kind, or has ENA Express on.
+    network_feature: bool
+    tpm: bool
+    # The most IPv4 or IPv6 addresses, or blocks of them, that one of its network interfaces has.
+    addresses: int
+    # The id of the instance profile that lets it call AWS.
+    profile: str
 
 
 @dataclass(frozen=True)
@@ -221,6 +244,29 @@ class EbsVolume:
 
 
 @dataclass(frozen=True)
+class TypeFacts:
+    """What says which instances an instance type may hold; what AWS doesn't give is None, "" or not true."""
+
+    current: bool
+    clock_ghz: Optional[float]
+    # The vCPUs a processor core runs.
+    threads: Optional[int]
+    # nitro or xen; "" for a bare-metal type.
+    hypervisor: str
+    boot_modes: Tuple[str, ...]
+    ena: bool
+    tpm: bool
+    # What it gives to its network all day, over all of its network cards, and what it bursts to.
+    network_gbps: float
+    network_burst_gbps: float
+    # What it bursts to for its volumes; None for a type that isn't EBS-optimized.
+    burst_iops: Optional[int]
+    burst_mbps: Optional[float]
+    # Its GPUs and other accelerators, such as 1 x T4; "" for none.
+    accelerators: str
+
+
+@dataclass(frozen=True)
 class InstanceType:
     """One EC2 instance type: what it holds, and its EBS and network limits."""
 
@@ -244,6 +290,7 @@ class InstanceType:
     # The network interfaces of its default network card, and the IPv4 addresses each takes.
     max_interfaces: int
     ipv4_per_interface: int
+    facts: TypeFacts
 
     @property
     def nitro(self) -> bool:
@@ -638,7 +685,8 @@ def _instance(record: Record) -> Ec2Instance:
 
 def _instance_facts(record: Record) -> InstanceFacts:
     """Read how an instance is bought and what it may become."""
-    placement = record.optional_record("Placement")
+    placement, options = record.optional_record("Placement"), record.optional_record("CpuOptions")
+    interfaces = _records(record, "NetworkInterfaces")
     return InstanceFacts(
         launched=_text(record, "LaunchTime"),
         operation=_text(record, "UsageOperation"),
@@ -653,13 +701,42 @@ def _instance_facts(record: Record) -> InstanceFacts:
         ena=_says(record, "EnaSupport"),
         boot_mode=_text(record, "CurrentInstanceBootMode"),
         root_on_host=_text(record, "RootDeviceType") == "instance-store",
+        limited_image=_limited_image(record),
+        processor_feature=any(_text(options, feature) == "enabled" for feature in PROCESSOR_FEATURES),
+        network_feature=any(_network_feature(interface) for interface in interfaces),
+        tpm=_text(record, "TpmSupport") != "",
+        addresses=max((_addresses(interface) for interface in interfaces), default=0),
+        profile=_text(record.optional_record("IamInstanceProfile"), "Arn"),
     )
+
+
+def _limited_image(record: Record) -> bool:
+    """Tell whether an instance's image is one that not every type takes."""
+    sold = any(_text(code, "ProductCodeType") == "marketplace" for code in _records(record, "ProductCodes"))
+    return sold or _text(record, "Architecture") == "i386" or _text(record, "VirtualizationType") == "paravirtual"
+
+
+def _network_feature(interface: Record) -> bool:
+    """Tell whether an instance's network interface is of a special kind, or has ENA Express on."""
+    attachment = interface.optional_record("Attachment")
+    express = None if attachment is None else attachment.optional_record("EnaSrdSpecification")
+    return _text(interface, "InterfaceType") not in ("", "interface") or _says(express, "EnaSrdEnabled")
+
+
+def _addresses(interface: Record) -> int:
+    """Count the addresses and blocks of them of a network interface, of IPv4 or of IPv6, whichever it has more of."""
+    return max(sum(len(_records(interface, key)) for key in keys) for keys in ADDRESSES)
 
 
 def _tags(record: Record) -> Optional[Dict[str, str]]:
     """Read the tags of an instance or a volume; None for one that has none."""
     tags = record.optional_records("Tags")
     return None if tags is None else {tag.text("Key"): tag.optional_text("Value") or "" for tag in tags}
+
+
+def _records(record: Record, key: str) -> List[Record]:
+    """Read records that AWS may leave out, as none."""
+    return record.optional_records(key) or []
 
 
 def _text(record: Optional[Record], key: str) -> str:
@@ -739,6 +816,28 @@ def _instance_type(record: Record) -> InstanceType:
         store_nvme=None if storage is None else storage.text("NvmeSupport"),
         max_interfaces=default_card.integer("MaximumNetworkInterfaces"),
         ipv4_per_interface=network.integer("Ipv4AddressesPerInterface"),
+        facts=_type_facts(record, network, optimized),
+    )
+
+
+def _type_facts(record: Record, network: Record, optimized: Optional[Record]) -> TypeFacts:
+    """Read what says which instances a type may hold."""
+    cards = network.records("NetworkCards")
+    listed_under = [(record.optional_record(key), devices) for key, devices in ACCELERATORS]
+    devices = [device for info, key in listed_under if info is not None for device in _records(info, key)]
+    return TypeFacts(
+        current=_says(record, "CurrentGeneration"),
+        clock_ghz=record.record("ProcessorInfo").optional_number("SustainedClockSpeedInGhz"),
+        threads=record.record("VCpuInfo").optional_integer("DefaultThreadsPerCore"),
+        hypervisor=_text(record, "Hypervisor"),
+        boot_modes=tuple(record.optional_texts("SupportedBootModes") or ()),
+        ena=_text(network, "EnaSupport") in ("supported", "required"),
+        tpm=_text(record, "NitroTpmSupport") == "supported",
+        network_gbps=sum(card.optional_number("BaselineBandwidthInGbps") or 0.0 for card in cards),
+        network_burst_gbps=sum(card.optional_number("PeakBandwidthInGbps") or 0.0 for card in cards),
+        burst_iops=None if optimized is None else optimized.optional_integer("MaximumIops"),
+        burst_mbps=None if optimized is None else optimized.optional_number("MaximumThroughputInMBps"),
+        accelerators=", ".join(f"{each.optional_integer('Count')} x {_text(each, 'Name')}" for each in devices),
     )
 
 

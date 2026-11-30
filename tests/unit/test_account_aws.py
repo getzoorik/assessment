@@ -319,6 +319,7 @@ class MachinesTest(AccountCase):
             place=HERE,
             zone="eu-west-1b",
             kind=NITRO,
+            linux=True,
             windows=False,
             capacity=Capacity.REGULAR,
             power=Power.ON,
@@ -330,7 +331,9 @@ class MachinesTest(AccountCase):
                 MachineDisk("vol-root-01", OS_DISK, cached=False),
                 MachineDisk("vol-data-01", 0, cached=False),
             ),
+            slots=2,
             nics=1,
+            addresses=0,
             has=frozenset((Feature.ENA, Feature.UEFI)),
             non_production=True,
         )
@@ -358,6 +361,39 @@ class MachinesTest(AccountCase):
             with self.subTest(operation):
                 self.assertIs(self.machine(vm(UsageOperation=operation)).windows, pays)
 
+    def test_whether_a_vm_runs_linux_is_known_apart_from_what_it_pays(self) -> None:
+        """Windows on a licence of the customer's own is charged as Linux is."""
+        for platform, linux in (("windows", False), (None, True)):
+            found = self.machine(vm(Platform=platform, UsageOperation="RunInstances:0800"))
+            with self.subTest(platform):
+                self.assertEqual((found.linux, found.windows), (linux, False))
+
+    def test_a_vm_takes_a_place_for_each_volume_and_for_each_interface_after_the_first(self) -> None:
+        """A root volume and a data volume, with no, one and three network interfaces."""
+        for interfaces, slots in ((0, 2), (1, 2), (3, 4)):
+            found = self.machine(vm(NetworkInterfaces=[{} for _ in range(interfaces)]))
+            with self.subTest(interfaces):
+                self.assertEqual((found.slots, found.nics), (slots, interfaces))
+
+    def test_the_addresses_a_type_must_hold(self) -> None:
+        """Those of the network interface that has most."""
+        interfaces: List[Json] = [{"PrivateIpAddresses": [{"Primary": True}] * number} for number in (1, 4)]
+        self.assertEqual(self.machine(vm(NetworkInterfaces=interfaces)).addresses, 4)
+
+    def test_a_vm_that_a_scheduler_fills_isnt_fixed(self) -> None:
+        """A machine of a cluster that EKS doesn't run, and one that runs Amazon ECS tasks, by its tags or its role."""
+        profile = {"Arn": f"arn:aws:iam::{ACCOUNT}:instance-profile/shop-ECS-role"}
+        for row, fixed in (
+            (vm(tags=SELF_MANAGED), False),
+            (vm(tags={"AmazonECSManaged": ""}), False),
+            (vm(tags={"k8s.io/cluster-autoscaler/enabled": "true"}), False),
+            (vm(IamInstanceProfile=profile), False),
+            (vm(IamInstanceProfile={"Arn": f"arn:aws:iam::{ACCOUNT}:instance-profile/web"}), True),
+            (vm(tags={"team": "web"}), True),
+        ):
+            with self.subTest(row):
+                self.assertIs(self.machine(row).fixed, fixed)
+
     def test_the_state_says_whether_it_is_charged_for(self) -> None:
         """A VM that is stopping isn't any more."""
         for name, power in (
@@ -372,7 +408,7 @@ class MachinesTest(AccountCase):
     def test_what_keeps_a_vm_as_it_is(self) -> None:
         """Each from its own field; a tenancy of default, and a setting that is off, keep nothing."""
         for row, stays in (
-            (vm(InstanceLifecycle="spot"), {Stays.SPOT}),
+            (vm(InstanceLifecycle="spot"), {Stays.SPOT, Stays.ENDS}),
             (vm(InstanceLifecycle="capacity-block"), {Stays.RESERVATION}),
             (vm(CapacityReservationId="cr-01"), {Stays.RESERVATION}),
             (vm(Placement={"Tenancy": "dedicated"}), {Stays.HOST}),
@@ -388,9 +424,13 @@ class MachinesTest(AccountCase):
             (vm(tags={"AWSBatchServiceTag": "batch"}), {Stays.SERVICE}),
             (vm(HibernationOptions={"Configured": True}), {Stays.HIBERNATION}),
             (vm(EnclaveOptions={"Enabled": True}), {Stays.ENCLAVE}),
+            (vm(ProductCodes=[{"ProductCodeType": "marketplace"}]), {Stays.IMAGE}),
+            (vm(CpuOptions={"NestedVirtualization": "enabled"}), {Stays.PROCESSOR}),
+            (vm(NetworkInterfaces=[{"InterfaceType": "efa"}]), {Stays.NETWORK}),
+            (vm(InstanceLifecycle="spot", tags={GROUP_TAG: "web"}), {Stays.SPOT}),
         ):
             with self.subTest(row):
-                self.assertEqual(self.machine(row).stays, stays)
+                self.assertEqual(self.machine(row, [group("web")]).stays, stays)
 
     def test_a_vm_whose_type_isnt_known_may_have_a_local_disk(self) -> None:
         """The region doesn't list its type, or the types can't be read."""
@@ -424,6 +464,12 @@ class MachinesTest(AccountCase):
         ):
             with self.subTest(mode):
                 self.assertEqual(self.machine(vm(CurrentInstanceBootMode=mode)).has, has)
+
+    def test_a_vm_that_uses_nitro_tpm_needs_it(self) -> None:
+        """AWS names its version, or none."""
+        for said, needed in (("v2.0", True), (None, False)):
+            with self.subTest(said):
+                self.assertIs(Feature.TPM in self.machine(vm(TpmSupport=said)).has, needed)
 
     def test_the_tags_say_more_than_the_name(self) -> None:
         """The name counts where no tag says anything."""

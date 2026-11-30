@@ -106,6 +106,8 @@ NODE_SUBSCRIPTION = re.compile(r"azure:///subscriptions/([^/]+)/", re.IGNORECASE
 BURSTABLE_FAMILY = "standardb"
 # Azure's GPU sizes are the N-series, whose names all start so; some of them list no GPUs.
 GPU_SERIES = "standard_n"
+# The year of the day Azure retires a size it doesn't retire.
+NEVER = "9999"
 
 SUBSCRIPTIONS_QUERY = "resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId"
 # A true or false is read as a text: Resource Graph gives one it made itself as 1 or 0.
@@ -126,6 +128,7 @@ VM_ROWS = """project id, name, resourceGroup, subscriptionId, location, zones,
     generation = tostring(properties.extended.instanceView.hyperVGeneration),
     controller = tostring(properties.storageProfile.diskControllerType),
     ultra = tostring(properties.additionalCapabilities.ultraSSDEnabled),
+    hibernation = tostring(properties.additionalCapabilities.hibernationEnabled),
     interfaces = coalesce(array_length(properties.networkProfile.networkInterfaces),
         array_length(properties.networkProfileConfiguration.networkInterfaceConfigurations))
 | order by id asc"""
@@ -301,6 +304,7 @@ class VmFacts:
     controller: str
     # It takes Ultra Disk.
     ultra: bool
+    hibernation: bool
     # None when not given.
     interfaces: Optional[int]
     # Its OS disk's id, "" for one that isn't managed, and how it is cached and kept.
@@ -504,6 +508,11 @@ class ComputeSku:
         return self._integer("MaxDataDiskCount")
 
     @property
+    def max_interfaces(self) -> Optional[int]:
+        """Give how many network interfaces the size takes."""
+        return self._integer("MaxNetworkInterfaces")
+
+    @property
     def uncached_iops(self) -> Optional[int]:
         """Give the size's uncached disk IOPS limit."""
         return self._integer("UncachedDiskIOPS")
@@ -511,8 +520,64 @@ class ComputeSku:
     @property
     def uncached_mbps(self) -> Optional[int]:
         """Give the size's uncached disk throughput limit, in MB/s of 10^6 bytes."""
-        per_second = self._integer("UncachedDiskBytesPerSecond")
-        return None if per_second is None else per_second // 1_000_000
+        return self._megabytes("UncachedDiskBytesPerSecond")
+
+    @property
+    def cached_iops(self) -> Optional[int]:
+        """Give the size's IOPS limit of what its host's cache and its temporary disk answer together."""
+        return self._integer("CombinedTempDiskAndCachedIOPS")
+
+    @property
+    def cached_mbps(self) -> Optional[int]:
+        """Give the lower of that cache's and disk's limits of reads and of writes, in MB/s of 10^6 bytes."""
+        reads = self._megabytes("CombinedTempDiskAndCachedReadBytesPerSecond")
+        writes = self._megabytes("CombinedTempDiskAndCachedWriteBytesPerSecond")
+        return None if reads is None or writes is None else min(reads, writes)
+
+    @property
+    def temp_disk_mb(self) -> int:
+        """Give the size of the size's temporary disk; 0 for none."""
+        return self._integer("MaxResourceVolumeMB") or 0
+
+    @property
+    def acus(self) -> Optional[int]:
+        """Give how fast a vCPU of the size is, in Azure compute units; None for a size that lists none."""
+        return self._integer("ACUs")
+
+    @property
+    def threads_per_core(self) -> Optional[int]:
+        """Give how many of the size's vCPUs a processor core runs."""
+        return self._integer("vCPUsPerCore")
+
+    @property
+    def controllers(self) -> FrozenSet[str]:
+        """Give the disk controllers the size takes, SCSI and NVMe; one that lists none takes SCSI."""
+        return frozenset(self.capabilities.get("DiskControllerTypes", "SCSI").split(","))
+
+    @property
+    def generations(self) -> FrozenSet[str]:
+        """Give the VM generations the size takes, V1 and V2."""
+        return frozenset(self.capabilities.get("HyperVGenerations", "").split(","))
+
+    @property
+    def trusted_launch(self) -> bool:
+        """Tell whether the size takes trusted launch, which is of generation 2 alone."""
+        return "V2" in self.generations and self._flag("TrustedLaunchDisabled") is not True
+
+    @property
+    def host_encryption(self) -> bool:
+        """Tell whether the size takes encryption at host."""
+        return self._flag("EncryptionAtHostSupported") is True
+
+    @property
+    def accelerated_network(self) -> bool:
+        """Tell whether the size takes accelerated networking."""
+        return self._flag("AcceleratedNetworkingEnabled") is True
+
+    @property
+    def retires(self) -> bool:
+        """Tell whether Azure has set the day it retires the size; it sets the year 9999 for one it doesn't retire."""
+        return not self.capabilities.get("RetirementDateUtc", NEVER).endswith(NEVER)
 
     @property
     def local_nvme(self) -> bool:
@@ -538,6 +603,11 @@ class ComputeSku:
         """Read a whole-number capability; None when the SKU lists no such number."""
         text = self.capabilities.get(name, "")
         return int(text) if text.isdecimal() else None
+
+    def _megabytes(self, name: str) -> Optional[int]:
+        """Read a capability in bytes per second as MB/s of 10^6 bytes; None when the SKU lists no such number."""
+        per_second = self._integer(name)
+        return None if per_second is None else per_second // 1_000_000
 
     def _flag(self, name: str) -> Optional[bool]:
         """Read a True or False capability; None when the SKU lists neither."""
@@ -986,6 +1056,7 @@ def _vm_facts(row: Record, os_disk: Optional[Record]) -> VmFacts:
         generation=row.text("generation"),
         controller=row.text("controller"),
         ultra=_flag(row, "ultra"),
+        hibernation=_flag(row, "hibernation"),
         interfaces=row.optional_integer("interfaces"),
         os_disk="" if managed is None else managed.optional_text("id") or "",
         os_cached=os_disk is not None and _cached(os_disk),

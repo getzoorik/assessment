@@ -21,7 +21,7 @@ from zoorik.account.model import (
     Power,
     Stays,
 )
-from zoorik.account.reading import Unread, left_out, made_since, unreadable
+from zoorik.account.reading import Unread, left_out, made_since, scheduled_on, unreadable
 from zoorik.cloud.aws import (
     NAME_TAG,
     AttachedVolume,
@@ -61,6 +61,8 @@ OWN_HARDWARE = ("dedicated", "host")
 WINDOWS = "RunInstances:0002"
 # A stopped instance isn't charged for, nor is one that is stopping.
 CHARGED = ("pending", "running")
+# What is in the name of the instance profile that lets an instance run Amazon ECS tasks.
+ECS = "ecs"
 LEGACY_BIOS = "legacy-bios"
 UEFI = "uefi"
 STATES = {"available": DiskState.FREE, "in-use": DiskState.ATTACHED}
@@ -285,15 +287,19 @@ def machine_of(instance: Ec2Instance, known: Known) -> Machine:
         place=known.place,
         zone=instance.facts.zone,
         kind=instance.instance_type,
+        linux=instance.platform is None,
         windows=instance.facts.operation == WINDOWS,
         capacity=Capacity.SPOT if instance.lifecycle == SPOT else Capacity.REGULAR,
         power=Power.ON if instance.state in CHARGED else Power.OFF,
         stays=stays_of(instance, its_group, known.types.get(instance.instance_type)),
         group=f"{known.region}/{group}" if group else "",
-        fixed=not group or (its_group is not None and its_group.least == its_group.most),
+        fixed=is_fixed(instance, its_group),
         new=is_new(instance, known),
         disks=disks_of(instance),
+        # A network interface after the first takes a disk's place.
+        slots=len(instance.volumes) + max(0, instance.interfaces - 1),
         nics=instance.interfaces,
+        addresses=instance.facts.addresses,
         has=features(instance),
         non_production=non_production(Labels((tag_texts(instance.tags or {}), (instance.name,)), False)),
     )
@@ -315,8 +321,19 @@ def stays_of(
         Stays.MIXED: group_of(instance) != "" and (its_group is None or its_group.mixed),
         Stays.HIBERNATION: facts.hibernation,
         Stays.ENCLAVE: facts.enclave,
+        Stays.IMAGE: facts.limited_image,
+        Stays.PROCESSOR: facts.processor_feature,
+        Stays.NETWORK: facts.network_feature,
+        Stays.ENDS: instance.lifecycle == SPOT and not group_of(instance),
     }
     return frozenset(stay for stay, said in found.items() if said)
+
+
+def is_fixed(instance: Ec2Instance, its_group: Optional[AutoScalingGroup]) -> bool:
+    """Tell whether no autoscaler or scheduler goes by a VM's size, as far as can be read."""
+    if group_of(instance) and (its_group is None or its_group.least != its_group.most):
+        return False
+    return not scheduled_on(instance.tags or {}) and ECS not in instance.facts.profile.lower()
 
 
 def is_new(instance: Ec2Instance, known: Known) -> bool:
@@ -348,5 +365,6 @@ def features(instance: Ec2Instance) -> FrozenSet[Feature]:
         Feature.ENA: instance.facts.ena,
         Feature.LEGACY_BIOS: instance.facts.boot_mode != UEFI,
         Feature.UEFI: instance.facts.boot_mode != LEGACY_BIOS,
+        Feature.TPM: instance.facts.tpm,
     }
     return frozenset(feature for feature, has in found.items() if has)

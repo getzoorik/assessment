@@ -20,7 +20,7 @@ from zoorik.account.model import (
     Power,
     Stays,
 )
-from zoorik.account.reading import Unread, left_out, made_since, unreadable
+from zoorik.account.reading import Unread, left_out, made_since, scheduled_on, unreadable
 from zoorik.cloud.azure import (
     AzureCli,
     AzureScope,
@@ -63,6 +63,7 @@ TWO_KEYS = "EncryptionAtRestWithPlatformAndCustomerKeys"
 PREMIUM_TYPES = ("premium", "ultrassd")
 CONFIDENTIAL = "ConfidentialVM"
 TRUSTED_LAUNCH = "TrustedLaunch"
+LINUX = "Linux"
 NVME = "NVMe"
 # The size of a scale set whose VMs are of several.
 MIX = "Mix"
@@ -352,17 +353,20 @@ def machine_of(record: VmRecord, known: Known) -> Optional[Machine]:
         place=Place(AZURE, record.subscription, record.location),
         zone=zone_of(record),
         kind=record.size,
+        linux=record.os_type == LINUX,
         windows=pays_windows(record, terms.licence, reads.holders),
         capacity=Capacity.SPOT if terms.priority in SPOT_PRIORITIES else Capacity.REGULAR,
         power=POWERS.get(record.power, Power.OFF),
         stays=stays_of(record, terms, its_set, known),
         group=group,
-        fixed=not group or is_fixed(its_set, reads.autoscaled),
+        fixed=is_fixed(record, its_set, reads.autoscaled),
         # A VM that a scale set made in the window does what the older ones did.
         new=(made_since(record.facts.created, known.start) and group not in known.older)
         or any(reads.changed(each) for each in (record.id, group)),
         disks=disks_of(record),
+        slots=len(record.data_disks),
         nics=record.facts.interfaces,
+        addresses=0,
         has=features(record, known.vm_disks(record)),
         non_production=non_production(labels_of(record, its_set, reads.holders)),
     )
@@ -395,13 +399,18 @@ def stays_of(vm: VmRecord, terms: Terms, its_set: Optional[ScaleSet], known: Kno
         Stays.OS_ON_HOST: vm.facts.os_on_host,
         Stays.SERVICE: known.reads.service(vm.subscription, vm.resource_group) is not None,
         Stays.MIXED: set_of(vm) != "" and (its_set is None or its_set.size == MIX),
+        Stays.HIBERNATION: vm.facts.hibernation,
     }
     return frozenset(stay for stay, said in found.items() if said)
 
 
-def is_fixed(its_set: Optional[ScaleSet], autoscaled: Optional[FrozenSet[str]]) -> bool:
-    """Tell whether nothing sets how many VMs a scale set has by their load, as far as can be read."""
-    return its_set is not None and autoscaled is not None and its_set.id not in autoscaled
+def is_fixed(vm: VmRecord, its_set: Optional[ScaleSet], autoscaled: Optional[FrozenSet[str]]) -> bool:
+    """Tell whether no autoscaler or scheduler goes by a VM's size, as far as can be read."""
+    if set_of(vm) == "":
+        return not scheduled_on(vm.facts.tags)
+    if its_set is None or autoscaled is None or its_set.id in autoscaled:
+        return False
+    return not scheduled_on({**its_set.tags, **vm.facts.tags})
 
 
 def disks_of(vm: VmRecord) -> Tuple[MachineDisk, ...]:
@@ -423,6 +432,7 @@ def features(vm: VmRecord, types: Sequence[Optional[str]]) -> FrozenSet[Feature]
         Feature.ULTRA: facts.ultra,
         Feature.HOST_ENCRYPTION: facts.host_encryption,
         Feature.TRUSTED_LAUNCH: facts.security == TRUSTED_LAUNCH,
+        Feature.WRITE_ACCELERATOR: facts.os_accelerated or any(ref.accelerated for ref in vm.data_disks),
     }
     return frozenset(feature for feature, has in found.items() if has)
 

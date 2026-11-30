@@ -4,8 +4,9 @@ import unittest
 from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from tests.unit.ec2 import NO_FACTS
 from tests.unit.fleet import api_pod
-from zoorik.cloud.aws import Ec2Instance, InstanceFacts
+from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.kubectl.api import Scaling, Snapshot, Storage
 from zoorik.kubectl.objects import (
@@ -86,8 +87,7 @@ def aks_read(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -
 
 def instance(number: int, tags: Optional[Dict[str, str]], lifecycle: Optional[str]) -> Ec2Instance:
     """Make an EC2 instance i-0<number>."""
-    facts = InstanceFacts("", "", "", "", "", "", "", False, False, False, False, "", False)
-    return Ec2Instance(f"i-0{number}", "m5.xlarge", "running", None, tags, lifecycle, "/dev/xvda", (), 1, facts)
+    return Ec2Instance(f"i-0{number}", "m5.xlarge", "running", None, tags, lifecycle, "/dev/xvda", (), 1, NO_FACTS)
 
 
 def provider(number: int) -> str:
