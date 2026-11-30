@@ -4,14 +4,14 @@ import unittest
 from dataclasses import replace
 from typing import List
 
-from tests.unit.fleet import GIB, TYPE, peaks, pool, state
+from tests.unit.fleet import GIB, TYPE, machine, peaks, pool, state
 from tests.unit.test_cheaper_types import offer, search_of
 from tests.unit.test_fewer_copies import NOTHING, WEB, app
 from tests.unit.test_pack_across_pools import TYPE_A, TYPE_B, TYPE_D, groups_on_a
-from zoorik.kubernetes.assessment import line_results
-from zoorik.kubernetes.model import ClusterState, Line, Pool
+from zoorik.kubernetes.assessment import app_results, line_results
+from zoorik.kubernetes.model import ClusterState, Rate
 from zoorik.kubernetes.placement import empty_room, overheads
-from zoorik.kubernetes.steps import Pipeline, Step, cost, fewer_copies
+from zoorik.kubernetes.steps import Pipeline, Step, fewer_copies, month
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes
 from zoorik.kubernetes.steps.fewer_copies import FewerCopies
 from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools
@@ -26,19 +26,21 @@ NO_SPOT_PRICE = f"no spot price for {TYPE} in westeurope"
 def over_full(after: ClusterState) -> List[str]:
     """Name the machines, busy or at quiet times, whose pods ask for more than they have after their pool's overhead."""
     overhead = overheads(after)
-    fleets = [(after.machines, after.pods)]
-    if after.quiet is not None:
-        fleets.append((after.quiet.machines, after.quiet.pods))
     names = []
-    for machines, pods in fleets:
-        for machine in machines:
-            room = empty_room(machine, overhead[machine.pool])
-            for pod in pods:
-                if pod.node == machine.name and not pod.overhead:
+    for phase in after.times():
+        for each in phase.machines:
+            room = empty_room(each, overhead[each.pool])
+            for pod in phase.pods:
+                if pod.node == each.name and not pod.overhead:
                     room.take(pod)
             if any(free < 0 for free in room.free.values()):
-                names.append(machine.name)
+                names.append(each.name)
     return names
+
+
+def with_spot(before: ClusterState, spot: float) -> ClusterState:
+    """Give the state with machines that may run at the hourly spot price, at $0.20 an hour otherwise."""
+    return replace(before, machines=tuple(replace(each, rate=Rate(0.2, spot=spot)) for each in before.machines))
 
 
 class WorkedFigureTest(unittest.TestCase):
@@ -49,40 +51,50 @@ class WorkedFigureTest(unittest.TestCase):
 
         That is $175, a saving of $44.
         """
-        today = app(4)
-        after, results = Pipeline([FewerCopies(NOTHING), Spot({TYPE: 0.08})]).run(today)
+        today = with_spot(app(4), 0.08)
+        after, results = Pipeline([FewerCopies(NOTHING), Spot()]).run(today)
         figures = [(each.row, each.assumption, each.before, each.after) for each in results]
         self.assertEqual(figures, [(fewer_copies.ROW, fewer_copies.ASSUMPTION, 292, 219), (ROW, ASSUMPTION, 219, 175)])
-        line = line_results(today, after)[0]
+        line = line_results(today, after, {TYPE: 0.08})[0]
         self.assertEqual((line.today, line.after, line.quiet, line.spot, line.cost_after), (2, 2, 1, 0.08, 175))
+        self.assertEqual((line.hourly, line.spot_note), (0.2, ""))
         self.assertEqual(ASSUMPTION, "the machines running at quiet times, 12 h a day, on spot")
 
     def test_without_fewer_copies_the_same_machines_run_spot_at_quiet_times(self) -> None:
         """With no app to drop, both machines run spot 12 hours a day: 730 x (0.5 x 2 x 0.2 + 0.5 x 2 x 0.08), $204."""
-        today = app(2, per_machine=1)
-        after = Spot({TYPE: 0.08}).apply(today)
-        self.assertEqual((cost(today), cost(after)), (292, 204))
-        self.assertIsNone(after.quiet)
+        today = with_spot(app(2, per_machine=1), 0.08)
+        after = Spot().apply(today)
+        self.assertEqual((month(today), month(after)), (292, 204))
+        self.assertEqual([each.rate for each in after.phases[0].machines], [Rate(0.08)] * 2)
+        self.assertEqual(app_results(after), ())
 
 
 class StaysRegularTest(unittest.TestCase):
-    """The lines that keep their regular price in both halves."""
+    """The machines that keep their price at quiet times."""
 
-    def test_a_system_pool_a_line_on_spot_and_an_unpriced_line_stay_as_they_are(self) -> None:
-        """An AKS system pool stays regular, a line on spot today keeps its spot price, and an unpriced line stays."""
-        system = pool("system", system=True)
-        on_spot = Pool("node pool spot", "spot", "node pool", False, (Line(TYPE, Capacity.SPOT, 0.04, ""),))
-        unpriced = pool("win", None, note="only Linux machines are priced")
-        before = state([system, on_spot, unpriced], [], [])
-        self.assertEqual(Spot({TYPE: 0.08}).apply(before), before)
+    def test_a_system_pool_a_machine_on_spot_and_an_unpriced_machine_stay_as_they_are(self) -> None:
+        """An AKS system pool stays regular, a machine on spot keeps its price, and an unpriced one has none.
+
+        Nothing is said of their spot prices, since none of them could run spot.
+        """
+        machines = [
+            machine("m1", pool=pool("system").id, rate=Rate(0.2, spot=0.08), system=True),
+            machine("m2", pool=pool("spot").id, hourly=0.04, capacity=Capacity.SPOT),
+            machine("m3", pool=pool("win").id, hourly=None, note="only Linux machines are priced"),
+        ]
+        before = state([pool("system"), pool("spot"), pool("win")], machines, [])
+        after = Spot().apply(before)
+        self.assertEqual(after.phases[0].machines, before.machines)
+        self.assertEqual(month(after), month(before))
+        lines = line_results(before, after, {TYPE: NO_SPOT_PRICE})
+        self.assertEqual([(line.spot, line.spot_note) for line in lines], [(None, "")] * 3)
 
     def test_a_type_with_no_spot_price_stays_regular_with_the_reason(self) -> None:
         """The line keeps its regular price at quiet times too, and says why it has no spot price."""
         today = app(4)
-        after = Spot({TYPE: NO_SPOT_PRICE}).apply(today)
-        self.assertEqual(after.pools[0].lines[0], replace(today.pools[0].lines[0], spot_note=NO_SPOT_PRICE))
-        self.assertEqual((cost(today), cost(after)), (292, 292))
-        line = line_results(today, after)[0]
+        after = Spot().apply(today)
+        self.assertEqual((month(today), month(after)), (292, 292))
+        line = line_results(today, after, {TYPE: NO_SPOT_PRICE})[0]
         self.assertEqual((line.spot, line.spot_note), (None, NO_SPOT_PRICE))
 
 
@@ -95,16 +107,18 @@ class AllStepsTest(unittest.TestCase):
         At quiet times the one machine costs $0.06 an hour on spot. The steps add up to $1,015, the cost today less the
         cost after.
         """
-        today = groups_on_a()
+        today = with_spot(groups_on_a(), 0.07)
         today = replace(today, pods=tuple(replace(pod, workload=WEB) for pod in today.pods))
+        spot = {TYPE_A: 0.07, TYPE_D: 0.06, TYPE_B: 0.13}
         offers = [offer(TYPE_A, 0.2, 4, 16), offer(TYPE_D, 0.18, 4, 16), offer(TYPE_B, 0.38, 8, 32)]
+        offers = [replace(each, rate=replace(each.rate, spot=spot[each.machine_type])) for each in offers]
         steps: List[Step] = [
             SmallerPods({}, ()),
             SpareMachines(),
             CheaperTypes(search_of(today, offers)),
             PackAcrossPools(),
             FewerCopies(NOTHING),
-            Spot({TYPE_A: 0.07, TYPE_D: 0.06, TYPE_B: 0.13}),
+            Spot(),
         ]
         after, results = Pipeline(steps).run(today)
         figures = [(each.name, each.before, each.after, each.saving) for each in results]
@@ -119,8 +133,8 @@ class AllStepsTest(unittest.TestCase):
                 ("Spot", 197, 153, 44),
             ],
         )
-        self.assertEqual(sum(each.saving for each in results), cost(today) - cost(after))
-        self.assertEqual(sum(each.cost_after for each in line_results(today, after)), cost(after))
+        self.assertEqual(sum(each.saving for each in results), month(today) - month(after))
+        self.assertEqual(sum(each.cost_after for each in line_results(today, after, spot)), month(after))
 
     def test_every_machine_of_every_step_and_of_the_quiet_hours_holds_its_pods(self) -> None:
         """Six copies of 1000m peak at 1500m, so would ask 1950m: three on a machine is 5850m of 4000m, so web is held.
@@ -128,14 +142,14 @@ class AllStepsTest(unittest.TestCase):
         At today's requests the two machines stay; at quiet times 2 copies need one, $219, on spot $175. Each state,
         busy and quiet, fits its machines.
         """
-        today = app(6, cpu=1000, per_machine=3)
+        today = with_spot(app(6, cpu=1000, per_machine=3), 0.08)
         steps: List[Step] = [
             SmallerPods(peaks(today.pods, 1500, GIB // 2), ()),
             SpareMachines(),
             CheaperTypes(search_of(today, [offer(TYPE, 0.2, 4, 16)])),
             PackAcrossPools(),
             FewerCopies(NOTHING),
-            Spot({TYPE: 0.08}),
+            Spot(),
         ]
         states = [today]
         for step in steps:
@@ -143,4 +157,4 @@ class AllStepsTest(unittest.TestCase):
             states.append(after)
         self.assertEqual([over_full(each) for each in states], [[]] * 7)
         self.assertTrue(all(pod.held for pod in states[-1].pods))
-        self.assertEqual([cost(each) for each in states], [292, 292, 292, 292, 292, 219, 175])
+        self.assertEqual([month(each) for each in states], [292, 292, 292, 292, 292, 219, 175])

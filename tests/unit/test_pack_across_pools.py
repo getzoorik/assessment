@@ -10,9 +10,9 @@ from tests.unit.test_cheaper_types import D8S, offer, search_of
 from zoorik.kubectl.objects import NodeSelectorTerm, PersistentVolume, Requirement, Toleration
 from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.collect import NODE_GROUP, TYPE_LABEL
-from zoorik.kubernetes.model import ClusterState, Line, Machine, Pod, Pool
+from zoorik.kubernetes.model import ClusterState, Machine, Pod
 from zoorik.kubernetes.placement import ARCH_LABEL, ZONE_LABEL
-from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, cost
+from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, month
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes
 from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools, across
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
@@ -24,8 +24,9 @@ TYPE_A = "a.xlarge"
 TYPE_D = "d.xlarge"
 TYPE_B = "b.2xlarge"
 TYPE_E = "Standard_E4s_v5"
-CHEAP = pool("p", 0.1)
-DEAR = pool("q", 0.2)
+# Pools at $0.10 and $0.20 an hour.
+CHEAP = pool("p")
+DEAR = pool("q")
 
 
 def where(after: ClusterState) -> Dict[str, str]:
@@ -40,22 +41,19 @@ def machines_of(after: ClusterState) -> Dict[str, int]:
 
 def two_pools_of_d() -> ClusterState:
     """Make pools p and q of D at $0.18 an hour: p's five pods of 1 core and 2 GiB on two machines, q's three on one."""
-    p, q = pool("p", 0.18), pool("q", 0.18)
+    p, q = pool("p"), pool("q")
     layout = {"p1": (p, 3), "p2": (p, 2), "q1": (q, 3)}
     pods = [
         placed(api_pod(f"{name}-{index}", 1000, 2 * GIB), name, each.id)
         for name, (each, number) in layout.items()
         for index in range(number)
     ]
-    return state([p, q], [machine(name, pool=each.id) for name, (each, _) in layout.items()], pods)
+    return state([p, q], [machine(name, pool=each.id, hourly=0.18) for name, (each, _) in layout.items()], pods)
 
 
 def groups_on_a() -> ClusterState:
     """Make node groups p and q of A at $0.20 an hour, one pod of 1 core and 2 GiB on each machine: five and three."""
-    groups = [
-        Pool(f"{NODE_GROUP} {name}", name, NODE_GROUP, False, (Line(TYPE_A, Capacity.REGULAR, 0.2, ""),))
-        for name in "pq"
-    ]
+    groups = [pool(name, NODE_GROUP) for name in "pq"]
     machines = []
     pods = []
     for group, number in zip(groups, (5, 3)):
@@ -100,7 +98,7 @@ class WorkedFigureTest(unittest.TestCase):
             ],
         )
         self.assertEqual([(each.pool, each.machine_type) for each in after.machines], [(f"{NODE_GROUP} p", TYPE_D)] * 2)
-        self.assertEqual(sum(each.saving for each in results), cost(today) - cost(after))
+        self.assertEqual(sum(each.saving for each in results), month(today) - month(after))
 
 
 class BlockedMoveTest(unittest.TestCase):
@@ -108,10 +106,10 @@ class BlockedMoveTest(unittest.TestCase):
 
     def test_with_nothing_in_the_way_the_pod_joins_the_cheaper_machine(self) -> None:
         """q-1 fits beside p-1, so q's machine goes: $219 a month to $73."""
-        p1, q1 = machine("p1", pool=CHEAP.id), machine("q1", pool=DEAR.id)
+        p1, q1 = machine("p1", pool=CHEAP.id, hourly=0.1), machine("q1", pool=DEAR.id)
         before = state([CHEAP, DEAR], [p1, q1], [on("p-1", p1, {}), on("q-1", q1, {})])
         after = PackAcrossPools().apply(before)
-        self.assertEqual((cost(before), cost(after)), (219, 73))
+        self.assertEqual((month(before), month(after)), (219, 73))
         self.assertEqual(where(after), {"p-1": "p1", "q-1": "p1"})
 
     def test_a_selector_a_taint_a_zone_bound_volume_and_another_architecture_each_keep_the_pod(self) -> None:
@@ -124,9 +122,9 @@ class BlockedMoveTest(unittest.TestCase):
         volume = PersistentVolume("pv-q", "disk.csi.azure.com", None, (zone_2,), False)
         dedicated = taint("dedicated", value="p")
         tolerates = (Toleration("dedicated", "Equal", "p", "NoSchedule"),)
-        p1, q1 = machine("p1", pool=CHEAP.id), machine("q1", pool=DEAR.id)
+        p1, q1 = machine("p1", pool=CHEAP.id, hourly=0.1), machine("q1", pool=DEAR.id)
         team, tainted = replace(q1, labels={**q1.labels, "team": "q"}), replace(p1, taints=(dedicated,))
-        zoned, arm = machine("q1", "zone-2", DEAR.id), machine("p1", pool=CHEAP.id, labels={ARCH_LABEL: "arm64"})
+        zoned, arm = machine("q1", "zone-2", DEAR.id), replace(p1, labels={**p1.labels, ARCH_LABEL: "arm64"})
         cases = {
             "selector": (p1, team, on("p-1", p1, {}), on("q-1", team, {"node_selector": {"team": "q"}})),
             "taint": (tainted, q1, on("p-1", tainted, {"tolerations": tolerates}), on("q-1", q1, {})),
@@ -140,14 +138,14 @@ class BlockedMoveTest(unittest.TestCase):
 
     def test_a_pod_that_selects_a_type_label_moves_only_to_that_type(self) -> None:
         """q-1 selects D: it moves to r's D machine at $0.15, not to p's E at $0.10, and q's machine goes."""
-        p = Pool(CHEAP.id, "p", "node pool", False, (Line(TYPE_E, Capacity.REGULAR, 0.1, ""),))
-        r = pool("r", 0.15)
-        p1 = machine("p1", pool=p.id, labels={TYPE_LABEL: TYPE_E}, machine_type=TYPE_E)
-        q1, r1 = (machine(name, pool=each.id, labels={TYPE_LABEL: TYPE}) for name, each in (("q1", DEAR), ("r1", r)))
+        r = pool("r")
+        p1 = machine("p1", pool=CHEAP.id, labels={TYPE_LABEL: TYPE_E}, hourly=0.1, machine_type=TYPE_E)
+        q1 = machine("q1", pool=DEAR.id, labels={TYPE_LABEL: TYPE})
+        r1 = machine("r1", pool=r.id, labels={TYPE_LABEL: TYPE}, hourly=0.15)
         pods = [on("p-1", p1, {}), on("q-1", q1, {"node_selector": {TYPE_LABEL: TYPE}}), on("r-1", r1, {})]
-        before = state([p, DEAR, r], [p1, q1, r1], pods)
+        before = state([CHEAP, DEAR, r], [p1, q1, r1], pods)
         after = PackAcrossPools().apply(before)
-        self.assertEqual((cost(before), cost(after)), (329, 183))
+        self.assertEqual((month(before), month(after)), (329, 183))
         self.assertEqual(where(after), {"p-1": "p1", "q-1": "r1", "r-1": "p1"})
 
 
@@ -156,9 +154,8 @@ def spot_and_regular(capacity: Capacity) -> ClusterState:
 
     The spot machine holds a pod of 1 core, and each regular machine two pods of 1.5 cores.
     """
-    spot = Pool("node pool spot", "spot", "node pool", False, (Line(TYPE, capacity, 0.04, ""),))
-    regular = pool("regular")
-    s1 = machine("s1", pool=spot.id, capacity=capacity)
+    spot, regular = pool("spot"), pool("regular")
+    s1 = machine("s1", pool=spot.id, hourly=0.04, capacity=capacity)
     pods = [placed(api_pod("s-1", 1000, GIB), "s1", spot.id)]
     pods += [placed(api_pod(f"r-{index}", 1500, GIB), f"r{1 + index // 2}", regular.id) for index in range(4)]
     return state([spot, regular], [s1, machine("r1", pool=regular.id), machine("r2", pool=regular.id)], pods)
@@ -169,16 +166,18 @@ class PoolLimitTest(unittest.TestCase):
 
     def test_a_system_pool_keeps_one_machine_and_an_emptied_pool_shows_0(self) -> None:
         """Every pod fits the cheap pool's machine: the System pool keeps one of its two machines, and user has none."""
-        system, user, cheap = pool("system", system=True), pool("user"), pool("cheap", 0.1)
-        layout = {"s1": system, "s2": system, "u1": user, "c1": cheap}
-        before = state(
-            [system, user, cheap],
-            [machine(name, pool=each.id) for name, each in layout.items()],
-            [placed(api_pod(f"{name}-pod", 1000, GIB), name, each.id) for name, each in layout.items()],
-        )
+        system, user, cheap = pool("system"), pool("user"), pool("cheap")
+        machines = [
+            machine("s1", pool=system.id, system=True),
+            machine("s2", pool=system.id, system=True),
+            machine("u1", pool=user.id),
+            machine("c1", pool=cheap.id, hourly=0.1),
+        ]
+        pods = [placed(api_pod(f"{each.name}-pod", 1000, GIB), each.name, each.pool) for each in machines]
+        before = state([system, user, cheap], machines, pods)
         after = PackAcrossPools().apply(before)
         self.assertEqual(([each.name for each in after.machines], set(where(after).values())), (["c1", "s1"], {"c1"}))
-        lines = [(each.pool, each.today, each.after) for each in line_results(before, after)]
+        lines = [(each.pool, each.today, each.after) for each in line_results(before, after, {TYPE: 0.08})]
         self.assertEqual(lines, [("system", 2, 1), ("user", 1, 0), ("cheap", 1, 1)])
 
     def test_a_pool_on_spot_today_grows_by_no_machine(self) -> None:
@@ -188,18 +187,19 @@ class PoolLimitTest(unittest.TestCase):
         """
         on_spot, bought_regular = spot_and_regular(Capacity.SPOT), spot_and_regular(Capacity.REGULAR)
         after_spot, after_regular = PackAcrossPools().apply(on_spot), PackAcrossPools().apply(bought_regular)
-        self.assertEqual((cost(on_spot), cost(after_spot)), (321, 175))
+        self.assertEqual((month(on_spot), month(after_spot)), (321, 175))
         self.assertEqual(machines_of(after_spot), {"node pool spot": 1, "node pool regular": 1})
-        self.assertEqual((cost(bought_regular), cost(after_regular)), (321, 58))
+        self.assertEqual((month(bought_regular), month(after_regular)), (321, 58))
         self.assertEqual(machines_of(after_regular), {"node pool spot": 2})
 
     def test_a_pool_with_no_price_takes_no_part(self) -> None:
         """The unpriced pool's machine has room, but takes neither of the priced pool's pods, and keeps its own."""
-        unpriced, priced = pool("unpriced", None, note="no list price"), pool("priced")
-        u1, p1, p2 = machine("u1", pool=unpriced.id), machine("p1", pool=priced.id), machine("p2", pool=priced.id)
+        unpriced, priced = pool("unpriced"), pool("priced")
+        u1 = machine("u1", pool=unpriced.id, hourly=None)
+        p1, p2 = machine("p1", pool=priced.id), machine("p2", pool=priced.id)
         before = state([unpriced, priced], [u1, p1, p2], [on("u-1", u1, {}), on("p-1", p1, {}), on("p-2", p2, {})])
         after = PackAcrossPools().apply(before)
-        self.assertEqual((cost(before), cost(after)), (292, 146))
+        self.assertEqual((month(before), month(after)), (292, 146))
         self.assertEqual(
             (where(after), [each.name for each in after.machines]),
             ({"u-1": "u1", "p-1": "p1", "p-2": "p1"}, ["p1", "u1"]),
@@ -210,24 +210,26 @@ class PoolLimitTest(unittest.TestCase):
 
         Small's machines cost less per share of the pods' demand than large's, but each holds only one of the pods.
         """
-        small = pool("small", 0.1)
-        large = Pool("node pool large", "large", "node pool", False, (Line(D8S, Capacity.REGULAR, 0.22, ""),))
+        small, large = pool("small"), pool("large")
         room = {"cpu": 8000, "memory": 32 * GIB, "pods": 110}
-        larges = [machine(name, pool=large.id, machine_type=D8S, allocatable=room) for name in ("l1", "l2")]
+        larges = [
+            machine(name, pool=large.id, hourly=0.22, machine_type=D8S, allocatable=room) for name in ("l1", "l2")
+        ]
         pods = [placed(api_pod(f"l-{index}", 2500, GIB), f"l{1 + index // 3}", large.id) for index in range(6)]
-        before = state([small, large], [machine("s1", pool=small.id), *larges], pods)
+        before = state([small, large], [machine("s1", pool=small.id, hourly=0.1), *larges], pods)
         packed = across(before, grow=True)
         if packed is None:
             raise AssertionError("the pods found no packing")
-        self.assertEqual((cost(before), cost(packed), machines_of(packed)), (394, 438, {small.id: 6}))
+        self.assertEqual((month(before), month(packed), machines_of(packed)), (394, 438, {small.id: 6}))
         after, results = Pipeline([PackAcrossPools()]).run(before)
         self.assertEqual((after, [(each.before, each.after) for each in results]), (before, [(394, 394)]))
 
-    def test_a_line_a_step_added_and_a_later_step_emptied_is_left_out(self) -> None:
-        """Step 3 gave apps an E line that step 4 emptied: with no machine today or after, the result leaves it out."""
-        today = state([pool()], [machine("m1")], [])
-        lines = (*today.pools[0].lines, Line(TYPE_E, Capacity.REGULAR, 0.1, ""))
-        after = replace(today, pools=(replace(today.pools[0], lines=lines),), machines=())
+    def test_a_pools_lines_are_todays_then_those_the_steps_add(self) -> None:
+        """Apps runs E today and D after, which comes second, though D comes first by name."""
+        today = state([pool()], [machine("m1", hourly=0.1, machine_type=TYPE_E)], [])
+        after = replace(today, machines=(machine("m2", machine_type=TYPE),))
+        lines = line_results(today, after, {TYPE: 0.08, TYPE_E: 0.04})
         self.assertEqual(
-            [(each.machine_type, each.today, each.after) for each in line_results(today, after)], [(TYPE, 1, 0)]
+            [(each.machine_type, each.today, each.after, each.cost_today, each.cost_after) for each in lines],
+            [(TYPE_E, 1, 0, 73, 0), (TYPE, 0, 1, 0, 146)],
         )

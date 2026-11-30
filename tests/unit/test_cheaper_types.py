@@ -16,12 +16,12 @@ from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.objects import Container, Node, NodeSelectorTerm, PersistentVolume, Requirement, Toleration
 from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.allocatable import ClusterNodes, TypeRoom
-from zoorik.kubernetes.assessment import candidate_keys, searches
+from zoorik.kubernetes.assessment import Price, PriceKey, candidate_keys, searches
 from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType, azure_type
 from zoorik.kubernetes.collect import AGENT_POOL_LABEL, MODE_LABEL, TYPE_LABEL
-from zoorik.kubernetes.model import ClusterId, ClusterState, Line, Machine, Pod, Pool, Workload
+from zoorik.kubernetes.model import ClusterId, ClusterState, Machine, Pod, Rate, Workload
 from zoorik.kubernetes.packing import Job, pack
-from zoorik.kubernetes.steps import Pipeline, cost
+from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps import cheaper_types as step3
 from zoorik.kubernetes.steps.cheaper_types import (
     ONE_TYPE_KINDS,
@@ -47,7 +47,7 @@ D4S_ALLOCATABLE = {"cpu": 3860, "memory": 13986964 * 1024, "pods": 110}
 
 def offer(name: str, hourly: float, cores: int, memory_gib: int) -> Offer:
     """Make an amd64 offer at its hourly price, giving pods its cores, its GiB and 110 pod slots."""
-    return Offer(name, "amd64", hourly, {"cpu": cores * 1000, "memory": memory_gib * GIB, "pods": 110}, {})
+    return Offer(name, "amd64", Rate(hourly), {"cpu": cores * 1000, "memory": memory_gib * GIB, "pods": 110}, {})
 
 
 def search_of(
@@ -152,9 +152,9 @@ class ConstrainedSizeTest(unittest.TestCase):
 
         Four D4s v5 at $0.40 cost 4 x 0.40 x 730 = $1,168; one E16as v5 at $0.572 costs 0.572 x 730 = $417.56.
         """
-        machines = [aks_machine(f"m{index}") for index in (1, 2, 3, 4)]
+        machines = [aks_machine(f"m{index}", rate=Rate(0.4)) for index in (1, 2, 3, 4)]
         pods = [placed(api_pod(f"p-{index}", 3500, GIB), f"m{index}") for index in (1, 2, 3, 4)]
-        before = state([pool(hourly=0.4)], machines, pods)
+        before = state([pool()], machines, pods)
         types = [
             kind(TYPE),
             zonal_size("Standard_E16-4as_v5", size_capabilities(16, 4, 128)),
@@ -163,7 +163,11 @@ class ConstrainedSizeTest(unittest.TestCase):
         planned = plans(aks_cluster(before), searchable(before), {each.name.lower(): each for each in types})
         assert not isinstance(planned, str), planned
         hourly = {TYPE: 0.4, "Standard_E16-4as_v5": 0.572, "Standard_E16as_v5": 0.572}
-        prices = {(AZURE, REGION, name, Capacity.REGULAR): price for name, price in hourly.items()}
+        prices: Dict[PriceKey, Price] = {
+            (AZURE, REGION, name, capacity): price
+            for name, price in hourly.items()
+            for capacity in (Capacity.REGULAR, Capacity.SPOT)
+        }
         found = searches(ClusterId(AZURE, "sub-one", REGION, "cluster-one"), planned, prices)
         after, [result] = Pipeline([CheaperTypes(found)]).run(before)
         self.assertEqual([each.machine_type for each in after.machines], ["Standard_E16as_v5"])
@@ -236,7 +240,7 @@ class KeepTypeTest(unittest.TestCase):
     def test_a_gpu_pool_keeps_its_type(self) -> None:
         """A pool of a GPU size gets no plan; the pool beside it gets its own."""
         gpu = "Standard_NC4as_T4_v3"
-        gpu_pool = Pool("node pool gpu", "gpu", "node pool", False, (Line(gpu, Capacity.REGULAR, 0.5, ""),))
+        gpu_pool = pool("gpu")
         machines = [aks_machine("m1"), aks_machine("m2"), aks_machine("g1", "gpu", machine_type=gpu)]
         pods = [placed(api_pod("web-1", 500, GIB), "m1"), placed(api_pod("train-1", 500, GIB), "g1", "node pool gpu")]
         before = state([pool(), gpu_pool], machines, pods)
@@ -251,25 +255,18 @@ class KeepTypeTest(unittest.TestCase):
         So does a pool that has no price; a plain pod leaves the pool free to change.
         """
         family = Requirement("karpenter.k8s.aws/instance-family", "In", ("m6i",))
+        gpu, hugepages = {"cpu": 100, "nvidia.com/gpu": 1}, {"cpu": 100, "hugepages-2Mi": 512 * MEBIBYTE}
+        m1 = machine("m1")
         cases = {
-            TYPE_LABEL: (api_pod("web-1", node_selector={TYPE_LABEL: TYPE}), pool()),
-            "karpenter.k8s.aws/instance-family": (
-                api_pod("web-1", node_affinity=(NodeSelectorTerm((family,), ()),)),
-                pool(),
-            ),
-            "nvidia.com/gpu": (
-                api_pod("web-1", containers=(Container("app", {"cpu": 100, "nvidia.com/gpu": 1}, {}, ()),)),
-                pool(),
-            ),
-            "hugepages-2Mi": (
-                api_pod("web-1", containers=(Container("app", {"cpu": 100, "hugepages-2Mi": 512 * MEBIBYTE}, {}, ()),)),
-                pool(),
-            ),
-            "no price": (api_pod("web-1"), pool(hourly=None, note="no list price for Standard_D4s_v5 in westeurope")),
+            TYPE_LABEL: (api_pod("web-1", node_selector={TYPE_LABEL: TYPE}), m1),
+            family.key: (api_pod("web-1", node_affinity=(NodeSelectorTerm((family,), ()),)), m1),
+            "nvidia.com/gpu": (api_pod("web-1", containers=(Container("app", gpu, {}, ()),)), m1),
+            "hugepages-2Mi": (api_pod("web-1", containers=(Container("app", hugepages, {}, ()),)), m1),
+            "no price": (api_pod("web-1"), replace(m1, note="only Linux machines are priced")),
         }
         for name, (source, kept) in cases.items():
             with self.subTest(name):
-                self.assertEqual(searchable(state([kept], [machine("m1")], [placed(source, "m1")])), ())
+                self.assertEqual(searchable(state([pool()], [kept], [placed(source, "m1")])), ())
         free = searchable(state([pool()], [machine("m1")], [placed(api_pod("web-1"), "m1")]))
         self.assertEqual([each.pool.id for each in free], [APPS])
 
@@ -292,9 +289,9 @@ class MixTest(unittest.TestCase):
 
         A Karpenter NodePool holds both types itself.
         """
-        today = Pool(NODE_POOL, "burst", "NodePool", False, (Line("Standard_D4as_v5", Capacity.REGULAR, 0.25, ""),))
-        machines = [machine(f"m{index}", pool=NODE_POOL, machine_type="Standard_D4as_v5") for index in (1, 2, 3)]
-        before = state([today], machines, three_pods((3500, 3500, 3500), NODE_POOL))
+        dear = machine("m1", pool=NODE_POOL, hourly=0.25, machine_type="Standard_D4as_v5")
+        machines = [replace(dear, name=f"m{index}") for index in (1, 2, 3)]
+        before = state([pool("burst", "NodePool")], machines, three_pods((3500, 3500, 3500), NODE_POOL))
         after, [result] = Pipeline([CheaperTypes(search_of(before, self.OFFERS))]).run(before)
         self.assertEqual((result.before, result.after), (548, 409))
         self.assertEqual(
@@ -303,21 +300,18 @@ class MixTest(unittest.TestCase):
         self.assertEqual([each.id for each in after.pools], [NODE_POOL])
 
     def test_on_an_agent_pool_the_second_type_is_a_new_user_pool_without_the_pools_name(self) -> None:
-        """The D8s v5 goes to a new pool beside apps: apps' other labels and taints, no name labels, User mode."""
+        """The D8s v5 goes to a new pool beside apps, a System pool: apps' labels and taints, no name, User mode."""
         dedicated = taint("dedicated", value="shop")
-        machines = [aks_machine(f"m{index}", taints=(dedicated,)) for index in (1, 2, 3)]
-        machines = [replace(each, labels={**each.labels, "team": "shop"}) for each in machines]
+        machines = [aks_machine(f"m{index}", taints=(dedicated,), system=True) for index in (1, 2, 3)]
+        machines = [replace(each, labels={**each.labels, MODE_LABEL: "system", "team": "shop"}) for each in machines]
         tolerates = (Toleration("dedicated", "Equal", "shop", "NoSchedule"),)
         before = state([pool()], machines, three_pods((3500, 3500, 3500), tolerations=tolerates))
         after, [result] = Pipeline([CheaperTypes(search_of(before, self.OFFERS))]).run(before)
         self.assertEqual((result.before, result.after), (438, 409))
         new = after.pools[1]
-        self.assertEqual(
-            (new.id, new.name, new.kind, new.system, new.split_from),
-            (f"new {APPS}", "apps", "new node pool", False, APPS),
-        )
+        self.assertEqual((new.id, new.name, new.kind, new.split_from), (f"new {APPS}", "apps", "new node pool", APPS))
         [added] = [each for each in after.machines if each.pool == new.id]
-        self.assertEqual(added.machine_type, D8S)
+        self.assertEqual((added.machine_type, added.rate, added.system), (D8S, Rate(0.36), False))
         self.assertEqual(
             (added.labels.get("team"), added.labels.get(MODE_LABEL), added.taints), ("shop", "user", (dedicated,))
         )
@@ -344,6 +338,25 @@ class MixTest(unittest.TestCase):
         kept = state([pool()], [aks_machine(f"m{index}") for index in (1, 2, 3)], emptied)
         after, [result] = Pipeline([CheaperTypes(search_of(kept, self.OFFERS))]).run(kept)
         self.assertEqual((result.before, result.after, after), (438, 438, kept))
+
+
+class SystemPoolTest(unittest.TestCase):
+    """An AKS pool in System mode, which keeps at least one machine."""
+
+    def test_the_machines_a_system_pool_moves_to_are_a_system_pools(self) -> None:
+        """Two D4s v5 at $0.20 become one D8s v5 at $0.30, which every step after keeps as the pool's one machine."""
+        machines = [machine(name, system=True) for name in ("m1", "m2")]
+        pods = [placed(api_pod(f"p-{index}", 1500, 4 * GIB), f"m{1 + index // 2}") for index in range(4)]
+        before = state([pool()], machines, pods)
+        after = CheaperTypes(search_of(before, [offer(D8S, 0.3, 8, 32)])).apply(before)
+        self.assertEqual([(each.machine_type, each.system) for each in after.machines], [(D8S, True)])
+
+    def test_a_system_pool_with_no_app_keeps_one_machine_of_the_cheaper_type(self) -> None:
+        """Two D4s v5 at $0.20 with nothing on them, $292, become one at $0.10, $73."""
+        before = state([pool()], [machine(name, system=True) for name in ("m1", "m2")], [])
+        after = CheaperTypes(search_of(before, [offer("Standard_D4as_v5", 0.1, 4, 16)])).apply(before)
+        self.assertEqual((month(before), month(after)), (292, 73))
+        self.assertEqual([each.system for each in after.machines], [True])
 
 
 class CoverTest(unittest.TestCase):
@@ -381,8 +394,8 @@ class SpotTest(unittest.TestCase):
 
     def test_a_spot_pool_is_compared_at_spot_prices(self) -> None:
         """Two D4s v5 at $0.08 on spot cost $117; one D8s v5 holds their pods for $44 at $0.06 on spot, not $219."""
-        spot = Pool("node pool spot", "spot", "node pool", False, (Line(TYPE, Capacity.SPOT, 0.08, ""),))
-        machines = [machine(name, pool=spot.id, capacity=Capacity.SPOT) for name in ("m1", "m2")]
+        spot = pool("spot")
+        machines = [machine(name, pool=spot.id, hourly=0.08, capacity=Capacity.SPOT) for name in ("m1", "m2")]
         pods = [placed(api_pod(f"p-{index}", 1500, 4 * GIB), f"m{1 + index // 2}", spot.id) for index in range(4)]
         before = state([spot], machines, pods)
         cluster = ClusterId(AZURE, "sub-one", REGION, "cluster-one")
@@ -399,8 +412,8 @@ class SpotTest(unittest.TestCase):
         }
         after, [result] = Pipeline([CheaperTypes(searches(cluster, planned, prices))]).run(before)
         self.assertEqual((result.before, result.after), (117, 44))
-        lines = [(line.machine_type, line.capacity, line.hourly) for line in after.pools[0].lines]
-        self.assertEqual(lines, [(TYPE, Capacity.SPOT, 0.08), (D8S, Capacity.SPOT, 0.06)])
+        found_machines = [(each.machine_type, each.capacity, each.rate) for each in after.machines]
+        self.assertEqual(found_machines, [(D8S, Capacity.SPOT, Rate(0.06))])
 
 
 # ---------------------------------------------------------------- speed
@@ -434,7 +447,7 @@ def type_offer(family: Tuple[str, int, float], size: int, generation: int) -> Of
     vcpus = VCPUS[size]
     room = {"cpu": vcpus * 1000 - 70 - 10 * vcpus, "memory": vcpus * ratio * GIB * 9 // 10, "pods": 110}
     hourly = round(vcpus * per_vcpu * (1 + 0.03 * generation), 4)
-    return Offer(f"{name}.{SIZES[size]}-g{generation}", "amd64", hourly, room, {})
+    return Offer(f"{name}.{SIZES[size]}-g{generation}", "amd64", Rate(hourly), room, {})
 
 
 def large_pool() -> Tuple[ClusterState, Dict[str, Search]]:
@@ -444,7 +457,6 @@ def large_pool() -> Tuple[ClusterState, Dict[str, Search]]:
     """
     zones = ("zone-a", "zone-b", "zone-c")
     today = type_offer(FAMILIES[5], 3, 0)
-    line = Line(today.machine_type, Capacity.REGULAR, today.hourly, "")
     machines = [
         machine(
             f"node-{index:03d}",
@@ -452,6 +464,7 @@ def large_pool() -> Tuple[ClusterState, Dict[str, Search]]:
             LARGE_POOL,
             machine_type=today.machine_type,
             allocatable=today.allocatable,
+            rate=today.rate,
         )
         for index in range(100)
     ]
@@ -461,7 +474,7 @@ def large_pool() -> Tuple[ClusterState, Dict[str, Search]]:
         workload = Workload("Deployment", "shop", f"app-{index % 30:02d}")
         source = api_pod(f"{workload.name}-{index:04d}", cpu, memory * MEBIBYTE, ("ReplicaSet", workload.name))
         pods.append(placed(source, machines[index % 100].name, LARGE_POOL, workload))
-    before = state([Pool(LARGE_POOL, "general", "NodePool", False, (line,))], machines, pods)
+    before = state([pool("general", "NodePool")], machines, pods)
     offers = [
         type_offer(family, size, generation)
         for generation in range(3)
@@ -491,4 +504,4 @@ class SpeedTest(unittest.TestCase):
         self.assertLessEqual(len(packings), 20)
         self.assertTrue(any(len(job.pods) < len(before.pods) for job in packings))
         self.assertLess(seconds, 60)
-        self.assertLess(cost(after), cost(before))
+        self.assertLess(month(after), month(before))

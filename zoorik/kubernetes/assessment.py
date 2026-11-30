@@ -3,8 +3,8 @@
 Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a pool whose
 type may change are read once, and each such pool's candidates are planned. Machines and candidates are priced at list
 prices, at spot for a pool on spot today, and at spot too for the quiet hours of step 6; the steps run on each cluster
-in order. A cluster that can't be read, a line that can't be priced, and a cluster whose usage or volumes can't be read
-or whose cheaper machine types or fewer copies can't be counted are named with the reason.
+in order. A cluster that can't be read, a machine that can't be priced, and a cluster whose usage or volumes can't be
+read or whose cheaper machine types or fewer copies can't be counted are named with the reason.
 """
 
 from collections import Counter
@@ -29,12 +29,15 @@ from zoorik.kubernetes.model import (
     ClusterResult,
     ClusterState,
     KubernetesResult,
-    Line,
+    LineKey,
     LineResult,
+    Machine,
     NotAssessed,
+    Rate,
+    line_of,
 )
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, line_cost
+from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, line_months
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Offer, Plan, Search, plans, searchable
 from zoorik.kubernetes.steps.fewer_copies import FewerCopies
 from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools
@@ -47,9 +50,9 @@ from zoorik.system.workers import parallel
 # How each cloud's lines name the scope its clusters are listed in.
 SCOPE_WORDS = {AZURE: "Subscription", AWS: "Region"}
 
-# What a line is priced by: its cloud, region, machine type and capacity.
+# What a machine is priced by: its cloud, region, machine type and capacity.
 PriceKey = Tuple[str, str, str, Capacity]
-# A line's hourly price, or why it has none.
+# A machine's hourly price, or why it has none.
 Price = Union[float, str]
 # A region's machine types are read once for each subscription or account: its cloud, account and region.
 RegionKey = Tuple[str, str, str]
@@ -224,16 +227,16 @@ def not_assessed_line(named: NotAssessed) -> str:
     return f"Cluster {named.name}{where}: not assessed, {named.reason}"
 
 
-def price_key(cluster: ClusterId, line: Line) -> Optional[PriceKey]:
-    """Give what a line is priced by; None for a line that can't have a price."""
-    if line.note or line.machine_type is None or line.capacity is None:
+def price_key(cluster: ClusterId, machine: Machine) -> Optional[PriceKey]:
+    """Give what a machine is priced by; None for one that can't have a price."""
+    if machine.note or machine.machine_type is None or machine.capacity is None:
         return None
-    return (cluster.cloud, cluster.region, line.machine_type, line.capacity)
+    return (cluster.cloud, cluster.region, machine.machine_type, machine.capacity)
 
 
 def price_keys(reading: Reading) -> Set[PriceKey]:
-    """Give what each of a cluster's lines that can have a price is priced by."""
-    keys = (price_key(reading.cluster, line) for pool in reading.collected.state.pools for line in pool.lines)
+    """Give what each of a cluster's machines that can have a price is priced by."""
+    keys = (price_key(reading.cluster, machine) for machine in reading.collected.state.machines)
     return {key for key in keys if key is not None}
 
 
@@ -264,17 +267,27 @@ def cluster_nodes(reading: Reading) -> ClusterNodes:
     )
 
 
+def rate(key: PriceKey, prices: Mapping[PriceKey, Price]) -> Union[Rate, str]:
+    """Give what a machine priced by key costs, a regular one with its type's spot price, or why it has no price."""
+    cloud, region, machine_type, capacity = key
+    price = prices[key]
+    if isinstance(price, str):
+        return price
+    spot = prices[(cloud, region, machine_type, Capacity.SPOT)]
+    return Rate(price, spot=None if capacity is Capacity.SPOT or isinstance(spot, str) else spot)
+
+
 def searches(cluster: ClusterId, planned: Mapping[str, Plan], prices: Mapping[PriceKey, Price]) -> Dict[str, Search]:
     """Give each planned pool's search: its candidates that have a price, at the price its machines are bought at."""
     found: Dict[str, Search] = {}
     for pool, plan in planned.items():
         offers = []
         for each in plan.candidates:
-            price = prices[(cluster.cloud, cluster.region, each.kind.name, plan.capacity)]
+            kind, room = each.kind, each.room
+            cost = rate((cluster.cloud, cluster.region, kind.name, plan.capacity), prices)
             # A candidate the price list has no price for can't be compared, so it is not offered.
-            if not isinstance(price, str):
-                kind, room = each.kind, each.room
-                offers.append(Offer(kind.name, kind.architecture, price, room.allocatable, room.attach))
+            if not isinstance(cost, str):
+                offers.append(Offer(kind.name, kind.architecture, cost, room.allocatable, room.attach))
         found[pool] = Search(tuple(offers), plan.zones, plan.capacity, plan.one_type)
     return found
 
@@ -288,51 +301,65 @@ def spot_prices(cluster: ClusterId, prices: Mapping[PriceKey, Price]) -> Dict[st
     }
 
 
-def priced(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Price]) -> ClusterState:
-    """Give the state with each line's hourly price, or why it has none."""
+def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Price]) -> ClusterState:
+    """Give the state with what each machine costs, or why it has no price."""
 
-    def line_priced(line: Line) -> Line:
-        key = price_key(cluster, line)
+    def with_rate(machine: Machine) -> Machine:
+        key = price_key(cluster, machine)
         if key is None:
-            return line
-        price = prices[key]
-        return replace(line, note=price) if isinstance(price, str) else replace(line, hourly=price)
+            return machine
+        cost = rate(key, prices)
+        return replace(machine, note=cost) if isinstance(cost, str) else replace(machine, rate=cost)
 
-    pools = tuple(replace(pool, lines=tuple(line_priced(line) for line in pool.lines)) for pool in state.pools)
-    return replace(state, pools=pools)
+    return replace(state, machines=tuple(map(with_rate, state.machines)))
 
 
-def line_results(today: ClusterState, after: ClusterState) -> Tuple[LineResult, ...]:
+def line_order(key: LineKey) -> Tuple[str, str, str]:
+    """Order lines by pool, machine type and capacity."""
+    pool, machine_type, capacity = key
+    return (pool, "" if machine_type is None else machine_type, "" if capacity is None else capacity.value)
+
+
+def spot_note(machine: Machine, spot_prices: Mapping[str, Price]) -> str:
+    """Say why a machine stays regular at quiet times though it could run spot; "" when it runs spot or can't."""
+    if machine.system or machine.rate is None or machine.machine_type is None or machine.capacity is Capacity.SPOT:
+        return ""
+    price = spot_prices[machine.machine_type]
+    return price if isinstance(price, str) else ""
+
+
+def line_results(today: ClusterState, after: ClusterState, spot_prices: Mapping[str, Price]) -> Tuple[LineResult, ...]:
     """Give each line's machines and cost a month, today and after the steps; an unpriced line costs nothing in both.
 
-    The lines are after's: today's, and those of the machine types and pools the steps add, with no machines today. A
-    line a step adds that a later step empties has no machines today or after, so it is left out; its machines at quiet
-    times are among those after.
+    A pool's lines of today come first, then those of the machine types the steps add. A line the steps add and empty
+    again has no machines today or after, so it is left out; its machines at quiet times are among those after.
     """
-    before, left, quiet = today.counts(), after.counts(), after.quiet_counts()
+    quiet_machines = after.times()[-1].machines
+    machines = {line_of(machine): machine for machine in (*after.machines, *today.machines)}
+    quiet_rates = {line_of(machine): machine.rate for machine in quiet_machines}
+    before, left = Counter(map(line_of, today.machines)), Counter(map(line_of, after.machines))
+    quiet = Counter(map(line_of, quiet_machines))
+    costs_today, costs_after = line_months(today), line_months(after)
     results: List[LineResult] = []
     for pool in after.pools:
-        for line in pool.lines:
-            key = (pool.id, line.machine_type, line.capacity)
-            machines_today, machines_after, machines_quiet = before.get(key, 0), left.get(key, 0), quiet.get(key, 0)
-            if machines_today == machines_after == 0:
-                continue
-            hourly = line.hourly
+        lines = [line for line in machines if line[0] == pool.id]
+        for line in sorted(lines, key=lambda each: (each not in before, line_order(each))):
+            machine, rate, quiet_rate = machines[line], machines[line].rate, quiet_rates.get(line)
             results.append(
                 LineResult(
                     pool=pool.name,
                     kind=pool.kind,
-                    machine_type=line.machine_type,
-                    capacity=None if line.capacity is None else line.capacity.value,
-                    hourly=hourly,
-                    note=line.note,
-                    today=machines_today,
-                    after=machines_after,
-                    quiet=machines_quiet,
-                    spot=line.spot,
-                    spot_note=line.spot_note,
-                    cost_today=0 if hourly is None else line_cost(machines_today, machines_today, hourly, None),
-                    cost_after=0 if hourly is None else line_cost(machines_after, machines_quiet, hourly, line.spot),
+                    machine_type=machine.machine_type,
+                    capacity=None if machine.capacity is None else machine.capacity.value,
+                    hourly=None if rate is None else rate.hourly,
+                    note=machine.note,
+                    today=before[line],
+                    after=left[line],
+                    quiet=quiet[line],
+                    spot=None if quiet_rate is None or quiet_rate == rate else quiet_rate.hourly,
+                    spot_note=spot_note(machine, spot_prices),
+                    cost_today=costs_today.get(line, 0),
+                    cost_after=costs_after.get(line, 0),
                 )
             )
     return tuple(results)
@@ -340,10 +367,8 @@ def line_results(today: ClusterState, after: ClusterState) -> Tuple[LineResult, 
 
 def app_results(after: ClusterState) -> Tuple[AppResult, ...]:
     """Give each app that runs fewer copies at quiet times, by namespace and name; none when no app does."""
-    if after.quiet is None:
-        return ()
     copies = Counter(pod.workload for pod in after.pods)
-    quiet = Counter(pod.workload for pod in after.quiet.pods)
+    quiet = Counter(pod.workload for pod in after.times()[-1].pods)
     apps = [
         AppResult(app.kind, app.namespace, app.name, number, quiet[app])
         for app, number in copies.items()
@@ -355,7 +380,7 @@ def app_results(after: ClusterState) -> Tuple[AppResult, ...]:
 def assess(reading: Reading, prices: Mapping[PriceKey, Price], planned: Planned) -> ClusterResult:
     """Price one cluster's machines and run the steps on it, step 3 on its planned pools."""
     snapshot = reading.source.snapshot
-    today = priced(reading.cluster, reading.collected.state, prices)
+    today = rated(reading.cluster, reading.collected.state, prices)
     cheaper = CheaperTypes({} if isinstance(planned, str) else searches(reading.cluster, planned, prices))
     pipeline = Pipeline(
         [
@@ -364,7 +389,7 @@ def assess(reading: Reading, prices: Mapping[PriceKey, Price], planned: Planned)
             cheaper,
             PackAcrossPools(),
             FewerCopies(snapshot.scaling),
-            Spot(spot_prices(reading.cluster, prices)),
+            Spot(),
         ]
     )
     after, steps = pipeline.run(today)
@@ -372,7 +397,7 @@ def assess(reading: Reading, prices: Mapping[PriceKey, Price], planned: Planned)
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)
     return ClusterResult(
         cluster=reading.cluster,
-        lines=line_results(today, after),
+        lines=line_results(today, after, spot_prices(reading.cluster, prices)),
         steps=steps,
         workloads=workload_results(today, after, shared),
         apps=app_results(after),

@@ -28,7 +28,7 @@
       "note": "",
       "pool": "burst",
       "quiet": 0,
-      "spot": 0.08,
+      "spot": null,
       "spot_note": "",
       "today": 1
      },
@@ -43,7 +43,7 @@
       "note": "",
       "pool": "apps-on-demand",
       "quiet": 0,
-      "spot": 0.04,
+      "spot": null,
       "spot_note": "",
       "today": 2
      },

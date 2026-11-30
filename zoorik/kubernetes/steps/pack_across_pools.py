@@ -3,7 +3,7 @@
 Each pool keeps the machine types step 3 left it. Besides its own machines, a pool may take new machines of each of its
 lines in each zone where it has that line, one for each pod that fits one: each has the labels and taints that the
 line's machines in that zone all share, and a name of its own. A pool on spot today takes pods only into room on its
-own machines, so it gains no machine. A pool with a line that has no price takes no part: its pods stay, and its
+own machines, so it gains no machine. A pool with a machine that has no price takes no part: its pods stay, and its
 machines take no pod.
 
 Machines open cheapest per share of the moving pods' demand first, a pool's own before new ones of the same rank. A pod
@@ -16,10 +16,10 @@ from dataclasses import replace
 from fractions import Fraction
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
-from zoorik.kubernetes.model import ClusterState, Machine, Pod, Pool
+from zoorik.kubernetes.model import ClusterState, Machine, Pod
 from zoorik.kubernetes.packing import Job, pack
 from zoorik.kubernetes.placement import HOSTNAME, Overhead, Placed, demand_of, empty_room, fits_machine, overheads
-from zoorik.kubernetes.steps import SHARED_ROW, cost, minimum
+from zoorik.kubernetes.steps import SHARED_ROW, minimum, month, priced_pools
 from zoorik.kubernetes.steps.spare_machines import fits_empty, per_share
 from zoorik.pricing.machines import Capacity
 
@@ -40,7 +40,7 @@ class PackAcrossPools:
     def apply(self, state: ClusterState) -> ClusterState:
         """Pack the moving pods across the priced pools; the state as it was when that saves nothing."""
         packed = across(state, grow=True)
-        return packed if packed is not None and cost(packed) < cost(state) else state
+        return packed if packed is not None and month(packed) < month(state) else state
 
 
 def across(state: ClusterState, *, grow: bool) -> Optional[ClusterState]:
@@ -48,9 +48,8 @@ def across(state: ClusterState, *, grow: bool) -> Optional[ClusterState]:
 
     Only with grow may a pool take new machines; without it the pods are packed onto the machines the pools have.
     """
-    pools = [pool for pool in state.pools if pool.priced]
-    ids = {pool.id for pool in pools}
-    machines = [machine for machine in state.machines if machine.pool in ids]
+    pools = [pool.id for pool in priced_pools(state)]
+    machines = [machine for machine in state.machines if machine.pool in pools]
     overhead = overheads(state)
     names = {machine.name for machine in machines}
     pods = [pod for pod in state.pods if pod.node in names and not pod.overhead]
@@ -60,9 +59,9 @@ def across(state: ClusterState, *, grow: bool) -> Optional[ClusterState]:
     opened = tuple(machine for machine in machines if machine.name in kept)
     own = [machine for machine in machines if machine.name not in kept]
     new = new_machines(machines, moving, overhead) if grow else []
-    candidates = ranked(pools, own, new, moving, overhead)
+    candidates = ranked(own, new, moving, overhead)
     by_name = {machine.name: machine for machine in state.machines}
-    others = tuple(machine for machine in state.machines if machine.pool not in ids)
+    others = tuple(machine for machine in state.machines if machine.pool not in pools)
     job = Job(
         pods=moving,
         fixed=tuple(
@@ -116,37 +115,30 @@ def named(machine: Machine, name: str) -> Machine:
 
 
 def ranked(
-    pools: Sequence[Pool],
     own: Sequence[Machine],
     new: Sequence[Machine],
     pods: Sequence[Pod],
     overhead: Mapping[str, Overhead],
 ) -> Tuple[Machine, ...]:
     """Order the pools' own machines and new ones cheapest first per share of the pods' demand, own first in a tie."""
-    hourly = {
-        (pool.id, line.machine_type, line.capacity): line.hourly
-        for pool in pools
-        for line in pool.lines
-        if line.hourly is not None
-    }
     demand = demand_of(pods)
 
     def key(item: Tuple[bool, Machine]) -> Tuple[int, Fraction, bool, str]:
         added, machine = item
-        price = hourly[(machine.pool, machine.machine_type, machine.capacity)]
-        last, share, name = per_share(machine, price, empty_room(machine, overhead[machine.pool]).free, demand)
+        last, share, name = per_share(machine, empty_room(machine, overhead[machine.pool]).free, demand)
         return (last, share, added, name)
 
     items = [*((False, machine) for machine in own), *((True, machine) for machine in new)]
     return tuple(machine for _, machine in sorted(items, key=key))
 
 
-def with_minimum(machines: Sequence[Machine], pools: Sequence[Pool], candidates: Sequence[Machine]) -> List[Machine]:
+def with_minimum(machines: Sequence[Machine], pools: Sequence[str], candidates: Sequence[Machine]) -> List[Machine]:
     """Give machines with each pool at the platform's minimum: a pool below it keeps its first candidates."""
     left = list(machines)
     for pool in pools:
-        short = minimum(pool) - sum(1 for machine in left if machine.pool == pool.id)
-        left.extend([machine for machine in candidates if machine.pool == pool.id][: max(0, short)])
+        unused = [machine for machine in candidates if machine.pool == pool]
+        short = minimum(unused) - sum(1 for machine in left if machine.pool == pool)
+        left.extend(unused[: max(0, short)])
     return left
 
 

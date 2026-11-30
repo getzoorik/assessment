@@ -25,7 +25,6 @@ from zoorik.kubernetes.allocatable import (
 )
 from zoorik.kubernetes.catalogue import AZURE_DISK, DATA_DISKS, EBS, SHARED, EniPods, MachineType, Slots, ebs_slots
 from zoorik.kubernetes.collect import NODE_GROUP
-from zoorik.kubernetes.model import Pool
 
 KIB = 1024
 D8S = "Standard_D8s_v5"
@@ -49,7 +48,7 @@ M6I_XLARGE: Figures = (
     {"cpu": 3920, "memory": 14804328 * KIB, "pods": 58},
 )
 EKS_KUBELET = "v1.30.4-eks-a737599"
-GROUP = Pool(f"{NODE_GROUP} general", "general", NODE_GROUP, False, ())
+GROUP = pool("general", NODE_GROUP)
 PREMIUM_DISK = PersistentVolume("pv", AZURE_DISK, "Premium_LRS", None, False)
 
 

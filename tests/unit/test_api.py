@@ -25,7 +25,7 @@ from zoorik.kubectl.api import Snapshot, snapshot
 from zoorik.kubectl.objects import AUTOSCALERS, CLAIMS, CSI_NODES, KINDS, LIMIT_RANGES, OPTIONAL_KINDS, VOLUMES, Json
 from zoorik.kubectl.usage import top_table, usage_of
 from zoorik.kubernetes.collect import collect
-from zoorik.kubernetes.model import ClusterId, ClusterRead, StepResult
+from zoorik.kubernetes.model import ClusterId, ClusterRead, Rate, StepResult
 from zoorik.kubernetes.steps import Pipeline
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spare_machines import SpareMachines
@@ -47,9 +47,9 @@ def read(objects: Mapping[str, Sequence[Json]], samples: Sequence[str], changes:
 def steps(cluster: Snapshot) -> List[StepResult]:
     """Run steps 1 and 2 on an AKS cluster whose machines are $0.20 an hour, $146 a month."""
     state = collect(ClusterId(AZURE, "sub-one", "westeurope", "cluster-one"), ClusterRead(cluster, {})).state
-    pools = tuple(replace(pool, lines=tuple(replace(line, hourly=0.2) for line in pool.lines)) for pool in state.pools)
+    machines = tuple(replace(machine, rate=Rate(0.2)) for machine in state.machines)
     pipeline = Pipeline([SmallerPods(cluster.usage.peaks, cluster.limit_ranges), SpareMachines()])
-    return list(pipeline.run(replace(state, pools=pools))[1])
+    return list(pipeline.run(replace(state, machines=machines))[1])
 
 
 class OptionalKindsTest(unittest.TestCase):

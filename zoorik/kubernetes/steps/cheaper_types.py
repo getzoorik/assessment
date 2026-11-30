@@ -2,8 +2,8 @@
 
 A candidate type has the pool's CPU architecture, doesn't burst, has no GPU, is offered to the subscription or account
 in every zone the pool uses, takes premium disks where the pool's pods use them and Ultra Disk where they use that,
-and on AKS has at least 2 vCPUs and 4 GiB. A pool keeps its types when it runs GPUs, when one of its lines has no
-price or its machines are bought two ways, and when a pod on it selects its machine type or requests a resource that
+and on AKS has at least 2 vCPUs and 4 GiB. A pool keeps its types when it runs GPUs, when one of its machines has
+no price or they are bought two ways, and when a pod on it selects its machine type or requests a resource that
 comes with the type, such as a GPU or hugepages.
 
 The search: each candidate gets a lower bound, its price times the machines the pool's pods need on their scarcest
@@ -25,13 +25,14 @@ from dataclasses import dataclass, replace
 from typing import AbstractSet, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from zoorik.cloud.keys import AZURE
+from zoorik.format import half_up
 from zoorik.kubectl.objects import HostPort, PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.allocatable import EPHEMERAL_STORAGE, ClusterNodes, TypeRoom, machine_model
 from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType
 from zoorik.kubernetes.collect import AGENT_POOL, AGENT_POOL_LABEL, MODE_LABEL, NODE_GROUP, NODE_GROUP_LABEL, TYPE_LABEL
-from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Line, Machine, Pod, Pool, Resources
+from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Machine, Pod, Pool, Rate, Resources
 from zoorik.kubernetes.packing import Job, largest_share, pack
 from zoorik.kubernetes.placement import (
     ARCH_LABEL,
@@ -49,7 +50,7 @@ from zoorik.kubernetes.placement import (
     type_label,
     volumes_reach,
 )
-from zoorik.kubernetes.steps import line_cost, minimum
+from zoorik.kubernetes.steps import minimum, priced_pools
 from zoorik.pricing.machines import Capacity
 
 ROW = "cheaper machine types"
@@ -150,21 +151,21 @@ def plain(pod: Pod) -> bool:
     return all(resource in PLAIN_RESOURCES for resource, amount in pod.request.items() if amount > 0)
 
 
-def bought(pool: Pool) -> Optional[Capacity]:
-    """Give the one way a pool's machines are bought; None when a line can't be priced or they're bought two ways."""
-    capacities = {None if line.note or line.machine_type is None else line.capacity for line in pool.lines}
+def bought(machines: Sequence[Machine]) -> Optional[Capacity]:
+    """Give the one way a pool's machines are bought; None when one can't be priced or they're bought two ways."""
+    capacities = {None if each.note or each.machine_type is None else each.capacity for each in machines}
     return capacities.pop() if len(capacities) == 1 else None
 
 
 def searchable(state: ClusterState) -> Tuple[Searchable, ...]:
     """Give the pools whose machine type may change, as far as the cluster alone tells.
 
-    Each of a pool's lines must be one the price list may price, all bought one way, and no pod on its machines may
-    select its machine type or request a resource beyond CPU, memory, a pod slot and ephemeral storage.
+    Each of a pool's machines must be one the price list may price, all bought one way, and no pod on them may select
+    its machine type or request a resource beyond CPU, memory, a pod slot and ephemeral storage.
     """
     found = []
     for pool in state.pools:
-        capacity = bought(pool)
+        capacity = bought(pool_machines(state, pool))
         if capacity is not None and all(plain(pod) and not selects_type(pod.source) for pod in pool_pods(state, pool)):
             found.append(Searchable(pool, capacity))
     return tuple(found)
@@ -238,20 +239,17 @@ def zones_of(state: ClusterState, pool: Pool) -> Tuple[Zone, ...]:
     return tuple(zones)
 
 
-def runs_gpus(pool: Pool, types: Mapping[str, MachineType]) -> bool:
-    """Tell whether one of the pool's machine types has GPUs; a type the region's list lacks is the model's to name."""
-    for line in pool.lines:
-        kind = types.get("" if line.machine_type is None else line.machine_type.lower())
-        if kind is not None and kind.gpu:
-            return True
-    return False
+def runs_gpus(machines: Sequence[Machine], types: Mapping[str, MachineType]) -> bool:
+    """Tell whether a pool's machine type has GPUs; a type the region's list lacks is the model's to name."""
+    names = {each.machine_type.lower() for each in machines if each.machine_type is not None}
+    return any(name in types and types[name].gpu for name in names)
 
 
 def plans(
     cluster: ClusterNodes, pools: Sequence[Searchable], types: Mapping[str, MachineType]
 ) -> Union[Dict[str, Plan], str]:
     """Give each pool's candidates, or why the cluster's nodes leave the model untrusted; GPU pools keep their type."""
-    kept = [each for each in pools if not runs_gpus(each.pool, types)]
+    kept = [each for each in pools if not runs_gpus(pool_machines(cluster.state, each.pool), types)]
     if not kept:
         return {}
     model = machine_model(cluster, [each.pool for each in kept], types)
@@ -277,11 +275,11 @@ def plans(
 
 @dataclass(frozen=True)
 class Offer:
-    """A candidate with its hourly price: a machine type step 3 may move a pool to, and what it gives pods."""
+    """A candidate with its price: a machine type step 3 may move a pool to, what it costs and what it gives pods."""
 
     machine_type: str
     architecture: str
-    hourly: float
+    rate: Rate
     allocatable: Resources
     attach: Mapping[str, int]
 
@@ -335,12 +333,12 @@ class CheaperTypes:
 
     def apply(self, state: ClusterState) -> ClusterState:
         """Search each priced pool with offers in turn, by pool id."""
-        for pool in sorted(state.pools, key=lambda each: each.id):
+        for pool in sorted(priced_pools(state), key=lambda each: each.id):
             search = self._searches.get(pool.id)
-            if search is not None and search.offers and pool.priced:
+            if search is not None and search.offers:
                 outcome = PoolSearch(state, pool, search).best()
                 if outcome is not None:
-                    state = applied(state, pool, search, outcome)
+                    state = applied(state, pool, outcome)
         return state
 
 
@@ -352,7 +350,7 @@ def covers(offer: Offer, other: Offer) -> bool:
     """
     return (
         offer.architecture == other.architecture
-        and offer.hourly <= other.hourly
+        and offer.rate.month <= other.rate.month
         and all(offer.allocatable.get(key, 0) >= amount for key, amount in other.allocatable.items())
         and all(driver in other.attach and other.attach[driver] <= limit for driver, limit in offer.attach.items())
     )
@@ -440,10 +438,11 @@ class PoolSearch:
                 self._rooms[offer.machine_type] = room
                 offers.append(offer)
         self._offers = tuple(offers)
-        self._prices: Dict[Optional[str], float] = {
-            line.machine_type: line.hourly for line in pool.lines if line.hourly is not None
+        self._minimum = minimum(machines)
+        self._rates: Dict[Optional[str], Rate] = {
+            machine.machine_type: machine.rate for machine in machines if machine.rate is not None
         }
-        self._prices.update({offer.machine_type: offer.hourly for offer in search.offers})
+        self._rates.update({offer.machine_type: offer.rate for offer in search.offers})
         self._accepts: Dict[Tuple[str, str], Dict[str, FrozenSet[str]]] = {}
         self._misfits: Dict[Tuple[str, str], FrozenSet[str]] = {}
         self._packings = 0
@@ -465,7 +464,7 @@ class PoolSearch:
 
     def cost(self, counts: Counts) -> int:
         """Give what machines counted by pool and type cost a month, each pool's type a line."""
-        return sum(line_cost(number, number, self._prices[kind], None) for (_, kind), number in counts.items())
+        return sum(half_up(number * self._rates[kind].month) for (_, kind), number in counts.items())
 
     # -------------------------------------------------------- both searches
 
@@ -509,10 +508,10 @@ class PoolSearch:
             if needed is not None:
                 target = self._target(offer, types)
                 if target == self._pool.id:
-                    needed = max(needed, minimum(self._pool) - in_pool)
+                    needed = max(needed, self._minimum - in_pool)
                 key = (target, offer.machine_type)
                 lower = self.cost({**kept, key: kept.get(key, 0) + needed})
-                ranked.append((lower, offer.hourly, offer.machine_type, offer, target))
+                ranked.append((lower, offer.rate.month, offer.machine_type, offer, target))
         return ranked
 
     def _pack(self, offer: Offer, target: str, split: Split) -> Optional[Outcome]:
@@ -537,11 +536,11 @@ class PoolSearch:
 
     def _with_minimum(self, machines: Tuple[Machine, ...], offer: Offer) -> Tuple[Machine, ...]:
         """Give machines with the platform's minimum in the pool: any machine missing is one of the offer's."""
-        missing = minimum(self._pool) - sum(1 for machine in machines if machine.pool == self._pool.id)
+        missing = self._minimum - sum(1 for machine in machines if machine.pool == self._pool.id)
         if missing <= 0:
             return machines
         names = {machine.name for machine in machines}
-        first = {self._search.zones[0].name: minimum(self._pool)}
+        first = {self._search.zones[0].name: self._minimum}
         spare = [machine for machine in self._machines(offer, self._pool.id, first) if machine.name not in names]
         return (*machines, *spare[:missing])
 
@@ -667,6 +666,9 @@ class PoolSearch:
                         taints=zone.taints,
                         allocatable=offer.allocatable,
                         attach=offer.attach,
+                        # A new pool runs in User mode.
+                        system=self._minimum > 0 and target == self._pool.id,
+                        rate=offer.rate,
                     )
                 )
         return tuple(made)
@@ -675,28 +677,15 @@ class PoolSearch:
 # ---------------------------------------------------------------- the state the step leaves
 
 
-def applied(state: ClusterState, pool: Pool, search: Search, outcome: Outcome) -> ClusterState:
+def applied(state: ClusterState, pool: Pool, outcome: Outcome) -> ClusterState:
     """Give the state with the pool's machines and pods as the outcome has them, a new pool added beside it."""
-    new_id = f"{NEW} {pool.id}"
-    hourly = {offer.machine_type: offer.hourly for offer in search.offers}
-    lines: Dict[str, List[Line]] = {pool.id: list(pool.lines), new_id: []}
-    for machine in outcome.machines:
-        known = {line.machine_type for line in lines[machine.pool]}
-        if machine.machine_type is not None and machine.machine_type not in known:
-            lines[machine.pool].append(Line(machine.machine_type, search.capacity, hourly[machine.machine_type], ""))
-    pools: List[Pool] = []
-    for each in state.pools:
-        if each.id != pool.id:
-            pools.append(each)
-            continue
-        pools.append(replace(pool, lines=tuple(lines[pool.id])))
-        if lines[new_id]:
-            pools.append(Pool(new_id, pool.name, f"{NEW} {pool.kind}", False, tuple(lines[new_id]), pool.id))
+    new = Pool(f"{NEW} {pool.id}", pool.name, f"{NEW} {pool.kind}", split_from=pool.id)
+    beside = (new,) if any(machine.pool == new.id for machine in outcome.machines) else ()
     machines = (*(machine for machine in state.machines if machine.pool != pool.id), *outcome.machines)
     by_name = {machine.name: machine for machine in outcome.machines}
     where = outcome.where
     return ClusterState(
-        tuple(pools),
+        tuple(each for old in state.pools for each in ((old, *beside) if old.id == pool.id else (old,))),
         tuple(sorted(machines, key=lambda machine: machine.name)),
         tuple(
             replace(pod, node=where[pod.key], pool=by_name[where[pod.key]].pool) if pod.key in where else pod

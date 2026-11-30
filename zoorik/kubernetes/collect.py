@@ -24,7 +24,6 @@ from zoorik.kubernetes.model import (
     ClusterId,
     ClusterRead,
     ClusterState,
-    Line,
     LineKey,
     Machine,
     Pod,
@@ -240,12 +239,6 @@ def line_note(membership: Membership, machine_type: Optional[str], oses: Sequenc
     return ""
 
 
-def line_order(key: LineKey) -> Tuple[str, str, str]:
-    """Order lines by pool, machine type and capacity."""
-    pool, machine_type, capacity = key
-    return (pool, "" if machine_type is None else machine_type, "" if capacity is None else capacity.value)
-
-
 def attach_counts(csi_nodes: Sequence[CsiNode]) -> Dict[str, Dict[str, int]]:
     """Give how many volumes each CSI driver that gives a count can attach to each node, by the node's name."""
     return {
@@ -254,10 +247,7 @@ def attach_counts(csi_nodes: Sequence[CsiNode]) -> Dict[str, Dict[str, int]]:
 
 
 def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Machine, ...], Tuple[Pool, ...]]:
-    """Give the cluster's machines and their pools, each pool's lines by machine type and capacity.
-
-    A pool is a system pool when any of its machines says so.
-    """
+    """Give the cluster's machines and their pools; a pool is a system pool when any of its machines says so."""
     memberships = Memberships(cluster.cloud, read)
     lines: Dict[LineKey, List[Tuple[Node, Membership]]] = {}
     for node in read.snapshot.nodes:
@@ -268,13 +258,11 @@ def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Mac
     system = {each.pool for members in lines.values() for _, each in members if each.system}
     attach = attach_counts(read.snapshot.storage.csi_nodes)
     machines: List[Machine] = []
-    pools: Dict[str, Tuple[Membership, List[Line]]] = {}
-    for key in sorted(lines, key=line_order):
-        pool, machine_type, capacity = key
-        members = lines[key]
+    pools: Dict[str, Pool] = {}
+    for (pool, machine_type, capacity), members in lines.items():
         membership = members[0][1]
         note = line_note(membership, machine_type, [node.labels.get(OS_LABEL) for node, _ in members])
-        pools.setdefault(pool, (membership, []))[1].append(Line(machine_type, capacity, None, note))
+        pools.setdefault(pool, Pool(pool, membership.name, membership.kind))
         shared = type_labels([node.labels for node, _ in members])
         machines.extend(
             Machine(
@@ -287,16 +275,13 @@ def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Mac
                 taints=node.taints,
                 allocatable=node.allocatable,
                 attach=attach.get(node.name, {}),
+                system=pool in system,
+                note=note,
             )
             for node, _ in members
         )
-    return (
-        tuple(sorted(machines, key=lambda machine: machine.name)),
-        tuple(
-            Pool(pool, membership.name, membership.kind, pool in system, tuple(pool_lines))
-            for pool, (membership, pool_lines) in sorted(pools.items())
-        ),
-    )
+    by_name = sorted(machines, key=lambda machine: machine.name)
+    return tuple(by_name), tuple(pools[pool] for pool in sorted(pools))
 
 
 def workload_of(pod: ApiPod, owners: Mapping[Tuple[str, str, str], OwnerRef]) -> Workload:

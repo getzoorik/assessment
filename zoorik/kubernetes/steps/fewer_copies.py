@@ -13,8 +13,8 @@ from typing import Dict, List, Sequence, Set, Tuple
 
 from zoorik.kubectl.api import Scaling
 from zoorik.kubectl.objects import ADDON_MODE, Autoscaler
-from zoorik.kubernetes.model import ClusterState, Pod, QuietHours, Workload
-from zoorik.kubernetes.steps import cost
+from zoorik.kubernetes.model import ClusterState, Phase, Pod, Workload
+from zoorik.kubernetes.steps import QUIET_HOURS, month
 from zoorik.kubernetes.steps.pack_across_pools import across
 from zoorik.kubernetes.steps.smaller_pods import RECONCILE
 
@@ -48,8 +48,8 @@ class FewerCopies:
         packed = across(replace(state, pods=running), grow=False)
         if packed is None:
             return state
-        quiet = replace(state, quiet=QuietHours(packed.machines, packed.pods))
-        return quiet if cost(quiet) < cost(state) else state
+        quiet = replace(state, phases=(Phase(QUIET_HOURS, packed.machines, packed.pods),))
+        return quiet if month(quiet) < month(state) else state
 
 
 def quiet_pods(pods: Sequence[Pod], autoscalers: Sequence[Autoscaler]) -> Tuple[Pod, ...]:

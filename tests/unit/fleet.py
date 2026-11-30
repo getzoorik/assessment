@@ -1,7 +1,7 @@
 """Made-up clusters for the steps' tests: pods, machines, pools and states built from a few round values.
 
-Requests are in scheduler units: CPU in millicores, memory in bytes. A machine is 4 cores, 16 GiB and 110 pod slots
-unless a test says otherwise, and every machine and pod runs Linux on amd64.
+Requests are in scheduler units: CPU in millicores, memory in bytes. A machine is 4 cores, 16 GiB and 110 pod slots at
+$0.20 an hour, $146 a month, unless a test says otherwise, and every machine and pod runs Linux on amd64.
 """
 
 from dataclasses import replace
@@ -10,7 +10,7 @@ from typing import Any, Mapping, Optional, Sequence, Tuple
 from zoorik.kubectl.objects import Container, NodeSelectorTerm, OwnerRef, PersistentVolume, Requirement, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import MEBIBYTE, ContainerKey, Peak
-from zoorik.kubernetes.model import ClusterState, Line, Machine, Pod, Pool, Workload
+from zoorik.kubernetes.model import ClusterState, Machine, Pod, Pool, Rate, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL, pod_request, requests_of
 from zoorik.pricing.machines import Capacity
 
@@ -87,9 +87,13 @@ def machine(
     zone: str = "zone-1",
     pool: str = APPS,
     labels: Optional[Mapping[str, str]] = None,
+    hourly: Optional[float] = 0.2,
     **changes: Any,
 ) -> Machine:
-    """Make a machine of pool in zone: 4 cores, 16 GiB and 110 pod slots, with hostname, zone, OS and arch labels."""
+    """Make a machine of pool in zone: 4 cores, 16 GiB and 110 pod slots, with hostname, zone, OS and arch labels.
+
+    It costs hourly, with no spot price, or has no price.
+    """
     own = {HOSTNAME: name, ZONE_LABEL: zone, OS_LABEL: "linux", ARCH_LABEL: "amd64"}
     made = Machine(
         name=name,
@@ -101,13 +105,15 @@ def machine(
         taints=(),
         allocatable={"cpu": 4000, "memory": 16 * GIB, "pods": 110},
         attach={},
+        system=False,
+        rate=None if hourly is None else Rate(hourly),
     )
     return replace(made, **changes)
 
 
-def pool(name: str = "apps", hourly: Optional[float] = 0.2, system: bool = False, note: str = "") -> Pool:
-    """Make a node pool with one line of the default type at its regular hourly price, or with none and a note."""
-    return Pool(f"node pool {name}", name, "node pool", system, (Line(TYPE, Capacity.REGULAR, hourly, note),))
+def pool(name: str = "apps", kind: str = "node pool") -> Pool:
+    """Make a pool, an AKS node pool unless kind says otherwise."""
+    return Pool(f"{kind} {name}", name, kind)
 
 
 def state(pools: Sequence[Pool], machines: Sequence[Machine], pods: Sequence[Pod]) -> ClusterState:

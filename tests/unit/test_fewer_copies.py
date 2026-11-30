@@ -4,12 +4,12 @@ import unittest
 from dataclasses import replace
 from typing import Dict, Optional, Tuple
 
-from tests.unit.fleet import APPS, GIB, NAMESPACE, api_pod, machine, placed, pool, state
+from tests.unit.fleet import APPS, GIB, NAMESPACE, TYPE, api_pod, machine, placed, pool, state
 from zoorik.kubectl.api import Scaling
 from zoorik.kubectl.objects import ADDON_MODE, Autoscaler
 from zoorik.kubernetes.assessment import app_results, line_results
 from zoorik.kubernetes.model import AppResult, ClusterState, Workload
-from zoorik.kubernetes.steps import Pipeline, cost
+from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps.fewer_copies import ASSUMPTION, ROW, FewerCopies
 from zoorik.kubernetes.steps.smaller_pods import RECONCILE
 
@@ -39,8 +39,8 @@ def app(
 
 def quiet_copies(after: ClusterState) -> Tuple[int, int]:
     """Count the machines and the pods at quiet times."""
-    assert after.quiet is not None
-    return len(after.quiet.machines), len(after.quiet.pods)
+    [quiet] = after.phases
+    return len(quiet.machines), len(quiet.pods)
 
 
 class WorkedFigureTest(unittest.TestCase):
@@ -56,11 +56,11 @@ class WorkedFigureTest(unittest.TestCase):
         figures = [(each.name, each.row, each.assumption, each.before, each.after, each.saving) for each in results]
         self.assertEqual(figures, [("Fewer copies at quiet times", ROW, ASSUMPTION, 292, 219, 73)])
         self.assertEqual((after.machines, after.pods), (today.machines, today.pods))
-        self.assertEqual(quiet_copies(after), (1, 2))
+        self.assertEqual((quiet_copies(after), after.phases[0].hours), ((1, 2), 84))
         self.assertEqual(app_results(after), (AppResult("Deployment", NAMESPACE, "web", 4, 2),))
         lines = [
             (each.today, each.after, each.quiet, each.cost_today, each.cost_after)
-            for each in line_results(today, after)
+            for each in line_results(today, after, {TYPE: 0.08})
         ]
         self.assertEqual(lines, [(2, 2, 1, 292, 219)])
         self.assertEqual(
@@ -77,8 +77,7 @@ class WorkedFigureTest(unittest.TestCase):
     def test_the_copies_kept_are_the_first_by_name(self) -> None:
         """The copies that run at quiet times are the app's first two pods by namespace and name."""
         after = FewerCopies(NOTHING).apply(app(4))
-        assert after.quiet is not None
-        self.assertEqual(sorted(pod.source.name for pod in after.quiet.pods), ["web-0", "web-1"])
+        self.assertEqual(sorted(pod.source.name for pod in after.phases[0].pods), ["web-0", "web-1"])
 
 
 class StaysTest(unittest.TestCase):
@@ -132,18 +131,16 @@ class PoolsTest(unittest.TestCase):
     def test_no_pool_grows_at_quiet_times(self) -> None:
         """A cheaper pool with no machines gets none: the 2 copies left stay on one of the app's own machines."""
         today = app(4)
-        before = state([*today.pools, pool("cheap", 0.1)], today.machines, today.pods)
+        before = state([*today.pools, pool("cheap")], today.machines, today.pods)
         after = FewerCopies(NOTHING).apply(before)
-        assert after.quiet is not None
-        self.assertEqual({each.pool for each in after.quiet.machines}, {APPS})
-        self.assertEqual(len(after.quiet.machines), 1)
+        self.assertEqual([each.pool for each in after.phases[0].machines], [APPS])
 
     def test_a_system_pool_keeps_one_machine_at_quiet_times(self) -> None:
         """An AKS system pool's 4 copies drop to 2 on one machine, and it keeps that one."""
-        system = pool("system", system=True)
+        system = pool("system")
         today = app(4)
-        machines = [replace(each, pool=system.id) for each in today.machines]
+        machines = [replace(each, pool=system.id, system=True) for each in today.machines]
         pods = [replace(each, pool=system.id) for each in today.pods]
         after = FewerCopies(NOTHING).apply(state([system], machines, pods))
         self.assertEqual(quiet_copies(after), (1, 2))
-        self.assertEqual(cost(after), 219)
+        self.assertEqual(month(after), 219)

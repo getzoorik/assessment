@@ -22,6 +22,7 @@ from zoorik.kubectl.objects import (
 )
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import ContainerKey, Peak, Usage
+from zoorik.kubernetes.assessment import line_order
 from zoorik.kubernetes.collect import (
     LOCAL_VOLUME,
     NAMESPACES_BY_LABEL,
@@ -31,7 +32,7 @@ from zoorik.kubernetes.collect import (
     collect,
     unmarked,
 )
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Workload
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Rate, Workload, line_of
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.steps import Pipeline, Step
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
@@ -54,8 +55,8 @@ def node(name: str, labels: Mapping[str, str], provider_id: Optional[str] = None
 
 def figures(state: ClusterState, *steps: Step) -> List[Tuple[int, int]]:
     """Run steps on a state of machines at $0.20 an hour, $146 a month, and give each step's cost before and after."""
-    pools = tuple(replace(pool, lines=tuple(replace(line, hourly=0.2) for line in pool.lines)) for pool in state.pools)
-    return [(step.before, step.after) for step in Pipeline(steps).run(replace(state, pools=pools))[1]]
+    machines = tuple(replace(machine, rate=Rate(0.2)) for machine in state.machines)
+    return [(step.before, step.after) for step in Pipeline(steps).run(replace(state, machines=machines))[1]]
 
 
 def snapshot(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> Snapshot:
@@ -126,10 +127,17 @@ def karpenter(pool: str, capacity: Optional[str], **reservation: str) -> Dict[st
 
 
 def lines(collected: Collected) -> List[Tuple[str, Optional[str], Optional[Capacity], str]]:
-    """Give each line: its pool, machine type, capacity and note."""
-    return [
-        (pool.id, line.machine_type, line.capacity, line.note) for pool in collected.state.pools for line in pool.lines
-    ]
+    """Give each line, in order: its pool, machine type, capacity and note."""
+    machines = sorted(collected.state.machines, key=lambda each: line_order(line_of(each)))
+    return list(dict.fromkeys((*line_of(machine), machine.note) for machine in machines))
+
+
+def system(collected: Collected) -> Dict[str, List[bool]]:
+    """Tell which of each pool's machines are a system pool's, by pool id."""
+    found: Dict[str, List[bool]] = {}
+    for machine in collected.state.machines:
+        found.setdefault(machine.pool, []).append(machine.system)
+    return found
 
 
 class PoolsTest(unittest.TestCase):
@@ -149,13 +157,22 @@ class PoolsTest(unittest.TestCase):
         ]
         collected = collect(AKS_CLUSTER, aks_read(nodes))
         self.assertEqual(
-            [(pool.id, pool.name, pool.kind, pool.system) for pool in collected.state.pools],
+            [(pool.id, pool.name, pool.kind) for pool in collected.state.pools],
             [
-                ("node pool bare", "bare", "node pool", False),
-                ("node pool spot", "spot", "node pool", False),
-                ("node pool system", "system", "node pool", True),
-                ("node pool web", "web", "node pool", False),
+                ("node pool bare", "bare", "node pool"),
+                ("node pool spot", "spot", "node pool"),
+                ("node pool system", "system", "node pool"),
+                ("node pool web", "web", "node pool"),
             ],
+        )
+        self.assertEqual(
+            system(collected),
+            {
+                "node pool bare": [False],
+                "node pool spot": [False],
+                "node pool system": [True, True],
+                "node pool web": [False],
+            },
         )
         self.assertEqual(
             lines(collected),
@@ -173,8 +190,9 @@ class PoolsTest(unittest.TestCase):
             node("aks-system-0", {**self.labels("system"), TYPE_LABEL: "m5.large"}),
             node("aks-system-1", self.labels("system", mode="system")),
         ]
-        [pool] = collect(AKS_CLUSTER, aks_read(nodes)).state.pools
-        self.assertEqual(([line.machine_type for line in pool.lines], pool.system), (["m5.large", "m5.xlarge"], True))
+        collected = collect(AKS_CLUSTER, aks_read(nodes))
+        self.assertEqual([line[1] for line in lines(collected)], ["m5.large", "m5.xlarge"])
+        self.assertEqual(system(collected), {"node pool system": [True, True]})
 
     def test_machines_of_node_auto_provisioning_are_in_their_node_pools(self) -> None:
         """They carry the agent pool aksmanagedap too, which gets none of them.
@@ -199,7 +217,7 @@ class PoolsTest(unittest.TestCase):
                 ("node pool system", "m5.xlarge", Capacity.REGULAR, ""),
             ],
         )
-        self.assertEqual([pool.system for pool in collected.state.pools], [False, False, False, True])
+        self.assertEqual([each.pool for each in collected.state.machines if each.system], ["node pool system"])
         zones = {machine.name: machine.zone for machine in collected.state.machines}
         self.assertEqual(
             (zones["aks-aksmanagedap-default-1"], zones["aks-aksmanagedap-default-2"]), ("westeurope-1", "0")
@@ -326,7 +344,7 @@ class PoolsTest(unittest.TestCase):
             [note for _, _, _, note in lines(collected)],
             ["its nodes don't name their machine type", "only Linux machines are priced"],
         )
-        self.assertFalse(any(pool.priced for pool in collected.state.pools))
+        self.assertEqual([machine.rate for machine in collected.state.machines], [None, None])
 
     def test_a_machine_has_its_zone_type_labels_and_attach_limits(self) -> None:
         """The zone and labels come from the node; the attach limits from its CSINode's drivers that give one."""

@@ -1,27 +1,29 @@
 """The Kubernetes part's values: each cluster as the steps see it, and what the part found on it.
 
-A cluster's state is its pools, the machines of each pool, and the pods on those machines, and, once apps run fewer
-copies at quiet times, the machines and pods of those hours. Each pool's machines come in lines: machines of one type,
-bought one way, at one price. Requests are in scheduler units: CPU in millicores, memory and every other resource in
-whole units, and one pod slot under "pods".
+A cluster's state is its pools, the machines of each pool with what each costs, the pods on those machines, and the
+phases: the hours of the week that other machines run in. A line is a pool's machines of one type bought one way, which
+is how costs are rounded and reported. Requests are in scheduler units: CPU in millicores, memory and every other
+resource in whole units, and one pod slot under "pods".
 """
 
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Sequence, Tuple, Union
+from typing import Mapping, Optional, Tuple, Union
 
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import HOURS_PER_MONTH, Capacity
 
 MEMORY = "memory"
 PODS = "pods"
 DAEMON_SET = "DaemonSet"
+# The hours of a week.
+WEEK = 168
 
 # A resource list, such as a pod's request, in scheduler units.
 Resources = Mapping[str, int]
-# A line's machines are counted by pool id, machine type and capacity.
+# A line: a pool's id, a machine type and how it is bought.
 LineKey = Tuple[str, Optional[str], Optional[Capacity]]
 
 
@@ -46,49 +48,43 @@ class ClusterRead:
 
 
 @dataclass(frozen=True)
-class Line:
-    """A pool's machines of one type bought one way, and their hourly price, or why they have none."""
+class Rate:
+    """What a machine costs: its price and its fee an hour, its own disk a month, and the spot price it may run at."""
 
-    # None when the nodes don't name their machine type.
-    machine_type: Optional[str]
-    # None when the run can't tell how the machines are bought.
-    capacity: Optional[Capacity]
-    # The hourly list price, at spot for machines on spot; None when there is none, with the reason in note.
-    hourly: Optional[float]
-    note: str
-    # The hourly spot price its machines are counted at during quiet times; None while they stay at hourly.
+    # The list price; the spot price for a machine bought on spot.
+    hourly: float
+    fee: float = 0.0
+    disk: float = 0.0
+    # None for a machine on spot, and for a type with no spot price.
     spot: Optional[float] = None
-    # Why its machines stay at hourly during quiet times though they could run spot, such as no spot price.
-    spot_note: str = ""
+
+    @property
+    def month(self) -> float:
+        """Give what a machine that runs every hour costs a month."""
+        return HOURS_PER_MONTH * (self.hourly + self.fee) + self.disk
 
 
 @dataclass(frozen=True)
 class Pool:
-    """A pool of machines, by the provisioner that runs it: its kind and name, and its lines."""
+    """A pool of machines, by the provisioner that runs it: its kind and name."""
 
     # Unique in its cluster: its kind and its name.
     id: str
     name: str
     kind: str
-    # An AKS pool in System mode, which keeps at least one machine.
-    system: bool
-    lines: Tuple[Line, ...]
     # A pool a step adds beside another for a second machine type names that pool, whose DaemonSets it runs.
     split_from: Optional[str] = None
-
-    @property
-    def priced(self) -> bool:
-        """Tell whether every line of the pool has a price; a pool that doesn't takes no part in the steps."""
-        return all(line.hourly is not None for line in self.lines)
 
 
 @dataclass(frozen=True)
 class Machine:
-    """A machine of a pool: where it is, its labels and taints, and what it holds."""
+    """A machine of a pool: where it is, its labels and taints, what it holds, and what it costs."""
 
     name: str
     pool: str
+    # None when its node doesn't name its machine type.
     machine_type: Optional[str]
+    # None when the run can't tell how it is bought.
     capacity: Optional[Capacity]
     # Its zone label; "" for a machine in no zone.
     zone: str
@@ -98,6 +94,11 @@ class Machine:
     allocatable: Resources
     # How many volumes of each CSI driver that limits them it takes.
     attach: Mapping[str, int]
+    # A machine of an AKS pool in System mode, which keeps at least one.
+    system: bool
+    # None when it has no price, with the reason in note; it counts in no total.
+    rate: Optional[Rate] = None
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -143,21 +144,19 @@ class Pod:
         return self.workload.kind == DAEMON_SET or self.source.static
 
 
-@dataclass(frozen=True)
-class QuietHours:
-    """The machines that run at quiet times, 12 hours a day, and the pods on them, with apps at fewer copies."""
+def line_of(machine: Machine) -> LineKey:
+    """Give the line a machine is in."""
+    return (machine.pool, machine.machine_type, machine.capacity)
 
+
+@dataclass(frozen=True)
+class Phase:
+    """Hours of the week, and the machines that run and the pods on them in those hours."""
+
+    # Of the week's.
+    hours: int
     machines: Tuple[Machine, ...]
     pods: Tuple[Pod, ...]
-
-
-def counted(machines: Sequence[Machine]) -> Dict[LineKey, int]:
-    """Count machines by line: pool id, machine type and capacity."""
-    counts: Dict[LineKey, int] = {}
-    for machine in machines:
-        key = (machine.pool, machine.machine_type, machine.capacity)
-        counts[key] = counts.get(key, 0) + 1
-    return counts
 
 
 @dataclass(frozen=True)
@@ -167,16 +166,13 @@ class ClusterState:
     pools: Tuple[Pool, ...]
     machines: Tuple[Machine, ...]
     pods: Tuple[Pod, ...]
-    # The quiet hours' machines and pods once apps run fewer copies then; None while the same machines run all day.
-    quiet: Optional[QuietHours] = None
+    # The hours in which other machines run, such as fewer of them at quiet times.
+    phases: Tuple[Phase, ...] = ()
 
-    def counts(self) -> Dict[LineKey, int]:
-        """Count the machines of each line."""
-        return counted(self.machines)
-
-    def quiet_counts(self) -> Dict[LineKey, int]:
-        """Count the machines of each line at quiet times."""
-        return self.counts() if self.quiet is None else counted(self.quiet.machines)
+    def times(self) -> Tuple[Phase, ...]:
+        """Give every hour of the week: the hours no phase takes, with the state's own machines, then the phases."""
+        left = WEEK - sum(phase.hours for phase in self.phases)
+        return (Phase(left, self.machines, self.pods), *self.phases)
 
 
 @dataclass(frozen=True)

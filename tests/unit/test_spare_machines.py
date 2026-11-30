@@ -17,7 +17,7 @@ from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONT
 from zoorik.kubernetes.model import ClusterState, Pod, StepResult, Workload
 from zoorik.kubernetes.placement import HOSTNAME, OS_LABEL
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import Pipeline, cost
+from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spare_machines import SpareMachines
 
@@ -212,25 +212,27 @@ class PoolsTest(unittest.TestCase):
 
     def test_a_windows_pool_takes_no_pods_and_adds_nothing_to_cost_today(self) -> None:
         """The Windows pool has no price, so it counts in no total, keeps its machines and takes no Linux pod."""
-        windows = pool("win", None, note="only Linux machines are priced")
-        win_machines = [machine(name, pool=windows.id, labels={OS_LABEL: "windows"}) for name in ("w1", "w2")]
+        windows = pool("win")
+        win_machines = [
+            machine(name, pool=windows.id, labels={OS_LABEL: "windows"}, hourly=None) for name in ("w1", "w2")
+        ]
         pods = [placed(api_pod("app-1"), "m1"), placed(api_pod("app-2"), "m2")]
         today = state([pool(), windows], [machine("m1"), machine("m2"), *win_machines], pods)
         after = SpareMachines().apply(today)
-        self.assertEqual((cost(today), cost(after)), (292, 146))
+        self.assertEqual((month(today), month(after)), (292, 146))
         self.assertEqual(names(after), ["m1", "w1", "w2"])
         self.assertEqual(set(where(after).values()), {"m1"})
 
     def test_an_aks_system_pool_keeps_one_machine_and_a_user_pool_reaches_none(self) -> None:
         """Pools with only machine overhead on them: the system pool keeps one machine, the user pool none."""
-        system, user = pool("system", system=True), pool("user")
+        system, user = pool("system"), pool("user")
         daemons = [
             placed(api_pod(f"agent-{node}", controller=("DaemonSet", "agent")), node, pool=pool_id)
             for node, pool_id in (("s1", system.id), ("s2", system.id), ("u1", user.id), ("u2", user.id))
         ]
         machines = [
-            machine("s1", pool=system.id),
-            machine("s2", pool=system.id),
+            machine("s1", pool=system.id, system=True),
+            machine("s2", pool=system.id, system=True),
             machine("u1", pool=user.id),
             machine("u2", pool=user.id),
         ]
@@ -279,7 +281,7 @@ class PipelineTest(unittest.TestCase):
         after, steps = Pipeline(
             [SmallerPods(peaks(today.pods, 700, 1000 * MEBIBYTE), ()), StepThatAddsMachines(), SpareMachines()]
         ).run(today)
-        self.assertEqual(steps[0].before, cost(today))
+        self.assertEqual(steps[0].before, month(today))
         self.assertEqual([step.before for step in steps[1:]], [step.after for step in steps[:-1]])
-        self.assertEqual(sum(step.saving for step in steps), cost(today) - cost(after))
+        self.assertEqual(sum(step.saving for step in steps), month(today) - month(after))
         self.assertTrue(all(step.saving >= 0 for step in steps))
