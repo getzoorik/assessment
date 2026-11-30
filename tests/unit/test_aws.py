@@ -699,6 +699,32 @@ class MetricTotalsTest(CloudTestCase):
             ],
         )
 
+    def test_a_result_that_cannot_be_read_leaves_out_only_its_metric(self) -> None:
+        """One with no sum, one with no status, one that names no metric, so that m2 has none, and one that is read."""
+        results: List[Dict[str, object]] = [
+            {"Id": "m0", "StatusCode": "Complete", "Hours": 24, "Sum": None, "Least": 0.0},
+            {"Id": "m1", "StatusCode": 1, "Hours": 24, "Sum": 24.0, "Least": 1.0},
+            {"Id": None, "StatusCode": "Complete", "Hours": 24, "Sum": 24.0, "Least": 1.0},
+            {"Id": "m3", "StatusCode": "Complete", "Hours": 24, "Sum": 24.0, "Least": 1.0},
+        ]
+        result = "unexpected answer: aws cloudwatch get-metric-data.MetricDataResults"
+        self.assertEqual(
+            self.totals([self.call(range(4), results)], 4),
+            [
+                f"{result}[0].Sum is missing",
+                f"{result}[1].StatusCode is not a text",
+                "CloudWatch gave no figures",
+                MetricTotals(24, 24.0, 1.0),
+            ],
+        )
+
+    def test_a_call_that_fails_leaves_out_only_its_metrics(self) -> None:
+        """The fifty of the first call; the fifty-first is read by the second."""
+        refused = failing(self.call(range(50), []).argv, "An error occurred (AccessDenied)")
+        last: List[Dict[str, object]] = [{"Id": "m0", "StatusCode": "Complete", "Hours": 24, "Sum": 50.0, "Least": 0.0}]
+        totals = self.totals([refused, self.call(range(50, 51), last)], 51)
+        self.assertEqual(totals, [*["access denied"] * 50, MetricTotals(24, 50.0, 0.0)])
+
     def test_more_metrics_than_a_call_takes_are_asked_in_several(self) -> None:
         """Fifty in the first call, and the fifty-first in the second, under an id of its own there."""
         first: List[Dict[str, object]] = [

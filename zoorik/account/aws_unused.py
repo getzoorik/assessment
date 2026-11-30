@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.account.unused import Found, Reasons, Unused, not_counted, part_unused, priced
 from zoorik.cloud.aws import EC2_PRICES, AwsCli, AwsScope, MetricQuery, MetricTotals
@@ -167,7 +167,8 @@ class AwsUnused:
         rule, region = asked
         found = rule.read(region)
         candidates = [candidate for candidate in found.read if candidate is not None]
-        answers = iter(self._answers(region, [query for candidate in candidates for query in candidate.queries]))
+        queries = [query for candidate in candidates for query in candidate.queries]
+        answers = iter(self._cli.metric_totals(region, queries, self._window))
         place = Place(AWS, self._scope.account, region)
         things: List[Unused[AwsMeter]] = []
         reasons = [row.reason for row in found.unreadable]
@@ -181,13 +182,6 @@ class AwsUnused:
             if spare is not None:
                 things.append(Unused(rule.what, candidate.name, place, spare.why, ((spare.meter, spare.units),)))
         return Outcome(tuple(things), tuple(reasons))
-
-    def _answers(self, region: str, queries: Sequence[MetricQuery]) -> List[Union[MetricTotals, AssessmentError]]:
-        """Ask metrics of a region; a failure of the call is the answer of each."""
-        try:
-            return self._cli.metric_totals(region, queries, self._window)
-        except AssessmentError as error:
-            return [error] * len(queries)
 
 
 def not_listed(reasons: Mapping[Tuple[str, str], Sequence[str]]) -> Tuple[str, ...]:
@@ -312,7 +306,7 @@ def reservation(account: str, window: Window, row: Record) -> Optional[Candidate
 
     def never_used(totals: Sequence[MetricTotals]) -> Optional[Spare]:
         """Count the machines that no instance was in at any time, and that none is in now."""
-        unused = min(free, int(totals[0].least))
+        unused = int(min(free, totals[0].least))
         if totals[0].hours < hours(window) or unused <= 0:
             return None
         return Spare(part_unused(unused, machines, machine), meter, unused)

@@ -407,6 +407,11 @@ class ReservationTest(AwsUnusedTest):
         self.assert_unused("cr-1", 70.08, why, self.free(1.0), reservations=[reservation()])
         self.assert_unused("cr-1", 70.08, why, self.free(2.0), reservations=[reservation(AvailableInstanceCount=1)])
 
+    def test_a_figure_too_large_to_be_a_number_of_machines_counts_those_free_now(self) -> None:
+        """Two are free now: 2 x 0.096 x 730 = $140.16."""
+        why = "machine reservation, 2 of 3 m5.large unused"
+        self.assert_unused("cr-1", 140.16, why, self.free(float("inf")), reservations=[reservation()])
+
     def test_the_platform_and_the_tenancy_set_the_price(self) -> None:
         """Windows: 2 x 0.188 x 730 = $274.48. Dedicated: 2 x 0.102 x 730 = $148.92."""
         why = "machine reservation, 2 of 3 m5.large unused"

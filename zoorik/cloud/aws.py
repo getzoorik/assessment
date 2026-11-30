@@ -470,15 +470,24 @@ class AwsCli:
         found: List[Union[MetricTotals, AssessmentError]] = []
         for start in range(0, len(queries), METRICS_A_CALL):
             part = {f"m{n}": query for n, query in enumerate(queries[start : start + METRICS_A_CALL])}
-            written = json.dumps([_metric_query(name, query) for name, query in part.items()])
-            argv = ["aws", "cloudwatch", "get-metric-data", "--metric-data-queries", written]
-            argv += ["--start-time", utc_text(window.start), "--end-time", utc_text(window.end)]
-            answer = self._cli.read([*argv, "--query", METRIC_TOTALS, "--region", region])
-            results: Dict[str, List[Record]] = {}
-            for result in Record(answer, "aws cloudwatch get-metric-data").records("MetricDataResults"):
-                results.setdefault(result.text("Id"), []).append(result)
-            found += [_metric_totals(results.get(name, [])) for name in part]
+            try:
+                results = self._metric_results(region, part, window)
+            except AssessmentError as error:
+                found += [error] * len(part)
+            else:
+                found += [_metric_totals(results.get(name, [])) for name in part]
         return found
+
+    def _metric_results(self, region: str, part: Mapping[str, MetricQuery], window: Window) -> Dict[str, List[Record]]:
+        """Ask for metrics in one call, and give the results of each by its name in the call."""
+        written = json.dumps([_metric_query(name, query) for name, query in part.items()])
+        argv = ["aws", "cloudwatch", "get-metric-data", "--metric-data-queries", written]
+        argv += ["--start-time", utc_text(window.start), "--end-time", utc_text(window.end)]
+        answer = self._cli.read([*argv, "--query", METRIC_TOTALS, "--region", region])
+        results: Dict[str, List[Record]] = {}
+        for result in Record(answer, "aws cloudwatch get-metric-data").records("MetricDataResults"):
+            results.setdefault(result.known_text("Id"), []).append(result)
+        return results
 
     def _records(self, region: str, key: str, *command: str) -> List[Record]:
         """Read the records that key holds in the answer of an aws command in a region."""
@@ -617,17 +626,20 @@ def _metric_query(name: str, query: MetricQuery) -> Dict[str, object]:
 
 def _metric_totals(results: Sequence[Record]) -> Union[MetricTotals, AssessmentError]:
     """Add up a metric's results, one for each page that holds some of its hours; with no result, it wasn't read."""
-    for result in results:
-        status = result.text("StatusCode")
-        if status in METRIC_FAILED:
-            return CommandFailed(f"CloudWatch gave no figures ({status})")
     if not results:
         return CommandFailed("CloudWatch gave no figures")
-    return MetricTotals(
-        hours=sum(result.integer("Hours") for result in results),
-        sum=sum(result.number("Sum") for result in results),
-        least=min((result.number("Least") for result in results if result.integer("Hours")), default=0.0),
-    )
+    try:
+        for result in results:
+            status = result.text("StatusCode")
+            if status in METRIC_FAILED:
+                return CommandFailed(f"CloudWatch gave no figures ({status})")
+        return MetricTotals(
+            hours=sum(result.integer("Hours") for result in results),
+            sum=sum(result.number("Sum") for result in results),
+            least=min((result.number("Least") for result in results if result.integer("Hours")), default=0.0),
+        )
+    except UnexpectedResponse as error:
+        return error
 
 
 def _price_item(text: str) -> Optional[PriceProduct]:
