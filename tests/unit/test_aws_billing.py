@@ -217,6 +217,20 @@ class AwsBillsTest(CloudTestCase):
         found = self.read([*bill([], hours), LINUX_LIST, *EBS_LISTS])
         self.assertEqual((found.machines, round(found.covered, 9)), (Paid(144.0, 90.0), 146.0))
 
+    def test_reserved_capacity_no_machine_uses_is_covered_at_its_machines_price(self) -> None:
+        """Once nothing is reserved, what pays for it moves to the machines: 720 x 0.20 = $144, and 720 x 0.40 = $288.
+
+        432 in 720 hours, 432 x 730 / 720 = $438. It is no machine at work, so the ratio is the machine's: 144 of 144.
+        """
+        unused = "EU-UnusedBox:m6i.xlarge"
+        calls = bill(
+            [(XLARGE, "RunInstances", "720", "Hrs", "144"), (unused, "RunInstances", "720", "Hrs", "130")],
+            [(unused, "RunInstances", "720", "Hrs", "90"), (unused, "RunInstances:0002", "720", "Hrs", "234")],
+        )
+        found = self.read([*calls, LINUX_LIST, WINDOWS_LIST, *EBS_LISTS])
+        self.assertEqual(found.machines, Paid(144.0, 144.0))
+        self.assertAlmostEqual(found.covered, 438.0, places=9)
+
     def test_commitments_that_pay_for_dedicated_machines_alone_cover_none_of_the_others(self) -> None:
         """Dedicated machines and hosts have prices of their own, so nothing of theirs is in a figure."""
         calls = bill(
@@ -225,8 +239,9 @@ class AwsBillsTest(CloudTestCase):
         )
         found = self.read([*calls, LINUX_LIST, *EBS_LISTS])
         self.assertEqual(found, Billing(Paid(144.0, 144.0), Paid(0, 0), 0.0))
-        calls = bill([], [("EU-HostUsage:m6i", "RunInstances", "720", "Hrs", "900")])
-        self.assertEqual(self.read([*calls, LINUX_LIST, *EBS_LISTS]).covered, 0.0)
+        for other in ("EU-HostUsage:m6i", "EU-UnusedDed:m6i.xlarge"):
+            calls = bill([], [(other, "RunInstances", "720", "Hrs", "900")])
+            self.assertEqual(self.read([*calls, LINUX_LIST, *EBS_LISTS]).covered, 0.0)
 
     def test_commitments_that_name_no_machine_fail_the_bill(self) -> None:
         """A name this rule doesn't know must not pass as an account with no commitments."""

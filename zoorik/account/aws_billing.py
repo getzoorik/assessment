@@ -1,5 +1,6 @@
 """An account's bill, from Cost Explorer, at the prices of the AWS Price List."""
 
+from dataclasses import replace
 from typing import Iterable, List, Mapping, Tuple
 
 from zoorik.account.billing import Billing, BillRegions, Paid, a_month, added, joined
@@ -17,8 +18,11 @@ COMMITTED = ("DiscountedUsage", "SavingsPlanCoveredUsage")
 # The operations of a Linux and of a Windows machine with no other software in their price.
 LINUX = "RunInstances"
 WINDOWS = "RunInstances:0002"
-# What a usage type of the hours of machines, or of their hosts, holds.
-MACHINE_HOURS = ("BoxUsage", "DedicatedUsage", "HostUsage")
+# What the usage type of a machine's hours holds, and that of the capacity reserved for one while none uses it.
+BOX = "BoxUsage"
+UNUSED_BOX = "UnusedBox"
+# The same for all machines: those on hardware of their own, and their hosts, have prices of their own.
+MACHINE_HOURS = (BOX, UNUSED_BOX, "DedicatedUsage", "UnusedDed", "HostUsage")
 HOURS = "Hrs"
 # The unit of a figure that has none.
 NO_UNIT = "N/A"
@@ -36,8 +40,8 @@ class AwsBills:
     def read(self, account: str, regions: BillRegions, days: Window) -> Billing:
         """Read what an account's Linux machines, at their regular price or with a commitment, and disks cost.
 
-        Cost Explorer is asked three times. Every machine a commitment pays for counts as covered at its price with
-        Linux, or with Windows; what other software is in its price doesn't count.
+        Cost Explorer is asked three times. Every machine a commitment pays for, and the capacity reserved for one,
+        counts as covered at its price with Linux, or with Windows; what other software is in its price doesn't count.
         """
         by_machine = ("USAGE_TYPE", "OPERATION")
         all_used = self._cli.cost_rows(account, {"SERVICE": MACHINES, "RECORD_TYPE": USED}, by_machine, days)
@@ -46,8 +50,8 @@ class AwsBills:
         used, committed = machine_hours(all_used), machine_hours(all_committed)
         if all_committed and not committed:
             raise UnexpectedResponse("unexpected answer: Cost Explorer names no machine its commitments pay for")
-        windows = [row for row in committed if row.keys[1] == WINDOWS]
-        others = [row for row in committed if row.keys[1] != WINDOWS]
+        windows = [as_used(row) for row in committed if row.keys[1] == WINDOWS]
+        others = [as_used(row) for row in committed if row.keys[1] != WINDOWS]
         linux = joined(lambda region: self._machines.usage(region, System.LINUX), regions.machines)
         covered = [paid for _, paid in priced(others, linux)]
         if windows:
@@ -67,6 +71,11 @@ def machine_hours(rows: Iterable[AwsCost]) -> List[AwsCost]:
         if not same_unit(row.unit, HOURS):
             raise UnexpectedResponse(f"unexpected answer: Cost Explorer counts the hours of machines in {row.unit}")
     return found
+
+
+def as_used(row: AwsCost) -> AwsCost:
+    """Give a row with the usage type of machines at work: reserved capacity that none uses has the same price."""
+    return replace(row, keys=(row.keys[0].replace(UNUSED_BOX, BOX), row.keys[1]))
 
 
 def priced(rows: Iterable[AwsCost], prices: Mapping[str, PriceDimension]) -> List[Tuple[AwsCost, Paid]]:
