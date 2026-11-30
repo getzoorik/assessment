@@ -20,6 +20,11 @@ class SavingTest(unittest.TestCase):
         items = tuple(item(f"ip-{i}", 3.65) for i in range(1000))
         self.assertEqual(Saving("Unused", "", "Delete them.", items).month, 3650)
 
+    def test_the_row_adds_the_cents_its_items_print(self) -> None:
+        """1,000 addresses at $3.654 print $3.65 each, so their row is 1,000 x 3.65 = $3,650, not $3,654."""
+        items = tuple(item(f"ip-{i}", 3.654) for i in range(1000))
+        self.assertEqual(Saving("Unused", "", "Delete them.", items).month, 3650)
+
     def test_halves_go_up(self) -> None:
         """0.25 + 0.25 = 0.50, which is $1."""
         self.assertEqual(Saving("Unused", "", "", (item("a", 0.25), item("b", 0.25))).month, 1)
