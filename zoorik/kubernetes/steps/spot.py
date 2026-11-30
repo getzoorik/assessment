@@ -2,7 +2,7 @@
 
 Every cluster is counted the same way. Each machine of the quiet times runs at its machine type's spot price then, and
 the machines of the other 12 hours stay at the regular price. A machine of an AKS system pool stays regular, one already
-on spot stays as it is, and one whose type has no spot price stays at the regular price.
+on spot or closed stays as it is, and one whose type has no spot price stays at the regular price.
 """
 
 from dataclasses import replace
@@ -32,6 +32,6 @@ class Spot:
 def on_spot(machine: Machine) -> Machine:
     """Give a machine at its spot price, or as it was when it can't run spot."""
     rate = machine.rate
-    if machine.system or rate is None or rate.spot is None:
+    if machine.system or not machine.open or rate is None or rate.spot is None:
         return machine
     return replace(machine, rate=replace(rate, hourly=rate.spot, spot=None))

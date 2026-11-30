@@ -27,8 +27,8 @@ from zoorik.kubectl.usage import top_table, usage_of
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.model import ClusterId, ClusterRead, Rate, StepResult
 from zoorik.kubernetes.steps import Pipeline
+from zoorik.kubernetes.steps.packed import SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
-from zoorik.kubernetes.steps.spare_machines import SpareMachines
 
 # What each kind's list gives: its items, or why it couldn't be listed.
 Lists = Mapping[str, Union[Sequence[Json], str]]

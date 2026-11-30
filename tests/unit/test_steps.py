@@ -2,6 +2,7 @@
 
 import unittest
 from dataclasses import replace
+from itertools import permutations
 from typing import List
 
 from tests.unit.fleet import TYPE, machine, pool, state
@@ -71,6 +72,11 @@ class MonthTest(unittest.TestCase):
         self.assertAlmostEqual(WHOLE.month, 158.3)
         self.assertAlmostEqual(fleet_month(fleet(2, WHOLE).machines), 316.6)
         self.assertEqual(month(fleet(2, WHOLE)), 317)
+
+    def test_a_fleet_costs_the_same_in_whatever_order_its_machines_are(self) -> None:
+        """73 + 146 + 56.21 is 275.21: added up in one order as floating point, it would be a hair more."""
+        machines = [machine(f"m{n}", hourly=hourly) for n, hourly in enumerate((0.1, 0.2, 0.077))]
+        self.assertEqual({fleet_month(order) for order in permutations(machines)}, {275.21})
 
     def test_a_phase_counts_its_own_machines_for_its_hours(self) -> None:
         """Half the week one of two machines runs: (84 x 2 + 84 x 1) / 168 = 1.5 machines, 237.45, so $237."""

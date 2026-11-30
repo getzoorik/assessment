@@ -1,10 +1,11 @@
 """The Kubernetes part of the run: every AKS and EKS cluster read and priced, and what the steps save on each.
 
-Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a pool whose
-type may change are read once, and each such pool's candidates are planned. Machines and candidates are priced at list
-prices, at spot for a pool on spot today, and at spot too for the quiet hours of step 6; the steps run on each cluster
-in order. A cluster that can't be read, a machine that can't be priced, and a cluster whose usage or volumes can't be
-read or whose cheaper machine types or fewer copies can't be counted are named with the reason.
+Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a machine that
+may have a price are read once, and the candidates of each pool whose type may change are planned. Machines and
+candidates are priced at list prices, at spot for a pool on spot today, and at spot too for the quiet hours of step 6;
+then each cluster becomes one big pool, and the steps run on it in order. A cluster that can't be read, a machine that
+can't be priced, and a cluster whose usage or volumes can't be read or whose cheaper machine types or fewer copies can't
+be counted are named with the reason.
 """
 
 from collections import Counter
@@ -36,13 +37,13 @@ from zoorik.kubernetes.model import (
     Rate,
     line_of,
 )
+from zoorik.kubernetes.one_pool import one_pool
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, line_months
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Offer, Plan, Planned, Search, plans, searchable
 from zoorik.kubernetes.steps.fewer_copies import FewerCopies
-from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools
+from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
-from zoorik.kubernetes.steps.spare_machines import SpareMachines
 from zoorik.kubernetes.steps.spot import Spot
 from zoorik.pricing.machines import Capacity, MachinePrices
 from zoorik.system.workers import parallel
@@ -145,8 +146,8 @@ class KubernetesAssessment:
         return target.read(self._window)
 
     def _type_lists(self, assessed: Sequence[Reading]) -> TypeLists:
-        """Read the machine types of each region that has a pool whose type may change, once."""
-        regions = sorted({region_key(each.cluster) for each in assessed if searchable(each.collected.state)})
+        """Read the machine types of each region that has a machine that may have a price, once."""
+        regions = sorted({region_key(each.cluster) for each in assessed if price_keys(each)})
         return dict(zip(regions, parallel(self._types, regions, self._console.progress("machine type lists"))))
 
     def _plans(self, assessed: Sequence[Reading], listed: TypeLists) -> Dict[ClusterId, Planned]:
@@ -246,7 +247,7 @@ def price_keys(reading: Reading) -> Set[PriceKey]:
 
 
 def region_key(cluster: ClusterId) -> RegionKey:
-    """Give the region whose machine types a cluster's pools may move to, as the subscription or account sees it."""
+    """Give the region whose machine types a cluster is compared with, as the subscription or account sees it."""
     return (cluster.cloud, cluster.account, cluster.region)
 
 
@@ -341,7 +342,7 @@ def line_order(key: LineKey) -> Tuple[str, str, str]:
 
 def spot_note(machine: Machine, spot_prices: Mapping[str, Price]) -> str:
     """Say why a machine stays regular at quiet times though it could run spot; "" when it runs spot or can't."""
-    if machine.system or machine.rate is None or machine.machine_type is None or machine.capacity is Capacity.SPOT:
+    if machine.system or not machine.open or machine.machine_type is None or machine.capacity is Capacity.SPOT:
         return ""
     price = spot_prices[machine.machine_type]
     return price if isinstance(price, str) else ""
@@ -401,14 +402,14 @@ def assess(
 ) -> ClusterResult:
     """Price one cluster's machines and run the steps on it, step 3 on its planned pools."""
     snapshot = reading.source.snapshot
-    today = rated(reading.cluster, equipped(reading.collected.state, types), prices)
+    today = one_pool(rated(reading.cluster, equipped(reading.collected.state, types), prices), types)
     cheaper = CheaperTypes(searches(reading.cluster, planned.plans, prices))
     pipeline = Pipeline(
         [
             SmallerPods(snapshot.usage.peaks, snapshot.limit_ranges),
             SpareMachines(),
             cheaper,
-            PackAcrossPools(),
+            OneBigPool(today.machines),
             FewerCopies(snapshot.scaling),
             Spot(),
         ]
@@ -423,6 +424,7 @@ def assess(
         workloads=workload_results(today, after, shared),
         apps=app_results(after),
         bare_pods=sum(1 for pod in today.pods if pod.stays == NO_CONTROLLER),
+        gpu_machines=sum(1 for machine in today.machines if machine.rate is not None and not machine.open),
         not_machines=reading.collected.not_machines,
         usage=snapshot.usage.reason,
         volumes=snapshot.storage.reason if unknown else None,

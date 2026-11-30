@@ -80,7 +80,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **EKS nodes whose labels don't give their pool or how they are bought** (self-managed nodes): `aws ec2 describe-instances` gives each one's Auto Scaling group and whether it runs on spot.
 
-**Machine types,** for each region with a node pool whose type may change (step 3), without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk and Ultra Disk support, data-disk slots and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, GPUs, network interfaces, instance store and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
+**Machine types,** for each region with a cluster whose machines can have a price, without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk and Ultra Disk support, data-disk slots and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, GPUs, network interfaces, instance store and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
 
 **Machine prices,** each region's list, for today's machines and the types step 3 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`.
 
@@ -243,6 +243,11 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 
 **Machines and pools.** Each node belongs to the pool that provisions it: its Karpenter NodePool, its AKS node pool, its EKS managed node group, or else its Auto Scaling group. Its machine type, zone, CPU architecture and operating system come from its labels, and whether it runs on spot from its labels or, for an EKS node whose labels don't say, from its EC2 instance. An AKS pool is a system pool when any of its nodes' labels says so. Fargate nodes, virtual nodes and the nodes AKS hosts in a subscription of its own (the managed system nodes of AKS Automatic) are not machines, and neither is a node that gives pods no CPU, no memory or no pod slots: they are counted, and their pods are left out.
 
+**One big pool.** A cluster is one pool of machines: an app may run on any of them. A node selector or required node affinity on a pool's name, or on a label that only its pools' machines carry, ties no app to a pool, and neither does a taint that all of a pool's machines carry. The report states this assumption beside the figure.
+- What holds is the machine's own: its architecture, operating system and zone, its machine type's labels, how it is bought, the platform's own taints (a cordoned machine, spot on AKS, a GPU) and the cluster autoscaler's, and a label or taint that only some of a pool's machines carry. So do a pod's zonal and local volumes, disk tiers, host ports, spread, affinity and anti-affinity, and the machines' attach limits. A pod that must stay off every pool of a kind, as Karpenter's own pods must off its NodePools, stays off them.
+- A machine with GPUs, a Windows machine and a machine with no list price stay as they are: they keep their pods and take no other.
+- An AKS cluster with System node pools keeps at least one of their machines, which opens first and takes every app. Every other System machine is like any other machine. A pool may reach 0 machines, whatever its autoscaler's minimum.
+
 **Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead. These pods keep their machines:
 - a pod with no controller, since nothing would recreate it;
 - a pod with a device claim, such as one for a GPU;
@@ -261,13 +266,11 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - A container with no usage reading keeps its request, and so do static pods and pods the platform puts back as they were (`addonmanager.kubernetes.io/mode: Reconcile`).
 - The machines don't change in this step, so it saves nothing on its own: its saving shows in step 2.
 
-**Step 2, spare machines.** Each pool's pods are packed onto as few of today's machines as hold them, keeping the machines that give the most room for their price.
+**Step 2, spare machines.** Each pool's pods are packed onto as few of its machines as hold them, the machines that give the most room for their cost first.
 - A pod goes only where Kubernetes would let it run: every resource it requests, its volumes' CSI drivers, their attach limits and their kinds of Azure disk (premium disks, Ultra Disk), its node selector and required node affinity, taints with the NoSchedule and NoExecute effects against its tolerations, topology spread with DoNotSchedule, required pod affinity and anti-affinity in both directions, host ports, the machine's operating system, CPU architecture and type labels, and its volumes' node affinity and zone and region labels.
 - The pods that other pods limit (by required anti-affinity, or topology spread with DoNotSchedule) are placed first, then the largest, and a pod with required affinity after the pods it selects. Spread over machines counts the machines that stay, not those that go.
 - A pod that finds no machine stays on its own, which stays too, and the rest is packed again. So does a pod that the required affinity of a pod that stays needs beside it.
-- A pool with a machine that has no list price takes no part.
-- A packing that needs as many machines as today is not applied.
-- An AKS system pool keeps at least 1 machine. Any other pool may reach 0. The autoscaler's minimum is not kept.
+- A packing that doesn't cost less is not applied.
 
 **Step 3, cheaper machine types.** Each pool moves to the cheapest machine type, or mix of two types, that the search below finds, when that costs less than the pool after step 2. The packing follows step 2's rules, on new machines of each type in the pool's zones, and a type that leaves a pod with no new machine is left out.
 - A candidate type has the pool's CPU architecture, doesn't burst (Azure's B-series, AWS's burstable types), has no GPU (on Azure, isn't of the N-series), and is offered to your subscription or account in every zone the pool uses. On AKS it has at least 2 vCPUs and 4 GiB, below which AKS refuses a node size. Where the pool's pods use Azure disks of a premium tier (Premium SSD, Premium SSD v2 or Ultra Disk, or an in-tree `azureDisk` volume, which doesn't name its tier), it takes premium disks, and where they use Ultra Disk, it offers Ultra Disk in those zones.
@@ -278,31 +281,26 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - A pool on spot today is compared at spot prices.
 - The run doesn't read your vCPU quotas: a cheaper type may need a quota increase first.
 
-**Step 4, packing across pools.** A pod may move to any pool where Kubernetes would let it run, by step 2's rules. The cluster's pods are packed onto as few machines as hold them, the machines that give the most room for their price first.
-- Each pool keeps the machine types step 3 left it. A pool can take new machines of each of its types in each zone where it has that type. A new machine has the labels and taints that the pool's machines of that type in that zone all share.
-- A pool on spot today takes pods only into room on its machines, so it gains no machine.
-- A pool with a machine that has no list price takes no part: its pods stay, and it takes none.
-- An AKS system pool keeps at least 1 machine, which opens first. Any other pool may reach 0.
-- A packing that doesn't make the cluster cost less is not applied.
+**Step 4, one big pool.** The same, over every machine of the cluster that isn't left as it is, whatever its pool. A machine of today's that an earlier step removed may come back.
 
 **Step 5, fewer copies at quiet times.** Apps with copies to spare run fewer of them for half of the hours, 12 a day, and today's count for the other half.
 - An app is a Deployment or an Argo Rollout, and its copies are its pods the run read. StatefulSets, DaemonSets and Jobs stay as they are.
 - An app with 3 or more copies and no HorizontalPodAutoscaler of its own (one whose scale target is the app, such as those KEDA creates) runs at 2 copies at quiet times. The copies kept are its first by name.
 - An app the platform puts back as it was (`addonmanager.kubernetes.io/mode: Reconcile`) stays as it is.
-- At quiet times the pods are packed onto as few of step 4's machines as hold them, by step 4's rules. No pool grows, and a pool may shrink to the platform's minimum.
+- At quiet times the pods are packed onto as few of step 4's machines as hold them, by step 4's rules.
 - The saving is half of step 4's monthly cost less half of the quiet hours' monthly cost, at regular prices.
 - A cluster whose HorizontalPodAutoscalers couldn't be read gets no step 5, and the report says why.
 - The report states the assumption beside the figure: each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day.
 
 **Step 6, spot.** The machines running at quiet times are counted on spot for those 12 hours a day, and step 4's machines at their regular price for the other 12. One formula holds for every cluster: a line's month costs 730 × (0.5 × its machines after step 4 × the regular price + 0.5 × its machines at quiet times × the spot price).
-- An AKS system pool stays on regular machines, and a line on spot today stays as it is.
+- An AKS system pool stays on regular machines, and so do a line on spot today and a machine left as it is.
 - A line whose machine type has no spot price keeps its regular price in both halves, and the report names it with the reason.
 - The report states the assumption beside the figure: the machines running at quiet times, 12 h a day, on spot.
 
 **Costs.**
 - A line (a pool's machines of one type, regular or spot) costs its machines' hourly list price × 730 hours, rounded to whole dollars. From step 5, half of those hours are the quiet hours, with the line's machines then, which step 6 prices at spot. A line with no list price counts in no total, and the report names it with the reason.
 - A step that would cost more than the state before it is not applied. So no step is negative, and the steps add up exactly to the cost today less the cost after.
-- The workload table splits the saving of smaller pods and spare machines, packing included (steps 1, 2 and 4), by the CPU and memory each workload frees. A raised workload frees nothing. The shares add up to that saving exactly, and are never added on top of it.
+- The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1, 2 and 4), by the CPU and memory each workload frees. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
 
 **Prices** are USD list prices:
 - **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 6. An item of the list that can't be read prices nothing;

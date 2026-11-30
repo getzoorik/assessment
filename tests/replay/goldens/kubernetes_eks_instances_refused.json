@@ -16,6 +16,7 @@
      "region": "eu-west-1"
     },
     "fewer_copies": null,
+    "gpu_machines": 0,
     "lines": [
      {
       "after": 0,
@@ -82,17 +83,17 @@
     "steps": [
      {
       "after": 350,
-      "assumption": "",
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 350,
       "name": "Smaller pods",
-      "row": "smaller pods and spare machines (packing included)"
+      "row": "smaller pods, spare machines and one big pool"
      },
      {
       "after": 248,
-      "assumption": "",
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 350,
       "name": "Spare machines",
-      "row": "smaller pods and spare machines (packing included)"
+      "row": "smaller pods, spare machines and one big pool"
      },
      {
       "after": 175,
@@ -103,10 +104,10 @@
      },
      {
       "after": 29,
-      "assumption": "",
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 175,
-      "name": "Packing across pools",
-      "row": "smaller pods and spare machines (packing included)"
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool"
      },
      {
       "after": 29,
@@ -133,16 +134,6 @@
       "memory": 0,
       "name": "report",
       "namespace": "batch",
-      "raised": false,
-      "share": 0
-     },
-     {
-      "cpu": 0,
-      "held": false,
-      "kind": "Deployment",
-      "memory": 0,
-      "name": "tools",
-      "namespace": "shop",
       "raised": false,
       "share": 0
      },

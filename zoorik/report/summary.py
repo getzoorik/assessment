@@ -73,7 +73,8 @@ def summary(kubernetes: KubernetesResult, disks: DisksResult) -> Summary:
 def saved_by(rows: Sequence[Row]) -> str:
     """Name the rows that saved something as a list, such as A, B, and C.
 
-    The comma before the last one keeps the and inside a row's name, as in smaller pods and spare machines, apart.
+    The comma before the last one keeps the and inside a row's name, as in smaller pods, spare machines and one big
+    pool, apart.
     """
     names = [row.name for row in rows if row.saving > 0]
     if len(names) <= 1:

@@ -390,7 +390,7 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     Each pod asks 770m and 1100 MiB after step 1, so five fit a machine and the twelve need three; the System pool keeps
     three of its five machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share is $142 and B's
     $150. Step 3: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve need three F4s v2 at $0.17 an
-    hour: $372, a saving of $66. Step 4 saves nothing, with one pool. Step 5: at quiet times A and B run 2 copies each,
+    hour: $372, a saving of $66. Step 4 saves nothing more. Step 5: at quiet times A and B run 2 copies each,
     and the four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is $248, a saving of $124. Step 6 saves nothing, as a
     System pool stays regular. The subscription's other clusters are others.
     """
@@ -418,21 +418,22 @@ def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) 
 
 
 def aks_quiet_hours() -> KubernetesScenario:
-    """Read the quiet-hours cluster with kubectl: $1,022 a month to $730, then $657 with fewer copies, then $482.
+    """Read the quiet-hours cluster with kubectl: $1,022 a month to $730, $584, $511 with fewer copies, then $394.
 
-    The System pool's machine stays, as no app tolerates its taint, and stays regular. After step 1 each pod asks 990m
-    and 1100 MiB, so three fit a machine and the twelve need four of apps' six, a saving of $292. At quiet times web
-    and cart run 2 copies each; api keeps its 4, which its autoscaler sets. The eight fit three machines: 730 x
-    (0.5 x 4 + 0.5 x 3) x $0.20 is $511 for apps, a saving of $73. Those three run spot at $0.04 then: 730 x
-    (0.5 x 4 x 0.20 + 0.5 x 3 x 0.04) is $336, a saving of $175.
+    After step 1 each pod asks 990m and 1100 MiB, so three fit a machine and the twelve need four of apps' six, a saving
+    of $292. In one big pool the System machine, whose taint is its pool's, takes three, so apps needs three machines:
+    a saving of $146. At quiet times web and cart run 2 copies each; api keeps its autoscaler's 4. The eight fit the
+    System machine and two more: 730 x (0.5 x 3 + 0.5 x 2) x $0.20 is $365 for apps, a saving of $73. Those two
+    run spot at $0.04 then: 730 x (0.5 x 3 x 0.20 + 0.5 x 2 x 0.04) is $248, a saving of $117. The System machine stays
+    regular, at $146.
     """
     return azure_scenario("aks-quiet-hours", d4s_reads("cluster-quiet", quiet_hours(), None), (MACHINE_PRICES,))
 
 
 def aks_quiet_hours_not_counted() -> KubernetesScenario:
-    """Read the quiet-hours cluster with its autoscalers refused and no spot price: $1,022 to $730, then no more.
+    """Read the quiet-hours cluster with its autoscalers refused and no spot price: $1,022 to $584, then no more.
 
-    Without its autoscalers no app is counted at fewer copies, and without a spot price apps' four machines stay
+    Without its autoscalers no app is counted at fewer copies, and without a spot price apps' three machines stay
     regular at quiet times too; the cluster names both reasons.
     """
     calls = d4s_reads("cluster-quiet", quiet_hours(), (AUTOSCALERS, REFUSED_AUTOSCALERS))

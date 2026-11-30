@@ -102,6 +102,8 @@ class Machine:
     # None when it has no price, with the reason in note; it counts in no total.
     rate: Optional[Rate] = None
     note: str = ""
+    # A closed machine keeps its pods and takes no other: one with no price, with a GPU, or not on Linux.
+    open: bool = True
 
 
 @dataclass(frozen=True)
@@ -258,6 +260,8 @@ class ClusterResult:
     apps: Tuple[AppResult, ...]
     # The pods nothing would recreate, which stay on their nodes.
     bare_pods: int
+    # The priced machines that have a GPU, which stay as they are.
+    gpu_machines: int
     # Fargate, virtual and AKS-hosted nodes, and nodes that give pods no room: not machines the run counts.
     not_machines: int
     # Why the cluster's usage wasn't read, so its pods keep today's requests; None when it was.

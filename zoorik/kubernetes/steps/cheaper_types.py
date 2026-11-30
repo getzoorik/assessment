@@ -52,7 +52,7 @@ from zoorik.kubernetes.placement import (
     type_label,
     volumes_reach,
 )
-from zoorik.kubernetes.steps import minimum, priced_pools
+from zoorik.kubernetes.steps import minimum, open_pools
 from zoorik.pricing.machines import Capacity
 
 ROW = "cheaper machine types"
@@ -329,8 +329,8 @@ class CheaperTypes:
         self._searches = searches
 
     def apply(self, state: ClusterState) -> ClusterState:
-        """Search each priced pool with offers in turn, by pool id."""
-        for pool in sorted(priced_pools(state), key=lambda each: each.id):
+        """Search each pool with offers whose machines are all open, in turn, by pool id."""
+        for pool in sorted(open_pools(state), key=lambda each: each.id):
             search = self._searches.get(pool.id)
             if search is not None and search.offers:
                 outcome = PoolSearch(state, pool, search).best()

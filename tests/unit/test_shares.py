@@ -55,3 +55,19 @@ class WorkloadResultsTest(unittest.TestCase):
             [(each.name, each.cpu, each.memory, each.raised, each.share) for each in results],
             [("a", 200, 0, False, 100), ("b", 0, 0, True, 0)],
         )
+
+    def test_pods_on_a_closed_machine_free_nothing_and_take_no_share(self) -> None:
+        """A frees 200m on an open machine, and 300m on a closed one, which count for nothing; b is only on that one."""
+        today = state(
+            [pool()],
+            [machine("m1"), machine("m2", open=False)],
+            [
+                placed(api_pod("a-1", 500), "m1", workload=A),
+                placed(api_pod("a-2", 500), "m2", workload=A),
+                placed(api_pod("b-1", 500), "m2", workload=B),
+            ],
+        )
+        smaller = (300, 200, 200)
+        after = [replace(pod, request={**pod.request, "cpu": cpu}) for pod, cpu in zip(today.pods, smaller)]
+        results = workload_results(today, replace(today, pods=tuple(after)), 100)
+        self.assertEqual([(each.name, each.cpu, each.share) for each in results], [("a", 200, 100)])

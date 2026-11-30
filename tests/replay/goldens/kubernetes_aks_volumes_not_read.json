@@ -16,6 +16,7 @@
      "region": "westeurope"
     },
     "fewer_copies": null,
+    "gpu_machines": 0,
     "lines": [
      {
       "after": 2,
@@ -37,17 +38,17 @@
     "steps": [
      {
       "after": 584,
-      "assumption": "",
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 584,
       "name": "Smaller pods",
-      "row": "smaller pods and spare machines (packing included)"
+      "row": "smaller pods, spare machines and one big pool"
      },
      {
       "after": 292,
-      "assumption": "",
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 584,
       "name": "Spare machines",
-      "row": "smaller pods and spare machines (packing included)"
+      "row": "smaller pods, spare machines and one big pool"
      },
      {
       "after": 292,
@@ -58,10 +59,10 @@
      },
      {
       "after": 292,
-      "assumption": "",
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
       "before": 292,
-      "name": "Packing across pools",
-      "row": "smaller pods and spare machines (packing included)"
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool"
      },
      {
       "after": 292,

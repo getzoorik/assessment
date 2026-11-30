@@ -38,8 +38,8 @@ from zoorik.kubernetes.collect import (
 from zoorik.kubernetes.model import UNBOUNDED, ClusterId, ClusterRead, ClusterState, Rate, Workload, line_of
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.steps import Pipeline, Step
+from zoorik.kubernetes.steps.packed import SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
-from zoorik.kubernetes.steps.spare_machines import SpareMachines
 from zoorik.pricing.machines import Capacity
 
 AKS_CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")

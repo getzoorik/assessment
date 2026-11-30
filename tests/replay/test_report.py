@@ -9,7 +9,7 @@ from tests.replay.test_kubernetes import result_of as clusters_of
 from zoorik.cloud.keys import AZURE
 from zoorik.kubernetes.discovery import NO_NAME
 from zoorik.kubernetes.model import KubernetesResult, WorkloadResult
-from zoorik.kubernetes.steps import SHARED_ROW, fewer_copies, spot
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, fewer_copies, spot
 from zoorik.report.blocks import Cell
 from zoorik.report.closing import LeftOut, cluster_issues, left_out
 from zoorik.report.figures import saving_cell
@@ -50,15 +50,15 @@ class PageOneTest(unittest.TestCase):
         self.assertEqual(figures.rows, (Row(DISKS_ROW, 176, ""),))
 
     def test_the_rows_of_fewer_copies_and_spot_state_their_assumptions(self) -> None:
-        """Steps 5 and 6 each rest on an assumption, which their rows carry; the other rows rest on none."""
+        """One big pool and steps 5 and 6 rest on an assumption each, which their rows carry; the others on none."""
         figures = summary(clusters_of("aks-quiet-hours"), disks_of("linux-vm"))
         self.assertEqual(
             figures.rows,
             (
-                Row(SHARED_ROW, 292, ""),
+                Row(SHARED_ROW, 438, SHARED_ASSUMPTION),
                 Row("cheaper machine types", 0, ""),
                 Row(fewer_copies.ROW, 73, fewer_copies.ASSUMPTION),
-                Row(spot.ROW, 175, spot.ASSUMPTION),
+                Row(spot.ROW, 117, spot.ASSUMPTION),
                 Row(DISKS_ROW, 176, ""),
             ),
         )
@@ -76,12 +76,12 @@ class PageOneTest(unittest.TestCase):
         public = saved_by(summary(clusters_of("aks-public"), disks_of("linux-vm")).rows)
         self.assertEqual(
             public,
-            "smaller pods and spare machines (packing included), cheaper machine types, fewer copies at quiet times, "
+            "smaller pods, spare machines and one big pool, cheaper machine types, fewer copies at quiet times, "
             "and disks",
         )
         quiet = saved_by(summary(clusters_of("aks-quiet-hours"), disks_of("linux-vm")).rows)
         self.assertEqual(
-            quiet, "smaller pods and spare machines (packing included), fewer copies at quiet times, spot, and disks"
+            quiet, "smaller pods, spare machines and one big pool, fewer copies at quiet times, spot, and disks"
         )
 
 
@@ -152,6 +152,16 @@ class NotInTheSavingTest(unittest.TestCase):
             "2 workloads kept at today's requests: the machines have no room to raise them",
         )
 
+    def test_gpu_machines_are_left_as_they_are(self) -> None:
+        """One is named in the singular, and three in the plural, after the machines with no price."""
+        cluster = clusters_of("aks-public").clusters[0]
+        self.assertEqual(cluster_issues(replace(cluster, gpu_machines=1)), "1 GPU machine left as it is")
+        unpriced = replace(cluster.lines[0], today=2, hourly=None, note="only Linux machines are priced")
+        self.assertEqual(
+            cluster_issues(replace(cluster, gpu_machines=3, lines=(unpriced,))),
+            "2 machines not priced: only Linux machines are priced; 3 GPU machines left as they are",
+        )
+
     def test_nodes_that_are_not_machines_are_counted_with_why(self) -> None:
         """One node is named in the singular, and three in the plural."""
         cluster = clusters_of("aks-public").clusters[0]
@@ -169,12 +179,12 @@ class NotInTheSavingTest(unittest.TestCase):
         self.assertEqual(cluster_issues(two), f"cheaper machine types not counted: {capacity}; {listed}")
 
     def test_unread_autoscalers_and_machines_with_no_spot_price_are_named_with_why(self) -> None:
-        """Fewer copies weren't counted, as no autoscaler could be read, and apps' 4 machines have no spot price."""
+        """Fewer copies weren't counted, as no autoscaler could be read, and apps' 3 machines have no spot price."""
         cluster = clusters_of("aks-quiet-hours-not-counted").clusters[0]
         self.assertEqual(
             cluster_issues(cluster),
             "fewer copies at quiet times not counted: cannot list horizontalpodautoscalers.autoscaling: "
-            f"{ACCESS_DENIED}; 4 machines not on spot at quiet times: no spot price for Standard_D4s_v5 in westeurope",
+            f"{ACCESS_DENIED}; 3 machines not on spot at quiet times: no spot price for Standard_D4s_v5 in westeurope",
         )
 
     def test_unread_volumes_are_named_once_with_what_they_leave_in_place(self) -> None:

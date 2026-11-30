@@ -2,9 +2,10 @@
 
 "Not in the saving yet" names everything the run couldn't read or count, each with its reason: a cloud, another Azure
 directory, a subscription or region not listed, a cluster not assessed, a cluster's machines with no list price, its
-pods left in place, why its usage or its volumes weren't read, its workloads kept at today's requests, its nodes that
-are not machines, its cheaper machine types and its fewer copies at quiet times when they can't be counted, its machines
-with no spot price, each VM without a saving, and the mounts of a VM in the saving that stay on their disks.
+GPU machines and its pods left in place, why its usage or its volumes weren't read, its workloads kept at today's
+requests, its nodes that are not machines, its cheaper machine types and its fewer copies at quiet times when they can't
+be counted, its machines with no spot price, each VM without a saving, and the mounts of a VM in the saving that stay on
+their disks.
 """
 
 from dataclasses import dataclass
@@ -101,11 +102,7 @@ def cluster_row(cloud: str, region: str, name: str, why: str, names: Names) -> L
 
 def cluster_issues(cluster: ClusterResult) -> str:
     """Say what of an assessed cluster the saving leaves out, and why; empty when nothing is."""
-    issues: List[str] = []
-    unpriced = [line for line in cluster.lines if line.hourly is None]
-    if unpriced:
-        notes = "; ".join(sorted({line.note for line in unpriced}))
-        issues.append(f"{count(sum(line.today for line in unpriced), 'machine')} not priced: {notes}")
+    issues = closed_machines(cluster)
     if cluster.usage is not None:
         issues.append(f"usage not read, so its pods keep today's requests: {cluster.usage}")
     if cluster.bare_pods:
@@ -127,6 +124,19 @@ def cluster_issues(cluster: ClusterResult) -> str:
         notes = "; ".join(sorted({line.spot_note for line in regular}))
         issues.append(f"{count(sum(line.quiet for line in regular), 'machine')} not on spot at quiet times: {notes}")
     return "; ".join(issues)
+
+
+def closed_machines(cluster: ClusterResult) -> List[str]:
+    """Say which of a cluster's machines stay as they are, and why: those with no price, then those with a GPU."""
+    issues: List[str] = []
+    unpriced = [line for line in cluster.lines if line.hourly is None]
+    if unpriced:
+        notes = "; ".join(sorted({line.note for line in unpriced}))
+        issues.append(f"{count(sum(line.today for line in unpriced), 'machine')} not priced: {notes}")
+    if cluster.gpu_machines:
+        them = "it is" if cluster.gpu_machines == 1 else "they are"
+        issues.append(f"{count(cluster.gpu_machines, 'GPU machine')} left as {them}")
+    return issues
 
 
 def vm_order(result: VmResult, names: Names) -> Tuple[bool, float, str]:

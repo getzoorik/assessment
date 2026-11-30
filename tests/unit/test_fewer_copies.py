@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from typing import Dict, Optional, Tuple
 
-from tests.unit.fleet import APPS, GIB, NAMESPACE, TYPE, api_pod, machine, placed, pool, state
+from tests.unit.fleet import GIB, NAMESPACE, TYPE, api_pod, machine, placed, pool, state
 from zoorik.kubectl.api import Scaling
 from zoorik.kubectl.objects import ADDON_MODE, Autoscaler
 from zoorik.kubernetes.assessment import app_results, line_results
@@ -126,21 +126,38 @@ class StaysTest(unittest.TestCase):
 
 
 class PoolsTest(unittest.TestCase):
-    """The quiet hours' machines: no pool grows, and a pool may shrink to the platform's minimum."""
+    """The quiet hours' machines: any of the cluster's, with the System machine kept and closed ones as they are."""
 
-    def test_no_pool_grows_at_quiet_times(self) -> None:
-        """A cheaper pool with no machines gets none: the 2 copies left stay on one of the app's own machines."""
-        today = app(4)
-        before = state([*today.pools, pool("cheap")], today.machines, today.pods)
+    def test_the_copies_left_may_share_another_pools_machine(self) -> None:
+        """Pool other's machine has 1 of 4 cores in use, so the 2 copies of 1.5 join it, and both of web's stop: $438.
+
+        730 x (0.5 x 3 x 0.2 + 0.5 x 1 x 0.2) is $292.
+        """
+        today, other = app(4), pool("other")
+        machines = [*today.machines, machine("m0", pool=other.id)]
+        pods = [*today.pods, placed(api_pod("other-1", 1000, GIB), "m0", other.id)]
+        before = state([*today.pools, other], machines, pods)
         after = FewerCopies(NOTHING).apply(before)
-        self.assertEqual([each.pool for each in after.phases[0].machines], [APPS])
+        self.assertEqual((month(before), month(after)), (438, 292))
+        self.assertEqual([each.name for each in after.phases[0].machines], ["m0"])
 
-    def test_a_system_pool_keeps_one_machine_at_quiet_times(self) -> None:
-        """An AKS system pool's 4 copies drop to 2 on one machine, and it keeps that one."""
-        system = pool("system")
+    def test_a_closed_machine_runs_at_quiet_times_too_and_takes_no_copy(self) -> None:
+        """A closed machine at $0.05 stays beside the one the 2 copies run on: 730 x (0.5 x 0.45 + 0.5 x 0.25), $256."""
         today = app(4)
-        machines = [replace(each, pool=system.id, system=True) for each in today.machines]
-        pods = [replace(each, pool=system.id) for each in today.pods]
-        after = FewerCopies(NOTHING).apply(state([system], machines, pods))
-        self.assertEqual(quiet_copies(after), (1, 2))
-        self.assertEqual(month(after), 219)
+        before = replace(today, machines=(*today.machines, machine("m3", hourly=0.05, open=False)))
+        after = FewerCopies(NOTHING).apply(before)
+        self.assertEqual((month(before), month(after)), (329, 256))
+        self.assertEqual([each.name for each in after.phases[0].machines], ["m1", "m3"])
+        self.assertEqual({pod.node for pod in after.phases[0].pods}, {"m1"})
+
+    def test_a_cluster_keeps_a_system_machine_at_quiet_times(self) -> None:
+        """The System machine, at $0.30, opens first and takes the 2 copies: 730 x (0.5 x 0.7 + 0.5 x 0.3) is $365.
+
+        One of the two at $0.20 alone would be $329.
+        """
+        today, system = app(4), pool("system")
+        machines = [*today.machines, machine("s1", pool=system.id, hourly=0.3, system=True)]
+        before = state([*today.pools, system], machines, today.pods)
+        after = FewerCopies(NOTHING).apply(before)
+        self.assertEqual((month(before), month(after)), (511, 365))
+        self.assertEqual([each.name for each in after.phases[0].machines], ["s1"])

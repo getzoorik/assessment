@@ -17,6 +17,7 @@ from tests.replay.kubernetes import (
     SCENARIOS,
     WINDOW,
     KubernetesScenario,
+    aks_node,
     azure_scenario,
     d4s_reads,
     quiet_hours,
@@ -122,7 +123,7 @@ class WorkedFigureTest(unittest.TestCase):
     def test_a_public_cluster_goes_from_730_to_438_split_142_and_150_then_to_372_and_248(self) -> None:
         """Step 1 saves $0, step 2 $292 split $142 and $150, step 3 $66: the System pool's three on F4s v2.
 
-        Step 4 saves $0, since the cluster's one pool holds its pods on as few machines as it can already. Step 5 saves
+        Step 4 saves $0, since the pods are on as few of the cluster's machines as hold them already. Step 5 saves
         $124: A's 8 copies and B's 4 drop to 2 each at quiet times, on one F4s v2. Step 6 saves $0: a System pool stays
         regular.
         """
@@ -134,7 +135,7 @@ class WorkedFigureTest(unittest.TestCase):
                 ("Smaller pods", 730, 730, 0),
                 ("Spare machines", 730, 438, 292),
                 ("Cheaper machine types", 438, 372, 66),
-                ("Packing across pools", 372, 372, 0),
+                ("One big pool", 372, 372, 0),
                 ("Fewer copies at quiet times", 372, 248, 124),
                 ("Spot", 248, 248, 0),
             ],
@@ -155,10 +156,11 @@ class WorkedFigureTest(unittest.TestCase):
 class QuietHoursTest(unittest.TestCase):
     """Steps 5 and 6 on a cluster read with kubectl, with its autoscalers."""
 
-    def test_fewer_copies_then_spot_take_730_to_657_then_to_482(self) -> None:
-        """The apps web and cart drop to 2 copies; api keeps the 4 its autoscaler sets.
+    def test_one_big_pool_fewer_copies_and_spot_take_730_to_584_to_511_then_to_394(self) -> None:
+        """The System machine takes three pods, so apps needs three machines; api keeps its autoscaler's 4 copies.
 
-        The pool apps' four machines are three at quiet times, which then run spot; the System pool's one stays regular.
+        Web and cart drop to 2 copies, so apps' three machines are two at quiet times, which then run spot; the System
+        machine stays regular.
         """
         cluster = only_cluster("aks-quiet-hours")
         figures = [(step.name, step.before, step.after, step.saving) for step in cluster.steps]
@@ -168,13 +170,13 @@ class QuietHoursTest(unittest.TestCase):
                 ("Smaller pods", 1022, 1022, 0),
                 ("Spare machines", 1022, 730, 292),
                 ("Cheaper machine types", 730, 730, 0),
-                ("Packing across pools", 730, 730, 0),
-                ("Fewer copies at quiet times", 730, 657, 73),
-                ("Spot", 657, 482, 175),
+                ("One big pool", 730, 584, 146),
+                ("Fewer copies at quiet times", 584, 511, 73),
+                ("Spot", 511, 394, 117),
             ],
         )
         lines = [(line.pool, line.today, line.after, line.quiet, line.spot, line.cost_after) for line in cluster.lines]
-        self.assertEqual(lines, [("apps", 6, 4, 3, 0.04, 336), ("system", 1, 1, 1, None, 146)])
+        self.assertEqual(lines, [("apps", 6, 3, 2, 0.04, 248), ("system", 1, 1, 1, None, 146)])
         self.assertEqual(
             [(each.name, each.copies, each.quiet) for each in cluster.apps], [("cart", 4, 2), ("web", 4, 2)]
         )
@@ -189,8 +191,31 @@ class QuietHoursTest(unittest.TestCase):
         apps = cluster.lines[0]
         self.assertEqual(
             (apps.pool, apps.quiet, apps.spot, apps.spot_note),
-            ("apps", 4, None, "no spot price for Standard_D4s_v5 in westeurope"),
+            ("apps", 3, None, "no spot price for Standard_D4s_v5 in westeurope"),
         )
+
+
+class ClosedMachinesTest(unittest.TestCase):
+    """A cluster whose machines stay as they are."""
+
+    def test_gpu_machines_are_left_as_they_are_and_counted(self) -> None:
+        """Four machines with a GPU, and a pod that asks for one: $584 stays, though one machine would hold every pod.
+
+        The region's machine types are read for them all the same, since they say which types have a GPU.
+        """
+        gpu = {"nvidia.com/gpu": "1"}
+        disks = with_disks()
+        nodes = [aks_node(f"node-{number}") for number in range(1, 5)]
+        for node in nodes:
+            node["status"]["allocatable"].update(gpu)
+        trainer = pod("shop", "train-1", "node-1", [container("app", {"cpu": "1", **gpu}, gpu)])
+        objects = {**disks.objects, "nodes": nodes, "pods": [*disks.objects["pods"], trainer]}
+        calls = d4s_reads("cluster-gpu", dataclasses.replace(disks, objects=objects), None)
+        outcome = run(azure_scenario("aks-gpu", calls, (MACHINE_PRICES,)))
+        result = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((result.today, result.after, result.gpu_machines), (584, 584, 4))
+        self.assertEqual((result.workloads, result.cheaper_types), ((), ()))
 
 
 class VolumesNotReadTest(unittest.TestCase):
@@ -337,7 +362,7 @@ class NodeKindsTest(unittest.TestCase):
             figures[2:],
             [
                 ("Cheaper machine types", 277, 204),
-                ("Packing across pools", 204, 29),
+                ("One big pool", 204, 29),
                 (FEWER, 29, 29),
                 ("Spot", 29, 29),
             ],

@@ -4,8 +4,8 @@ An app is a Deployment or an Argo Rollout, and its copies are its pods the run r
 no HorizontalPodAutoscaler of its own runs at 2 copies for half of the hours. An app the platform puts back as it was
 stays as it is, and so do StatefulSets, DaemonSets and Jobs.
 
-The pods left at quiet times are packed onto as few of step 4's machines as hold them, under step 4's rules; no pool
-grows. Those machines run the quiet half of the hours, and step 4's the other half, all at regular prices.
+The pods left at quiet times are packed onto as few of step 4's machines as hold them, by step 4's rules. Those
+machines run the quiet half of the hours, and step 4's the other half, all at regular prices.
 """
 
 from dataclasses import replace
@@ -15,7 +15,7 @@ from zoorik.kubectl.api import Scaling
 from zoorik.kubectl.objects import ADDON_MODE, Autoscaler
 from zoorik.kubernetes.model import ClusterState, Phase, Pod, Workload
 from zoorik.kubernetes.steps import QUIET_HOURS, month
-from zoorik.kubernetes.steps.pack_across_pools import across
+from zoorik.kubernetes.steps.packed import open_machines, packed
 from zoorik.kubernetes.steps.smaller_pods import RECONCILE
 
 ROW = "fewer copies at quiet times"
@@ -45,10 +45,8 @@ class FewerCopies:
         running = quiet_pods(state.pods, self._scaling.autoscalers)
         if len(running) == len(state.pods):
             return state
-        packed = across(replace(state, pods=running), grow=False)
-        if packed is None:
-            return state
-        quiet = replace(state, phases=(Phase(QUIET_HOURS, packed.machines, packed.pods),))
+        left = packed(replace(state, pods=running), open_machines(state.machines))
+        quiet = replace(state, phases=(Phase(QUIET_HOURS, left.machines, left.pods),))
         return quiet if month(quiet) < month(state) else state
 
 

@@ -26,7 +26,7 @@ from zoorik.kubernetes.placement import (
     pod_total,
     requests_of,
 )
-from zoorik.kubernetes.steps import SHARED_ROW
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW
 
 HEADROOM = Fraction(11, 10)
 # Today's floors: 0.010 cores, in millicores, and 32 MiB, in bytes.
@@ -154,7 +154,7 @@ class SmallerPods:
 
     name = "Smaller pods"
     row = SHARED_ROW
-    assumption = ""
+    assumption = SHARED_ASSUMPTION
 
     def __init__(self, peaks: Mapping[ContainerKey, Peak], limit_ranges: Sequence[LimitRange]) -> None:
         """Size from peaks, within limit_ranges."""

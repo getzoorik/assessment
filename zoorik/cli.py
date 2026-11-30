@@ -63,7 +63,7 @@ STEPS = (
     "  1. smaller pods: each container's request becomes its peak use x 1.1\n"
     "  2. spare machines: each pool's pods on as few of its machines as hold them\n"
     "  3. cheaper machine types: the cheapest type, or mix of two, for each pool\n"
-    "  4. packing across pools: each pod may move to any pool where it can run\n"
+    "  4. one big pool: each app on any of the cluster's machines\n"
     "  5. fewer copies at quiet times: each app with 3 or more copies and no\n"
     "     autoscaler of its own runs at 2 copies for 12 hours a day\n"
     "  6. spot: the machines running at quiet times, 12 h a day, on spot"

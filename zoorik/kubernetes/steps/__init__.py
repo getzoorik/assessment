@@ -9,13 +9,16 @@ A pipeline may have a tail: steps that read the whole fleet the others leave, su
 each step is settled, which is to run the tail on it, so a step is measured by what the fleet costs after the tail.
 """
 
+from math import fsum
 from typing import Dict, Iterable, Protocol, Sequence, Tuple
 
 from zoorik.format import half_up
 from zoorik.kubernetes.model import WEEK, ClusterState, LineKey, Machine, Pool, Rate, StepResult, line_of
 
-# The page-1 row smaller pods, spare machines and packing across pools count in, whose saving the workload table splits.
-SHARED_ROW = "smaller pods and spare machines (packing included)"
+# The page-1 row smaller pods, spare machines and one big pool count in, whose saving the workload table splits, and
+# what it rests on.
+SHARED_ROW = "smaller pods, spare machines and one big pool"
+SHARED_ASSUMPTION = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
 # The quiet hours of the week: 12 a day.
 QUIET_HOURS = WEEK // 2
 
@@ -40,12 +43,12 @@ class Step(Protocol):
 
 
 def fleet_month(machines: Iterable[Machine]) -> float:
-    """Give what priced machines that run every hour cost a month, unrounded."""
+    """Give what priced machines that run every hour cost a month, unrounded: the same in whatever order they are."""
     counts: Dict[Rate, int] = {}
     for machine in machines:
         if machine.rate is not None:
             counts[machine.rate] = counts.get(machine.rate, 0) + 1
-    return sum(number * rate.month for rate, number in counts.items())
+    return fsum(number * rate.month for rate, number in counts.items())
 
 
 def line_months(state: ClusterState) -> Dict[LineKey, int]:
@@ -67,10 +70,10 @@ def month(state: ClusterState) -> int:
     return sum(line_months(state).values())
 
 
-def priced_pools(state: ClusterState) -> Tuple[Pool, ...]:
-    """Give the pools whose machines all have a price; any other pool takes no part in the steps."""
-    unpriced = {machine.pool for machine in state.machines if machine.rate is None}
-    return tuple(pool for pool in state.pools if pool.id not in unpriced)
+def open_pools(state: ClusterState) -> Tuple[Pool, ...]:
+    """Give the pools whose machines are all open; any other pool keeps its machine types."""
+    closed = {machine.pool for machine in state.machines if not machine.open}
+    return tuple(pool for pool in state.pools if pool.id not in closed)
 
 
 def minimum(machines: Iterable[Machine]) -> int:

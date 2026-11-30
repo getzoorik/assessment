@@ -1,6 +1,7 @@
-"""What the Kubernetes part prices a cluster's machines at, and the kinds of disk their types take."""
+"""What the Kubernetes part prices a cluster's machines at, the kinds of disk their types take, and a pool's lines."""
 
 import unittest
+from dataclasses import replace
 from typing import Dict
 
 from tests.unit.fleet import TYPE, api_pod, disk, machine, pool, state
@@ -10,7 +11,7 @@ from zoorik.cloud.keys import AZURE
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Storage
 from zoorik.kubectl.objects import CsiNode, PersistentVolumeClaim
-from zoorik.kubernetes.assessment import Price, PriceKey, Reading, assess, equipped, rated, types_of
+from zoorik.kubernetes.assessment import Price, PriceKey, Reading, assess, equipped, line_results, rated, types_of
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.model import ClusterId, Rate
@@ -113,3 +114,48 @@ class EquippedTest(unittest.TestCase):
         self.assertEqual(types_of(CLUSTER, {key: types}), types)
         self.assertEqual(types_of(CLUSTER, {key: AssessmentError("denied")}), {})
         self.assertEqual(types_of(CLUSTER, {}), {})
+
+
+class AssessTest(unittest.TestCase):
+    """The steps a cluster runs through."""
+
+    def test_the_cluster_is_one_big_pool_of_todays_machines(self) -> None:
+        """Pods tied to their pools: seven of 0.5 cores on a2 (8 cores, $219), four of 1.1 on b1 (8 cores, $365).
+
+        a1 (4 cores, $73) is empty. Spare machines packs a's 3.5 cores on a1, so a2 goes: $657 to $438. In one big pool
+        a2 comes back for what a1 doesn't hold of all 7.9 cores, and b1 goes: $292.
+        """
+        hourly = {"A1": 0.1, "A2": 0.3, "B1": 0.5}
+        cores = {"A1": 4, "A2": 8, "B1": 8}
+        agent_pool = "kubernetes.azure.com/agentpool"
+        nodes = [
+            replace(
+                node(name.lower(), {TYPE_LABEL: name, agent_pool: name[0].lower()}),
+                allocatable={"cpu": number * 1000, "memory": 16 * 2**30, "pods": 110},
+            )
+            for name, number in cores.items()
+        ]
+        pods = [api_pod(f"a-{n}", 500, node="a2", node_selector={agent_pool: "a"}) for n in range(7)]
+        pods += [api_pod(f"b-{n}", 1100, node="b1", node_selector={agent_pool: "b"}) for n in range(4)]
+        source = aks_read(nodes, pods)
+        listed: Dict[PriceKey, Price] = {}
+        for name, price in hourly.items():
+            listed[(AZURE, REGION, name, Capacity.REGULAR)] = price
+            listed[(AZURE, REGION, name, Capacity.SPOT)] = f"no spot price for {name} in westeurope"
+        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()))
+        figures = [(each.name, each.before, each.after) for each in result.steps if each.saving]
+        self.assertEqual(figures, [("Spare machines", 657, 438), ("One big pool", 438, 292)])
+
+
+class LineResultsTest(unittest.TestCase):
+    """A pool's lines, of machines of one type bought one way."""
+
+    def test_a_pools_lines_are_todays_then_those_the_steps_add(self) -> None:
+        """Apps runs E today and D after, which comes second, though D comes first by name."""
+        today = state([pool()], [machine("m1", hourly=0.1, machine_type=OTHER_TYPE)], [])
+        after = replace(today, machines=(machine("m2"),))
+        lines = line_results(today, after, {TYPE: 0.08, OTHER_TYPE: 0.04})
+        self.assertEqual(
+            [(each.machine_type, each.today, each.after, each.cost_today, each.cost_after) for each in lines],
+            [(OTHER_TYPE, 1, 0, 73, 0), (TYPE, 0, 1, 0, 146)],
+        )

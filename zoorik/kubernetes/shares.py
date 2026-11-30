@@ -3,7 +3,8 @@
 A workload's weight is half its share of the CPU all workloads free plus half its share of the memory, or its share of
 the one resource freed when only one is. Each share is rounded down, and the dollars left go to the largest remainders,
 so the shares add up to the saving exactly. A raised workload frees nothing, nor does a held one, which keeps today's
-requests. Shares are never added on top.
+requests. Pods on a closed machine free nothing of it either, so only those on open ones count. Shares are never added
+on top.
 """
 
 import math
@@ -52,12 +53,15 @@ def split(saving: int, freed: Mapping[Workload, Freed]) -> Dict[Workload, int]:
 
 def workload_results(today: ClusterState, after: ClusterState, saving: int) -> Tuple[WorkloadResult, ...]:
     """Give each workload's freed CPU and memory from today's requests to after's, and its share of saving."""
-    before = {pod.key: pod for pod in today.pods}
+    open_machines = {machine.name for machine in today.machines if machine.open}
+    before = {pod.key: pod for pod in today.pods if pod.node in open_machines}
     freed: Dict[Workload, Freed] = {}
     raised = set()
     held = set()
     for pod in after.pods:
-        old = before[pod.key]
+        old = before.get(pod.key)
+        if old is None:
+            continue
         each = freed.get(pod.workload, Freed(0, 0))
         freed[pod.workload] = Freed(
             each.cpu + old.request.get(CPU, 0) - pod.request.get(CPU, 0),

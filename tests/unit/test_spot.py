@@ -1,26 +1,29 @@
-"""Step 6, spot: the figures worked out by hand, the lines that stay regular, and all six steps in order."""
+"""Step 6, spot: the figures worked out by hand, the machines that stay regular, and all six steps in order."""
 
 import unittest
 from dataclasses import replace
 from typing import List
 
-from tests.unit.fleet import GIB, TYPE, machine, peaks, pool, state
+from tests.unit.fleet import GIB, TYPE, api_pod, machine, peaks, placed, pool, state
 from tests.unit.test_cheaper_types import offer, search_of
 from tests.unit.test_fewer_copies import NOTHING, WEB, app
-from tests.unit.test_pack_across_pools import TYPE_A, TYPE_B, TYPE_D, groups_on_a
 from zoorik.kubernetes.assessment import app_results, line_results
+from zoorik.kubernetes.collect import NODE_GROUP
 from zoorik.kubernetes.model import ClusterState, Rate
 from zoorik.kubernetes.placement import empty_room, overheads
 from zoorik.kubernetes.steps import Pipeline, Step, fewer_copies, month
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes
 from zoorik.kubernetes.steps.fewer_copies import FewerCopies
-from zoorik.kubernetes.steps.pack_across_pools import PackAcrossPools
+from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
-from zoorik.kubernetes.steps.spare_machines import SpareMachines
 from zoorik.kubernetes.steps.spot import ASSUMPTION, ROW, Spot
 from zoorik.pricing.machines import Capacity
 
 NO_SPOT_PRICE = f"no spot price for {TYPE} in westeurope"
+# A and D give 4 cores and 16 GiB, B 8 cores and 32 GiB.
+TYPE_A = "a.xlarge"
+TYPE_D = "d.xlarge"
+TYPE_B = "b.2xlarge"
 
 
 def over_full(after: ClusterState) -> List[str]:
@@ -36,6 +39,19 @@ def over_full(after: ClusterState) -> List[str]:
             if any(free < 0 for free in room.free.values()):
                 names.append(each.name)
     return names
+
+
+def groups_on_a() -> ClusterState:
+    """Make node groups p (5 machines) and q (3) of A at $0.20 an hour, with a pod of web's, 1 core, on each machine."""
+    groups = [pool(name, NODE_GROUP) for name in "pq"]
+    machines = []
+    pods = []
+    for group, number in zip(groups, (5, 3)):
+        for index in range(1, number + 1):
+            name = f"{group.name}{index}"
+            machines.append(machine(name, pool=group.id, machine_type=TYPE_A))
+            pods.append(placed(api_pod(f"{name}-pod", 1000, 2 * GIB), name, group.id, workload=WEB))
+    return state(groups, machines, pods)
 
 
 def with_spot(before: ClusterState, spot: float) -> ClusterState:
@@ -72,22 +88,23 @@ class WorkedFigureTest(unittest.TestCase):
 class StaysRegularTest(unittest.TestCase):
     """The machines that keep their price at quiet times."""
 
-    def test_a_system_pool_a_machine_on_spot_and_an_unpriced_machine_stay_as_they_are(self) -> None:
-        """An AKS system pool stays regular, a machine on spot keeps its price, and an unpriced one has none.
+    def test_a_system_pool_a_machine_on_spot_and_a_closed_machine_stay_as_they_are(self) -> None:
+        """An AKS system pool stays regular, a machine on spot keeps its price, and so does a closed one, if it has any.
 
         Nothing is said of their spot prices, since none of them could run spot.
         """
         machines = [
             machine("m1", pool=pool("system").id, rate=Rate(0.2, spot=0.08), system=True),
             machine("m2", pool=pool("spot").id, hourly=0.04, capacity=Capacity.SPOT),
-            machine("m3", pool=pool("win").id, hourly=None, note="only Linux machines are priced"),
+            machine("m3", pool=pool("win").id, hourly=None, note="only Linux machines are priced", open=False),
+            machine("m4", pool=pool("gpu").id, rate=Rate(0.9, spot=0.3), open=False),
         ]
-        before = state([pool("system"), pool("spot"), pool("win")], machines, [])
+        before = state([pool("system"), pool("spot"), pool("win"), pool("gpu")], machines, [])
         after = Spot().apply(before)
         self.assertEqual(after.phases[0].machines, before.machines)
         self.assertEqual(month(after), month(before))
         lines = line_results(before, after, {TYPE: NO_SPOT_PRICE})
-        self.assertEqual([(line.spot, line.spot_note) for line in lines], [(None, "")] * 3)
+        self.assertEqual([(line.spot, line.spot_note) for line in lines], [(None, "")] * 4)
 
     def test_a_type_with_no_spot_price_stays_regular_with_the_reason(self) -> None:
         """The line keeps its regular price at quiet times too, and says why it has no spot price."""
@@ -108,7 +125,6 @@ class AllStepsTest(unittest.TestCase):
         cost after.
         """
         today = with_spot(groups_on_a(), 0.07)
-        today = replace(today, pods=tuple(replace(pod, workload=WEB) for pod in today.pods))
         spot = {TYPE_A: 0.07, TYPE_D: 0.06, TYPE_B: 0.13}
         offers = [offer(TYPE_A, 0.2, 4, 16), offer(TYPE_D, 0.18, 4, 16), offer(TYPE_B, 0.38, 8, 32)]
         offers = [replace(each, rate=replace(each.rate, spot=spot[each.machine_type])) for each in offers]
@@ -116,7 +132,7 @@ class AllStepsTest(unittest.TestCase):
             SmallerPods({}, ()),
             SpareMachines(),
             CheaperTypes(search_of(today, offers)),
-            PackAcrossPools(),
+            OneBigPool(today.machines),
             FewerCopies(NOTHING),
             Spot(),
         ]
@@ -128,7 +144,7 @@ class AllStepsTest(unittest.TestCase):
                 ("Smaller pods", 1168, 1168, 0),
                 ("Spare machines", 1168, 438, 730),
                 ("Cheaper machine types", 438, 394, 44),
-                ("Packing across pools", 394, 263, 131),
+                ("One big pool", 394, 263, 131),
                 ("Fewer copies at quiet times", 263, 197, 66),
                 ("Spot", 197, 153, 44),
             ],
@@ -147,7 +163,7 @@ class AllStepsTest(unittest.TestCase):
             SmallerPods(peaks(today.pods, 1500, GIB // 2), ()),
             SpareMachines(),
             CheaperTypes(search_of(today, [offer(TYPE, 0.2, 4, 16)])),
-            PackAcrossPools(),
+            OneBigPool(today.machines),
             FewerCopies(NOTHING),
             Spot(),
         ]

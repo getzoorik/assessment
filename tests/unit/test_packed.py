@@ -1,11 +1,11 @@
-"""Step 2, spare machines, and the pipeline both steps run in: the figures worked out by hand."""
+"""Steps 2 and 4, spare machines and one big pool, and the pipeline they run in: the figures worked out by hand."""
 
 import unittest
 from dataclasses import replace
 from typing import Any, Dict, List
 from unittest import mock
 
-from tests.unit.fleet import GIB, api_pod, disk, local_volume, machine, peaks, placed, pool, state
+from tests.unit.fleet import GIB, TYPE, api_pod, disk, local_volume, machine, peaks, placed, pool, state, taint
 from zoorik.kubectl.objects import (
     AffinityTerm,
     LabelSelector,
@@ -13,18 +13,21 @@ from zoorik.kubectl.objects import (
     PersistentVolume,
     Requirement,
     SpreadConstraint,
+    Toleration,
     with_kept_labels,
 )
 from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes import packing
-from zoorik.kubernetes.catalogue import AZURE_DISK
-from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONTROLLER
-from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Pod, StepResult, Workload
-from zoorik.kubernetes.placement import HOSTNAME, OS_LABEL, ZONE_LABEL
+from zoorik.kubernetes.assessment import line_results
+from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM
+from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONTROLLER, TYPE_LABEL
+from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, StepResult, Workload
+from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import Pipeline, month
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
+from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
-from zoorik.kubernetes.steps.spare_machines import SpareMachines
+from zoorik.pricing.machines import Capacity
 
 A = Workload("Deployment", "shop", "a")
 B = Workload("Deployment", "shop", "b")
@@ -303,13 +306,14 @@ class StayingTest(unittest.TestCase):
 
 
 class PoolsTest(unittest.TestCase):
-    """Unpriced pools and the platform minimum."""
+    """Closed machines, and the System machine a cluster keeps."""
 
     def test_a_windows_pool_takes_no_pods_and_adds_nothing_to_cost_today(self) -> None:
         """The Windows pool has no price, so it counts in no total, keeps its machines and takes no Linux pod."""
         windows = pool("win")
         win_machines = [
-            machine(name, pool=windows.id, labels={OS_LABEL: "windows"}, hourly=None) for name in ("w1", "w2")
+            machine(name, pool=windows.id, labels={OS_LABEL: "windows"}, hourly=None, open=False)
+            for name in ("w1", "w2")
         ]
         pods = [placed(api_pod("app-1"), "m1"), placed(api_pod("app-2"), "m2")]
         today = state([pool(), windows], [machine("m1"), machine("m2"), *win_machines], pods)
@@ -318,7 +322,33 @@ class PoolsTest(unittest.TestCase):
         self.assertEqual(names(after), ["m1", "w1", "w2"])
         self.assertEqual(set(where(after).values()), {"m1"})
 
-    def test_an_aks_system_pool_keeps_one_machine_and_a_user_pool_reaches_none(self) -> None:
+    def test_a_closed_machine_stays_beside_its_pools_open_ones(self) -> None:
+        """m3, at $0.05, is closed: its pod stays on it, m1 takes m2's pod and not m3's: $329 to $183."""
+        machines = [machine("m1"), machine("m2"), machine("m3", hourly=0.05, open=False)]
+        pods = [placed(api_pod(f"app-{n}", 1000), f"m{n}") for n in (1, 2, 3)]
+        today = state([pool()], machines, pods)
+        after = SpareMachines().apply(today)
+        self.assertEqual((month(today), month(after)), (329, 183))
+        self.assertEqual(where(after), {"app-1": "m1", "app-2": "m1", "app-3": "m3"})
+
+    def test_a_pod_of_another_pool_counts_in_affinity(self) -> None:
+        """W needs cache in its zone, where another pool's m1 has it, so w may join y on q2, and q1 goes: $365 to $219.
+
+        Were cache's pod not counted, w would find no machine, and y would join it on q1, at $146 rather than $73.
+        """
+        near = AffinityTerm(LabelSelector({"app": "cache"}, ()), (), None, ZONE_LABEL, (), ())
+        other = pool("other")
+        machines = [machine("m1"), machine("q1", pool=other.id), machine("q2", pool=other.id, hourly=0.1)]
+        pods = [
+            placed(api_pod("cache", 1000, labels={"app": "cache"}), "m1"),
+            placed(api_pod("w", 1000, affinity=(near,)), "q1", other.id),
+            placed(api_pod("y", 1000), "q2", other.id),
+        ]
+        today = state([pool(), other], machines, pods)
+        after = SpareMachines().apply(today)
+        self.assertEqual((month(today), month(after), where(after)["w"]), (365, 219, "q2"))
+
+    def test_a_system_pool_keeps_one_machine_and_a_user_pool_reaches_none(self) -> None:
         """Pools with only machine overhead on them: the system pool keeps one machine, the user pool none."""
         system, user = pool("system"), pool("user")
         daemons = [
@@ -333,6 +363,279 @@ class PoolsTest(unittest.TestCase):
         ]
         after = SpareMachines().apply(state([system, user], machines, daemons))
         self.assertEqual(names(after), ["s1"])
+
+
+def big_pool(today: ClusterState) -> ClusterState:
+    """Pack a cluster as one big pool."""
+    return OneBigPool(today.machines).apply(today)
+
+
+def on(name: str, node: Machine, source_changes: Dict[str, Any], **changes: Any) -> Pod:
+    """Place a pod of 1 core and 1 GiB called name on node, its pod spec and placement changed."""
+    return placed(api_pod(name, 1000, GIB, **source_changes), node.name, node.pool, **changes)
+
+
+# Pools at $0.10 and $0.20 an hour.
+CHEAP = pool("p")
+DEAR = pool("q")
+
+
+class OneBigPoolTest(unittest.TestCase):
+    """Every open machine packed together: the figures worked out by hand."""
+
+    def test_two_pools_go_from_394_to_263(self) -> None:
+        """At $0.18 an hour: p1 and p2 hold 3 and 2 pods of 1 core, q1 3. Two machines hold the eight: $394 to $263."""
+        p, q = pool("p"), pool("q")
+        layout = {"p1": (p, 3), "p2": (p, 2), "q1": (q, 3)}
+        pods = [
+            placed(api_pod(f"{name}-{index}", 1000, 2 * GIB), name, each.id)
+            for name, (each, number) in layout.items()
+            for index in range(number)
+        ]
+        machines = [machine(name, pool=each.id, hourly=0.18) for name, (each, _) in layout.items()]
+        before = state([p, q], machines, pods)
+        after, results = Pipeline([OneBigPool(before.machines)]).run(before)
+        figures = [(each.name, each.row, each.assumption, each.before, each.after) for each in results]
+        self.assertEqual(figures, [("One big pool", SHARED_ROW, SHARED_ASSUMPTION, 394, 263)])
+        self.assertEqual((names(after), {pod.pool for pod in after.pods}), (["p1", "p2"], {"node pool p"}))
+        self.assertEqual(
+            SHARED_ASSUMPTION, "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
+        )
+
+    @staticmethod
+    def worked_pools() -> ClusterState:
+        """Make pools a and b, of 7 pods of 0.5 cores on a2 and 4 of 1.1 on b1.
+
+        a1 is $73, a2 (8 cores) $219, and b1 (8 cores) $365.
+        """
+        a, b = pool("a"), pool("b")
+        eight = {"cpu": 8000, "memory": 32 * GIB, "pods": 110}
+        machines = [
+            machine("a1", pool=a.id, hourly=0.1),
+            machine("a2", pool=a.id, hourly=0.3, allocatable=eight),
+            machine("b1", pool=b.id, hourly=0.5, allocatable=eight),
+        ]
+        pods = [placed(api_pod(f"a-{n}", 500), "a2", a.id) for n in range(7)]
+        pods += [placed(api_pod(f"b-{n}", 1100), "b1", b.id) for n in range(4)]
+        return state([a, b], machines, pods)
+
+    def test_a_machine_an_earlier_step_removed_may_come_back(self) -> None:
+        """Spare machines packs a's 3.5 cores on a1 ($64 a share) rather than a2 ($96), so a2 goes: $657 to $438.
+
+        All 7.9 cores: a1 ($144 a share) takes three of 1.1 and one of 0.5, a2 ($216) the other 4.1 cores, and b1 ($360)
+        goes: $292. Without today's machines, a1 and b1 hold all of it and a1 alone doesn't: $438.
+        """
+        today = self.worked_pools()
+        for machines, expected in ((today.machines, 292), ((), 438)):
+            with self.subTest(machines):
+                after, results = Pipeline([SpareMachines(), OneBigPool(machines)]).run(today)
+                self.assertEqual([(each.before, each.after) for each in results], [(657, 438), (438, expected)])
+                self.assertEqual(names(after), ["a1", "a2"] if machines else ["a1", "b1"])
+
+    def test_a_packing_that_would_cost_more_is_not_applied(self) -> None:
+        """Three pods of 2.5 cores on one machine of 8 at $161: three of 4 cores at $73, $137 a share, would cost $219.
+
+        The large one costs $151 a share.
+        """
+        small, large = pool("small"), pool("large")
+        removed = [machine(f"s{n}", pool=small.id, hourly=0.1) for n in (1, 2, 3)]
+        room = {"cpu": 8000, "memory": 32 * GIB, "pods": 110}
+        pods = [placed(api_pod(f"l-{n}", 2500, GIB), "l1", large.id) for n in range(3)]
+        before = state([small, large], [machine("l1", pool=large.id, hourly=0.22, allocatable=room)], pods)
+        self.assertEqual((month(before), OneBigPool(removed).apply(before)), (161, before))
+
+    def test_a_machine_on_spot_takes_pods_into_its_room(self) -> None:
+        """The spot machine (1 of 4 cores in use) takes two of the four pods of 1.5 cores: $29 + 2 x $146 to $175."""
+        spot, regular = pool("spot"), pool("regular")
+        s1 = machine("s1", pool=spot.id, hourly=0.04, capacity=Capacity.SPOT)
+        pods = [placed(api_pod("s-1", 1000, GIB), "s1", spot.id)]
+        pods += [placed(api_pod(f"r-{n}", 1500, GIB), f"r{1 + n // 2}", regular.id) for n in range(4)]
+        machines = [s1, machine("r1", pool=regular.id), machine("r2", pool=regular.id)]
+        before = state([spot, regular], machines, pods)
+        after = big_pool(before)
+        self.assertEqual((month(before), month(after), names(after)), (321, 175, ["r1", "s1"]))
+
+    def test_a_closed_machine_takes_no_part(self) -> None:
+        """The unpriced pool's machine has room, but takes neither of the priced pool's pods, and keeps its own."""
+        unpriced, priced = pool("unpriced"), pool("priced")
+        u1 = machine("u1", pool=unpriced.id, hourly=None, open=False)
+        p1, p2 = machine("p1", pool=priced.id), machine("p2", pool=priced.id)
+        before = state([unpriced, priced], [u1, p1, p2], [on("u-1", u1, {}), on("p-1", p1, {}), on("p-2", p2, {})])
+        after = big_pool(before)
+        self.assertEqual((month(before), month(after)), (292, 146))
+        self.assertEqual((where(after), names(after)), ({"u-1": "u1", "p-1": "p1", "p-2": "p1"}, ["p1", "u1"]))
+
+
+class SystemMachineTest(unittest.TestCase):
+    """An AKS cluster with machines in System pools keeps one of them, which opens first."""
+
+    @staticmethod
+    def two_and_one(*more: int) -> ClusterState:
+        """Make a System pool of two at $146 and a user machine of 8 cores at $73, a 1-core pod on each, and more."""
+        system, user = pool("system"), pool("user")
+        u1 = machine("u1", pool=user.id, hourly=0.1, allocatable={"cpu": 8000, "memory": 32 * GIB, "pods": 110})
+        machines = [machine(name, pool=system.id, system=True) for name in ("s1", "s2")] + [u1]
+        pods = [placed(api_pod(f"{each.name}-pod", 1000, GIB), each.name, each.pool) for each in machines]
+        pods += [placed(api_pod(f"more-{cpu}", cpu), "u1", user.id) for cpu in more]
+        return state([system, user], machines, pods)
+
+    def test_the_kept_system_machine_takes_the_pods(self) -> None:
+        """Spare machines packs the System pool on s1: $365 to $219. Then s1 holds all three, 3 of 4 cores: $146."""
+        today = self.two_and_one()
+        after, results = Pipeline([SpareMachines(), OneBigPool(today.machines)]).run(today)
+        self.assertEqual([(each.before, each.after) for each in results], [(365, 219), (219, 146)])
+        self.assertEqual(set(where(after).values()), {"s1"})
+
+    def test_a_pod_the_system_machine_cannot_hold_keeps_the_user_machine(self) -> None:
+        """With a pod of 5 cores on u1 as well: s1 opens first for the System rule, and u1 holds the 5 cores: $219."""
+        today = self.two_and_one(5000)
+        after, results = Pipeline([SpareMachines(), OneBigPool(today.machines)]).run(today)
+        self.assertEqual([(each.before, each.after) for each in results], [(365, 219), (219, 219)])
+        self.assertEqual(names(after), ["s1", "u1"])
+
+    def test_two_system_pools_keep_one_machine_of_the_two(self) -> None:
+        """One System machine in each of two pools, at $146 and $73, and a pod of 1 core on each: $219 to $73.
+
+        The cheaper one opens first, and holds both.
+        """
+        pools = [pool("a"), pool("b")]
+        machines = [
+            machine(f"s{n}", pool=each.id, hourly=hourly, system=True)
+            for n, (each, hourly) in enumerate(zip(pools, (0.2, 0.1)))
+        ]
+        pods = [placed(api_pod(f"{each.name}-pod", 1000), each.name, each.pool) for each in machines]
+        after = big_pool(state(pools, machines, pods))
+        self.assertEqual((names(after), month(after)), (["s1"], 73))
+
+    def test_a_system_machine_that_stays_is_the_one_kept(self) -> None:
+        """With s1 closed, or kept by a bare pod of 4 cores, no other System machine is kept: u1 takes s2's pod.
+
+        At $146 and $73 for s1 and s2, $219 together, and $36.50 for u1: $256 to $146 + $37.
+        """
+        system, user = pool("system"), pool("user")
+        for closed in (True, False):
+            with self.subTest(closed):
+                s1 = machine("s1", pool=system.id, system=True, open=not closed)
+                s2 = machine("s2", pool=system.id, system=True, hourly=0.1)
+                u1 = machine("u1", pool=user.id, hourly=0.05)
+                pods = [
+                    placed(api_pod("bare", 4000, controller=None), "s1", system.id, stays=NO_CONTROLLER),
+                    placed(api_pod("s2-pod", 1000), "s2", system.id),
+                    placed(api_pod("u1-pod", 1000), "u1", user.id),
+                ]
+                before = state([system, user], [s1, s2, u1], pods)
+                after = big_pool(before)
+                self.assertEqual((month(before), month(after), names(after)), (256, 183, ["s1", "u1"]))
+
+    def test_a_pool_whose_system_machine_goes_shows_0(self) -> None:
+        """The System machine opens first and takes the four pods of three pools, so the others go: $511 to $146."""
+        system, user, cheap = pool("system"), pool("user"), pool("cheap")
+        machines = [
+            machine("s1", pool=system.id, system=True),
+            machine("s2", pool=system.id, system=True),
+            machine("u1", pool=user.id),
+            machine("c1", pool=cheap.id, hourly=0.1),
+        ]
+        pods = [placed(api_pod(f"{each.name}-pod", 1000, GIB), each.name, each.pool) for each in machines]
+        before = state([system, user, cheap], machines, pods)
+        after = big_pool(before)
+        self.assertEqual((month(before), month(after), set(where(after).values())), (511, 146, {"s1"}))
+        lines = [(each.pool, each.today, each.after) for each in line_results(before, after, {TYPE: 0.08})]
+        self.assertEqual(lines, [("system", 2, 1), ("user", 1, 0), ("cheap", 1, 0)])
+
+    def test_spread_counts_the_kept_system_machine(self) -> None:
+        """Two of web, spread over machines, join on the System machine, which stays alone: $438 to $146.
+
+        When a taint keeps web off it, it is still a machine with none, so u1 can't hold both (1 + 1 - 0): $438 stays.
+        """
+        system, user = pool("system"), pool("user")
+        for taints, expected in (((), 146), ((taint("node.kubernetes.io/unschedulable"),), 438)):
+            with self.subTest(taints):
+                machines = [machine("s1", pool=system.id, system=True, taints=taints)]
+                machines += [machine(name, pool=user.id) for name in ("u1", "u2")]
+                pods = [replace(web(f"web-{n}", f"u{n}"), pool=user.id) for n in (1, 2)]
+                before = state([system, user], machines, pods)
+                self.assertEqual((month(before), month(big_pool(before))), (438, expected))
+
+
+class BlockedMoveTest(unittest.TestCase):
+    """What one big pool can't do: the pod stays on its machine, and so does the machine."""
+
+    def test_with_nothing_in_the_way_the_pod_joins_the_cheaper_machine(self) -> None:
+        """q-1 fits beside p-1, so q's machine goes: $219 a month to $73."""
+        p1, q1 = machine("p1", pool=CHEAP.id, hourly=0.1), machine("q1", pool=DEAR.id)
+        before = state([CHEAP, DEAR], [p1, q1], [on("p-1", p1, {}), on("q-1", q1, {})])
+        after = big_pool(before)
+        self.assertEqual((month(before), month(after)), (219, 73))
+        self.assertEqual(where(after), {"p-1": "p1", "q-1": "p1"})
+
+    def test_a_selector_a_taint_a_zone_bound_volume_and_another_architecture_each_keep_the_pod(self) -> None:
+        """Each of four rules keeps q-1 and q's machine where they are.
+
+        q-1 selects a label only q's machine has; p's machine has a taint q-1 doesn't tolerate; q-1's volume is bound to
+        zone 2, where p has no machine; or p runs arm64 and q-1 amd64.
+        """
+        zone_2 = NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("zone-2",)),), ())
+        volume = PersistentVolume("pv-q", AZURE_DISK, None, (zone_2,), False)
+        dedicated = taint("dedicated", value="p")
+        tolerates = (Toleration("dedicated", "Equal", "p", "NoSchedule"),)
+        p1, q1 = machine("p1", pool=CHEAP.id, hourly=0.1), machine("q1", pool=DEAR.id)
+        team, tainted = replace(q1, labels={**q1.labels, "team": "q"}), replace(p1, taints=(dedicated,))
+        zoned = machine("q1", "zone-2", DEAR.id, attach={AZURE_DISK: 8})
+        with_driver, arm = replace(p1, attach=zoned.attach), replace(p1, labels={**p1.labels, ARCH_LABEL: "arm64"})
+        cases = {
+            "selector": (p1, team, on("p-1", p1, {}), on("q-1", team, {"node_selector": {"team": "q"}})),
+            "taint": (tainted, q1, on("p-1", tainted, {"tolerations": tolerates}), on("q-1", q1, {})),
+            "zone-bound volume": (with_driver, zoned, on("p-1", p1, {}), on("q-1", zoned, {}, volumes=(volume,))),
+            "architecture": (arm, q1, on("p-1", arm, {}, arch="arm64"), on("q-1", q1, {})),
+        }
+        for name, (p_machine, q_machine, p_pod, q_pod) in cases.items():
+            with self.subTest(name):
+                before = state([CHEAP, DEAR], [p_machine, q_machine], [p_pod, q_pod])
+                self.assertEqual(where(big_pool(before))["q-1"], "q1")
+
+    def test_a_pod_that_stays_takes_its_room(self) -> None:
+        """P-1 has no controller, so it stays on p1. With 3 cores it leaves q-1 (2) no room: $219 stays. With 2: $73."""
+        p1, q1 = machine("p1", pool=CHEAP.id, hourly=0.1), machine("q1", pool=DEAR.id)
+        for cpu, expected in ((3000, 219), (2000, 73)):
+            with self.subTest(cpu):
+                bare = placed(api_pod("p-1", cpu, controller=None), "p1", CHEAP.id, stays=NO_CONTROLLER)
+                before = state([CHEAP, DEAR], [p1, q1], [bare, placed(api_pod("q-1", 2000), "q1", DEAR.id)])
+                self.assertEqual((month(before), month(big_pool(before))), (219, expected))
+
+    def test_a_driver_only_one_pools_machine_has_keeps_it(self) -> None:
+        """Q-1's volume needs a driver that only q1 has: $219 goes to q1's $146, or p1's $73 when p1 has it too."""
+        for attach, expected in (({}, 146), ({AZURE_DISK: 8}, 73)):
+            with self.subTest(attach):
+                p1 = machine("p1", pool=CHEAP.id, hourly=0.1, attach=attach)
+                q1 = machine("q1", pool=DEAR.id, attach={AZURE_DISK: 8})
+                q_pod = placed(api_pod("q-1", 2000), "q1", DEAR.id, volumes=(disk("pv-q"),))
+                before = state([CHEAP, DEAR], [p1, q1], [on("p-1", p1, {}), q_pod])
+                self.assertEqual((month(before), month(big_pool(before))), (219, expected))
+
+    def test_a_premium_disk_moves_only_to_a_machine_that_takes_premium_disks(self) -> None:
+        """q-1's Premium SSD keeps it off p's size, which takes none, so p-1 joins it, $146; else both on p1, $73."""
+        volume = disk("pv-q", "Premium_LRS")
+        for gives, expected in ((frozenset(), 146), (frozenset({PREMIUM}), 73)):
+            with self.subTest(gives):
+                p1 = machine("p1", pool=CHEAP.id, hourly=0.1, attach={AZURE_DISK: 8}, gives=gives)
+                q1 = machine("q1", pool=DEAR.id, attach={AZURE_DISK: 8}, gives=frozenset({PREMIUM}))
+                q_pod = placed(api_pod("q-1", 2000), "q1", DEAR.id, volumes=(volume,))
+                before = state([CHEAP, DEAR], [p1, q1], [on("p-1", p1, {}), q_pod])
+                self.assertEqual((month(before), month(big_pool(before))), (219, expected))
+
+    def test_a_pod_that_selects_a_type_label_moves_only_to_that_type(self) -> None:
+        """q-1 selects D: it moves to r's D machine at $0.15, not to p's E at $0.10, and q's machine goes."""
+        r = pool("r")
+        other = "Standard_E4s_v5"
+        p1 = machine("p1", pool=CHEAP.id, labels={TYPE_LABEL: other}, hourly=0.1, machine_type=other)
+        q1 = machine("q1", pool=DEAR.id, labels={TYPE_LABEL: TYPE})
+        r1 = machine("r1", pool=r.id, labels={TYPE_LABEL: TYPE}, hourly=0.15)
+        pods = [on("p-1", p1, {}), on("q-1", q1, {"node_selector": {TYPE_LABEL: TYPE}}), on("r-1", r1, {})]
+        before = state([CHEAP, DEAR, r], [p1, q1, r1], pods)
+        after = big_pool(before)
+        self.assertEqual((month(before), month(after)), (329, 110 + 73))
+        self.assertEqual(where(after), {"p-1": "p1", "q-1": "r1", "r-1": "p1"})
 
 
 class StepThatAddsMachines:
