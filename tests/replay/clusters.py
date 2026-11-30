@@ -539,7 +539,7 @@ def kept_snapshot(cluster: Cluster, usage: Usage) -> Snapshot:
 
 
 def peak_table(samples: Sequence[Sample]) -> str:
-    """Give the usage section the script prints, worked out in Python as its awk works it out."""
+    """Give the usage section the script prints, worked out in Python as its awk and sort work it out."""
     answered = [top_table(sample) for sample in samples if isinstance(sample, str)]
     if not answered:
         failures = [sample.stderr for sample in samples if isinstance(sample, TopFailure)]
@@ -548,7 +548,7 @@ def peak_table(samples: Sequence[Sample]) -> str:
         f"{key.namespace} {key.pod} {key.container} {peak.cpu}m {peak.memory // MEBIBYTE}Mi"
         for key, peak in peaks(answered).items()
     ]
-    return "\n".join(rows)
+    return "\n".join(sorted(rows))
 
 
 def invoke_text(cluster: Cluster, failures: Optional[Mapping[str, str]] = None) -> str:
@@ -562,8 +562,12 @@ def invoke_text(cluster: Cluster, failures: Optional[Mapping[str, str]] = None) 
 
 
 def invoke_logs(text: str) -> str:
-    """Wrap sections as the script prints them: gzip at its default level, in base64 lines of 76, between the marks."""
-    encoded = base64.encodebytes(gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)).decode("ascii")
+    """Wrap sections as the script prints them: gzip at its default level, in base64 lines of 76, between the marks.
+
+    A lone surrogate in text is a byte of a character the script cut.
+    """
+    body = text.encode("utf-8", errors="surrogateescape")
+    encoded = base64.encodebytes(gzip.compress(body, compresslevel=6, mtime=0)).decode("ascii")
     return f"@@begin\n{encoded}@@end\n"
 
 

@@ -1,8 +1,8 @@
 """The command-invoke script, run on this computer against a made-up cluster.
 
 A stub kubectl serves the cluster's objects as kubectl get -o json gives them, and the cluster's top samples in turn.
-The system's own sh, jq, awk, gzip and base64 do the rest, so a test reads what the script itself prints. The script's
-PATH holds the stubs and links to those tools only, so no real kubectl is reachable from it.
+The system's own sh, jq, awk, sort, gzip and base64 do the rest, so a test reads what the script itself prints. The
+script's PATH holds the stubs and links to those tools only, so no real kubectl is reachable from it.
 """
 
 import json
@@ -19,7 +19,7 @@ from zoorik.kubectl.usage import SampleWindow
 
 SHELL = "/bin/sh"
 SYSTEM_PATH = "/usr/bin:/bin"
-TOOLS = ("jq", "awk", "gzip", "base64", "mktemp", "head", "tr", "cat", "rm")
+TOOLS = ("jq", "awk", "sort", "gzip", "base64", "mktemp", "head", "tr", "cat", "rm")
 SCRIPT_TIMEOUT = 300
 # Answers kubectl get from <resource>.json, or fails with <resource>.err; answers the n-th top from top-<n>.txt, or
 # fails with top-<n>.err. Every command it gets is written to calls.

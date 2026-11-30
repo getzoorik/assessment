@@ -49,12 +49,15 @@ PEAK_AWK = (
 
 
 def sampler(window: SampleWindow) -> str:
-    """Write the shell function that takes window's samples and prints their peaks, or fails when none answered."""
+    """Write the shell function that takes window's samples and prints their peaks, or fails when none answered.
+
+    The peaks are sorted, so that they take less of the answer's room once zipped.
+    """
     top = f"kubectl top pods -A --containers --no-headers --request-timeout={REQUEST_TIMEOUT}"
     return (
         f't(){{ a=; i=1; while :; do if {top} >"$d/t" 2>"$d/f"; then cat "$d/t" >>"$d/u"; a=1; fi; '
         f'[ "$i" -ge {window.samples} ] && break; i=$((i+1)); sleep {SAMPLE_INTERVAL}; done; '
-        f'[ -n "$a" ] || {{ cat "$d/f" >&2; return 1; }}; awk \'{PEAK_AWK}\' "$d/u"; }}'
+        f'[ -n "$a" ] || {{ cat "$d/f" >&2; return 1; }}; awk \'{PEAK_AWK}\' "$d/u" | sort; }}'
     )
 
 
@@ -88,7 +91,8 @@ def sections_of(logs: str) -> Dict[str, str]:
         raise ClusterUnreadable(TOO_LARGE)
     payload = "".join(lines[start : lines.index(END, start)])
     try:
-        text = gzip.decompress(base64.b64decode(payload)).decode("utf-8")
+        # The script may cut an error in the middle of a character.
+        text = gzip.decompress(base64.b64decode(payload)).decode("utf-8", errors="replace")
     except (ValueError, OSError, EOFError, zlib.error):
         raise UnexpectedResponse("unexpected answer: command invoke gave an inventory that does not decode") from None
     sections: Dict[str, List[str]] = {}

@@ -27,6 +27,7 @@ from tests.replay.clusters import (
 from tests.replay.invoke_script import missing_tools, run_script
 from tests.unit.clis import CloudTestCase, WatchingRunner
 from zoorik.cloud.azure import AzureCli
+from zoorik.cloud.cli import REASON_LENGTH
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import ClusterUnreadable, UnexpectedResponse
 from zoorik.kubectl.api import Scaling, Snapshot
@@ -172,6 +173,13 @@ class InvokeReadTest(InvokeTestCase):
             with self.subTest(payload=payload), self.assertRaisesRegex(UnexpectedResponse, "does not decode$"):
                 self.invoke(f"@@begin\n{payload}\n@@end\n")
 
+    def test_an_error_cut_inside_a_character_is_read(self) -> None:
+        """The script keeps an error's first 300 bytes, so half a character may end it: here, the first byte of two."""
+        text = invoke_text(SMALL, {AUTOSCALERS.name: "error: no caf\udcc3"})
+        read = self.invoke(invoke_logs(text))
+        self.assertEqual(read.scaling, Scaling((), f"cannot list {AUTOSCALERS.resource}: no caf\ufffd"))
+        self.assertEqual(len(read.pods), 8)
+
     def test_a_missing_section_is_unexpected(self) -> None:
         """An inventory without one of its sections is refused, naming the section."""
         logs = invoke_logs(without_section(invoke_text(SMALL), "jobs"))
@@ -212,7 +220,7 @@ class InvokeReadTest(InvokeTestCase):
         self.assertEqual(len(large.samples), DEFAULT_WINDOW.samples)
 
 
-@unittest.skipIf(missing_tools(), "the command-invoke script runs on POSIX with sh, jq, awk, gzip and base64")
+@unittest.skipIf(missing_tools(), "the command-invoke script runs on POSIX with sh, jq, awk, sort, gzip and base64")
 class ScriptTest(InvokeTestCase):
     """The script itself, run here against a made-up cluster, read by InvokeKubeApi."""
 
@@ -283,9 +291,18 @@ class ScriptTest(InvokeTestCase):
         self.assertEqual(self.invoke(self.logs, SHORT_WINDOW).usage, NO_METRICS)
         self.assertEqual(self.direct(no_metrics, SHORT_WINDOW).usage, NO_METRICS)
 
+    def test_an_error_the_script_cuts_inside_a_character_is_read(self) -> None:
+        """Byte 300, the last the script keeps, is the first of the last character's two."""
+        self.run_in_folder(SMALL, SHORT_WINDOW, {AUTOSCALERS.name: "error: " + "x" * 292 + "\u00e9"})
+        read = self.invoke(self.logs, SHORT_WINDOW)
+        self.assertEqual(read.scaling, Scaling((), f"cannot list {AUTOSCALERS.resource}: {'x' * REASON_LENGTH}"))
+        self.assertEqual(len(read.pods), 8)
+
     def test_a_large_cluster_through_the_script_stays_under_the_limit(self) -> None:
-        """The script's own answer for 200 nodes and 2,000 pods with 6,000 containers fits in 512 KB."""
+        """The script's own answer for 200 nodes and 2,000 pods with 6,000 containers fits in 512 KB, sorted."""
         self.run_in_folder(large_cluster(), DEFAULT_WINDOW)
         self.assertLess(len(self.logs.encode("ascii")), LOGS_LIMIT)
+        rows = sections_of(self.logs)["usage"].splitlines()
+        self.assertEqual(rows, sorted(rows))
         read = self.invoke(self.logs)
         self.assertEqual((len(read.nodes), len(read.pods), len(read.usage.peaks)), (200, 2000, 6000))
