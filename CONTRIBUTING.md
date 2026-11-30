@@ -56,13 +56,14 @@ zoorik/
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
-                   Prices API), machines.py, disks.py, azure_disks.py and aws_ebs.py
+                   Prices API), machines.py, disks.py, azure_disks.py, aws_ebs.py and unused_prices.py
   kubernetes/      the Kubernetes part: discovery.py (which clusters, and how each is read), collect.py (pools,
                    machines and pods), placement.py (where a pod may run), packing.py, catalogue.py (the machine
                    types a region offers), allocatable.py (what a type the cluster doesn't run gives its pods),
                    shares.py, model.py, assessment.py and steps/ (the saving steps, in order)
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
                    inside a VM), pools.py, model.py and assessment.py
+  account/         the account part: unused.py and azure_unused.py (what is charged for though nothing uses it)
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
@@ -75,11 +76,11 @@ Pages never work out figures, and figures never draw. Values are frozen dataclas
 
 ## The layers, and what enforces each rule
 
-Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes` and `disks`; `kubectl` and `pricing`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
+Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes`, `disks` and `account`; `kubectl` and `pricing`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
 
 | Rule | Enforced by |
 |---|---|
-| Each layer imports only the layers below it; nothing imports `cli.py`; `kubernetes` and `disks` never import each other | import-linter's layers contract in `pyproject.toml` |
+| Each layer imports only the layers below it; nothing imports `cli.py`; `kubernetes`, `disks` and `account` never import each other | import-linter's layers contract in `pyproject.toml` |
 | Only the runtime, `cloud/` and `kubectl/` import the command runner | import-linter, a protected contract |
 | Only the runtime, `cloud/` and `pricing/` import the HTTP protocol | import-linter, a protected contract |
 | Only `cli.py` imports the runtime and the HTTP client in `pricing/http.py` | import-linter, a protected contract |
@@ -139,6 +140,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |
 | `DiskMetrics`: a disk's busiest minute of each hour | `zoorik/disks/metrics.py` |
 | `DiskPrices`: a disk's monthly list price | `zoorik/pricing/disks.py` |
+| `UnusedPrices`: the hourly list price of a resource that nothing uses | `zoorik/pricing/unused_prices.py` |
 
 A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds its commands), an implementation of each protocol, and the wiring in `cli.py`, which alone builds the concrete classes. Prices must be public list prices, read through a public URL or the cloud's own CLI. Add replay scenarios for it, and its permissions to "Access it needs" in the README.
 

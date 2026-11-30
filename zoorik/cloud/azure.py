@@ -76,6 +76,7 @@ GRAPH_URL = "/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01
 # Resource Graph takes at most 1,000 subscriptions in one query, and gives at most 1,000 rows a page.
 GRAPH_BATCH = 1000
 SKUS_API = "2021-07-01"
+RESERVATIONS_API = "2024-07-01"
 METRICS_API = "2023-10-01"
 # Run Command's answer marks where the script's output starts and where its errors start.
 STDOUT_MARK = "[stdout]"
@@ -108,6 +109,50 @@ MANAGED_GROUPS_QUERY = """resourcecontainers
 | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and isnotempty(managedBy)
 | project subscriptionId, name, managedBy
 | order by subscriptionId asc, name asc"""
+# What may be charged for though nothing uses it, what says whether anything uses it, and the offer (quota id) of its
+# subscription. A true or false stays as it is: tobool() gives 1 or 0. Arrays Azure leaves out when empty count as 0.
+RESOURCES_QUERY = """resources
+| where type in~ ('microsoft.network/publicipaddresses', 'microsoft.network/loadbalancers',
+    'microsoft.network/natgateways', 'microsoft.network/virtualnetworkgateways', 'microsoft.network/connections',
+    'microsoft.network/applicationgateways', 'microsoft.network/virtualnetworks', 'microsoft.network/azurefirewalls',
+    'microsoft.network/firewallpolicies', 'microsoft.web/serverfarms', 'microsoft.web/sites/slots',
+    'microsoft.web/hostingenvironments', 'microsoft.compute/capacityreservationgroups',
+    'microsoft.compute/capacityreservationgroups/capacityreservations',
+    'microsoft.compute/virtualmachinescalesets')
+| join kind=leftouter (resourcecontainers
+    | where type =~ 'microsoft.resources/subscriptions'
+    | project subscriptionId, offer = tostring(properties.subscriptionPolicies.quotaId)) on subscriptionId
+| project id, name, type = tolower(type), subscriptionId, resourceGroup, location, offer,
+    sku = iff(isnull(sku), properties.sku, sku),
+    allocation = properties.publicIPAllocationMethod, version = properties.publicIPAddressVersion,
+    ipConfiguration = properties.ipConfiguration, natGateway = properties.natGateway,
+    linkedPublicIPAddress = properties.linkedPublicIPAddress,
+    servicePublicIPAddress = properties.servicePublicIPAddress, publicIPPrefix = properties.publicIPPrefix,
+    rules = coalesce(array_length(properties.loadBalancingRules), 0)
+        + coalesce(array_length(properties.outboundRules), 0),
+    pools = properties.backendAddressPools, natRules = properties.inboundNatRules,
+    subnets = coalesce(array_length(properties.subnets), 0),
+    sourceVirtualNetwork = properties.sourceVirtualNetwork, serviceGateway = properties.serviceGateway,
+    gatewayType = properties.gatewayType, clients = properties.vpnClientConfiguration,
+    gateway1 = properties.virtualNetworkGateway1, gateway2 = properties.virtualNetworkGateway2,
+    state = properties.operationalState, scaling = properties.autoscaleConfiguration,
+    redirects = coalesce(array_length(properties.redirectConfigurations), 0),
+    networks = properties.gatewayIPConfigurations, ddosProtection = properties.enableDdosProtection,
+    addresses = coalesce(array_length(properties.ipConfigurations), 0), virtualHub = properties.virtualHub,
+    collections = coalesce(array_length(properties.applicationRuleCollections), 0)
+        + coalesce(array_length(properties.networkRuleCollections), 0)
+        + coalesce(array_length(properties.natRuleCollections), 0),
+    firewallPolicy = properties.firewallPolicy, settings = properties.additionalProperties,
+    groups = coalesce(array_length(properties.ruleCollectionGroups), 0), basePolicy = properties.basePolicy,
+    dns = properties.dnsSettings,
+    sites = properties.numberOfSites, linux = properties.reserved, spot = properties.isSpot,
+    environment = properties.hostingEnvironmentProfile, plan = properties.serverFarmId,
+    hosts = properties.dedicatedHostCount,
+    sharing = properties.sharingProfile, reservation = properties.reservationType,
+    schedule = properties.scheduleProfile,
+    cards = properties.virtualMachineProfile.networkProfile.networkInterfaceConfigurations,
+    reservationGroup = properties.virtualMachineProfile.capacityReservation.capacityReservationGroup
+| order by id asc"""
 
 
 @dataclass(frozen=True)
@@ -452,6 +497,15 @@ class AzureCli:
         """Read the resource groups of the subscriptions that another Azure resource manages."""
         rows = self._graph(MANAGED_GROUPS_QUERY, subscriptions)
         return [ManagedGroup(row.text("subscriptionId"), row.text("name"), row.text("managedBy")) for row in rows]
+
+    def resources(self, subscriptions: Sequence[str]) -> List[Record]:
+        """Read what may be charged for though nothing uses it, as Resource Graph's rows."""
+        return self._graph(RESOURCES_QUERY, subscriptions)
+
+    def reserved_vms(self, reservation: str) -> int:
+        """Count the VMs in a reservation of machines, named by its resource id, the stopped ones too."""
+        answer = Record(self._rest("get", f"{reservation}?api-version={RESERVATIONS_API}"), "Azure Compute")
+        return len(answer.record("properties").optional_records("virtualMachinesAssociated") or ())
 
     def run_shell_script(self, vm: str, script: str) -> str:
         """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""

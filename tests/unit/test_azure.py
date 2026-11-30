@@ -12,6 +12,7 @@ from zoorik.cloud.azure import (
     DISK_QUERY,
     GRAPH_URL,
     MANAGED_GROUPS_QUERY,
+    RESOURCES_QUERY,
     RUN_COMMAND_TIMEOUT,
     SKUS_TIMEOUT,
     SUBSCRIPTIONS_QUERY,
@@ -560,6 +561,25 @@ class ResourceGraphTest(CloudTestCase):
             cli.managed_groups(["sub-one"]),
             [ManagedGroup("sub-one", "group-nodes", "/subscriptions/sub-one/clusters/one")],
         )
+
+    def test_what_may_be_unused_is_read_as_its_rows_on_every_page(self) -> None:
+        """The first page's token asks for the second."""
+        pages = [
+            graph_call(RESOURCES_QUERY, ["sub-one"], {"data": [{"name": "ip-one"}], "$skipToken": "more"}),
+            graph_call(RESOURCES_QUERY, ["sub-one"], {"data": [{"name": "ip-two"}]}, "more"),
+        ]
+        host, _ = self.host(pages)
+        rows = AzureCli(host, StartedCommands()).resources(["sub-one"])
+        self.assertEqual([row.text("name") for row in rows], ["ip-one", "ip-two"])
+
+    def test_a_reservations_vms_are_counted(self) -> None:
+        """Azure Compute lists the VMs that are in it, and leaves the list out when there are none."""
+        reservation = "/subscriptions/sub-one/providers/Microsoft.Compute/capacityReservationGroups/a/b"
+        url = f"{reservation}?api-version=2024-07-01"
+        for properties, vms in (({"virtualMachinesAssociated": [{"id": "a"}, {"id": "b"}]}, 2), ({}, 0)):
+            with self.subTest(vms):
+                host, _ = self.host([rest_get(url, {"properties": properties})])
+                self.assertEqual(AzureCli(host, StartedCommands()).reserved_vms(reservation), vms)
 
 
 class RunCommandTest(CloudTestCase):

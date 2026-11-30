@@ -103,6 +103,15 @@ The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubern
 - **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points. These requests count toward CloudWatch's free tier of 1 million API requests a month.
 - **The AWS Price List API:** EBS list prices, through `aws pricing get-products`.
 
+### Unused resources
+
+What may be charged for though nothing uses it.
+
+**Azure:**
+- **Azure Resource Graph:** your public IPs, load balancers, NAT gateways, VPN gateways and their connections, application gateways, firewalls and their policies, App Service plans, deployment slots and App Service Environments, and reservations of machines (capacity reservations) and their groups; the load balancers, application gateways and reservation groups your scale sets use; whether each virtual network has DDoS protection; and each subscription's offer. Of each it keeps only what says whether something uses it, and what it is priced by.
+- **Azure Compute:** which VMs are in each reservation of machines. Only their number is kept.
+- **prices.azure.com:** the public list price of each.
+
 ## What it changes
 
 Apart from the two steps below, the assessment only reads, and it writes only the files under [What it writes](#what-it-writes).
@@ -174,7 +183,7 @@ Nothing. There is no upload and no telemetry, and you send the report yourself. 
 
 - your clusters;
 - your Azure and AWS APIs, through `az` and `aws`;
-- the public Azure price list, which receives a region, and whether the run looks up machines or managed disks there;
+- the public Azure price list, which receives a region, and whether the run looks up machines, managed disks or another service there;
 - the AWS Price List API, through `aws`, which receives a region code for each lookup.
 
 ## What it writes
@@ -362,13 +371,28 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 
 **Units:** GB means GiB (2^30 bytes), the unit both clouds size disks in. On Azure, MB/s means 10^6 bytes per second. On AWS, MB/s means MiB/s (2^20 bytes per second), the unit gp3 throughput is set in.
 
+### Unused resources
+
+A resource that is charged for by the hour though nothing uses it saves its list price over a month of 730 hours. The report states the assumption beside the figure: nobody has kept it for later use. Only what it costs by the hour counts, at the lowest price the list has for it in its region.
+
+- **Azure:**
+  - a static public IPv4 address that is attached to nothing and part of no prefix;
+  - a load balancer with rules, no member in any backend pool, no scale set behind it and no NAT rule to a machine;
+  - a NAT gateway that no subnet uses;
+  - a VPN gateway with no connection and no addresses for point-to-site clients;
+  - a running application gateway with no member in any backend pool, no scale set behind it and no redirect: its fixed price and, on v2, ten capacity units for each instance it keeps. WAF v2 costs less in a network with DDoS protection, and it counts at that price unless its network has none;
+  - a running firewall with no rules, neither its own nor those of its policy and the policies that one inherits from, and no DNS proxy;
+  - an App Service plan that runs no app and no deployment slot, at the Dev/Test price in a subscription that pays it, where the list has one. A plan in an App Service Environment on hosts of its own isn't charged for;
+  - the machines of a reservation that no VM is in, at the machine's list price. A reservation shared with other subscriptions, paid for in advance, scheduled, or used by VMs that don't name it isn't counted, nor is one whose group a scale set uses.
+
 ## What is not in the saving
 
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
 - in clusters: storage, network, load balancers, control-plane fees and licences, and pods not yet placed on a machine;
-- for disks: transaction and I/O request charges, bursting and snapshots; OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances; unattached disks.
+- for disks: transaction and I/O request charges, bursting and snapshots; OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances; unattached disks;
+- for unused resources: what they cost for traffic, data and requests.
 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
@@ -382,7 +406,8 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
   - not enough free data-disk slots to build the pool beside today's disks;
   - a pool that would cost no less;
   - no group of mounts that can move: each one holds `/`, has a mount with no used space reported, or has a disk with no details, list price or metrics;
-- in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons.
+- in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
+- how many unused resources of each kind have no list price or a record that can't be read, and how many reservations of machines are in a group that a scale set uses.
 
 ## Where the figures come from
 
