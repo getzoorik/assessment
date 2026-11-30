@@ -12,7 +12,9 @@ from zoorik.pricing.cluster_fees import EksFees
 from zoorik.system.clock import Clock
 
 SETTLED = "ACTIVE"
-# The upgrade policy of a cluster that stays on its version past standard support, for a fee.
+# The upgrade policy of a cluster that EKS upgrades at the end of its version's standard support, and of one that stays
+# on its version past it, for a fee.
+STANDARD = "STANDARD"
 EXTENDED = "EXTENDED"
 # The support EKS lists a version with.
 EXTENDED_SUPPORT = "EXTENDED_SUPPORT"
@@ -20,6 +22,7 @@ STANDARD_SUPPORT = "STANDARD_SUPPORT"
 # A control plane goes back to standard only while its database (etcd) holds no more than this (8 GB).
 STANDARD_DATABASE = 8_000_000_000
 DATABASE_DAYS = 14
+NO_POLICY = "EKS doesn't give the cluster's upgrade policy"
 NO_DATABASE_SIZE = "control plane database size not read"
 
 
@@ -68,7 +71,7 @@ class AwsFacts:
 
     def _support(self, record: EksCluster) -> Union[Fee, str, None]:
         """Give the fee of a cluster whose version is in extended support, as EKS lists its versions today."""
-        if record.support != EXTENDED:
+        if record.support == STANDARD:
             return None
         try:
             support = self._cli.cluster_versions(record.region).get(record.version)
@@ -78,6 +81,8 @@ class AwsFacts:
             return None
         if support != EXTENDED_SUPPORT:
             return f"EKS doesn't list the support of Kubernetes {record.version}"
+        if record.support != EXTENDED:
+            return NO_POLICY
         price = self._price(record, self._fees.support)
         return price if isinstance(price, str) else Fee(f"{record.version} is in extended support", price)
 

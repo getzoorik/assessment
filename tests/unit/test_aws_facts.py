@@ -119,11 +119,17 @@ class SupportTest(FactsTestCase):
         self.assertIsNone(self.support(eks_record(version="1.35")))
 
     def test_a_cluster_eks_upgrades_by_itself_pays_nothing_more(self) -> None:
-        """Its policy is STANDARD, or isn't given: its versions aren't even read."""
-        for policy in ("STANDARD", ""):
-            with self.subTest(policy):
-                self.assertIsNone(self.support(eks_record(version="1.33", support=policy)))
+        """Its policy is STANDARD: its versions aren't even read."""
+        self.assertIsNone(self.support(eks_record(version="1.33", support="STANDARD")))
         self.cli.cluster_versions.assert_not_called()
+
+    def test_a_cluster_whose_policy_isnt_given_is_named_on_a_version_in_extended_support(self) -> None:
+        """It may pay for it, which an AWS CLI from before the policy doesn't say; on any other version it can't."""
+        for policy in ("", "NEW"):
+            with self.subTest(policy):
+                facts = self.facts(eks_record(version="1.33", support=policy))
+                self.assertEqual((facts.support, facts.hourly), ("EKS doesn't give the cluster's upgrade policy", 0.1))
+                self.assertIsNone(self.support(eks_record(version="1.35", support=policy)))
 
     def test_a_version_eks_gives_no_such_support_is_named(self) -> None:
         """One it doesn't list, and one it lists as past both."""

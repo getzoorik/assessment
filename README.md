@@ -333,7 +333,7 @@ No step above changes these. Each is its own row, at list prices over 730 hours 
 - A cluster is non-production when its tags or name say so, or else those of its resource group, or else those of its subscription, the nearest first, or else when its subscription has a Dev/Test offer. One that says nothing is production, and so is one that says both at the same level. A cluster on the Standard tier that says nothing itself is named when the tags of its resource group or its subscription can't be read.
 
 **Support fees.**
-- **EKS:** a cluster whose Kubernetes version is in extended support, as EKS lists its versions on the day of the run, and whose upgrade policy keeps it there, pays the extended support fee. Upgrading to a version in standard support ends it.
+- **EKS:** a cluster whose Kubernetes version is in extended support, as EKS lists its versions on the day of the run, and whose upgrade policy keeps it there, pays the extended support fee. Upgrading to a version in standard support ends it. A cluster on such a version whose policy EKS doesn't give is named.
 - **AKS:** a cluster on the Premium tier with long-term support pays the Premium tier's price less the Standard tier's, whatever its version. On a version in community support, it can leave long-term support and move to the Standard tier.
 
 **Machines that never joined, clusters with no apps.** The report states the assumption beside the figure: nobody plans to use these clusters.
