@@ -32,6 +32,8 @@ BALANCERS = {
     "network": ("AWS/NetworkELB", "NewFlowCount", "LoadBalancing:Network"),
     "gateway": ("AWS/GatewayELB", "NewFlowCount", "LoadBalancing:Gateway"),
 }
+# The type that is charged for each zone it is in.
+BY_ZONE = "gateway"
 BALANCER_HOURS = "LoadBalancerUsage"
 OUTPOST_BALANCER_HOURS = "Outposts-LoadBalancerUsage"
 CLASSIC = AwsMeter(ELB_PRICES, (("operation", "LoadBalancing"),), BALANCER_HOURS)
@@ -244,10 +246,12 @@ def balancer(taken: FrozenSet[str], window: Window, row: Record) -> Optional[Can
     name = arn.split(ARN_NAME)[-1]
     # The capacity it used is reported in every hour, and what came to it only in hours in which something did.
     queries = tuple(MetricQuery(namespace, metric, "LoadBalancer", name, "Sum") for metric in ("ConsumedLCUs", came))
-    on_outpost = any(zone.optional_text("OutpostId") for zone in row.records("AvailabilityZones"))
+    zones = row.records("AvailabilityZones")
+    on_outpost = any(zone.optional_text("OutpostId") for zone in zones)
     usage = OUTPOST_BALANCER_HOURS if on_outpost else BALANCER_HOURS
     meter = AwsMeter(ELB_PRICES, (("operation", operation),), usage)
-    spare = Spare(f"load balancer with no traffic in {days(window)}", meter)
+    units = len(zones) if kind == BY_ZONE else 1
+    spare = Spare(f"load balancer with no traffic in {days(window)}", meter, units)
     return Candidate(row.text("LoadBalancerName"), queries, partial(quiet, window, spare))
 
 

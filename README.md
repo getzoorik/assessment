@@ -395,7 +395,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
   Nothing counts in a resource group that another Azure service runs, such as Databricks, or that an AKS cluster locks (node resource group lockdown): Azure denies changes there.
 - **AWS:**
   - an Elastic IP address that is attached to nothing. The account's own addresses are free;
-  - an Application, Network or Gateway Load Balancer that used no capacity and got no new connection or flow in any hour of 14 days;
+  - an Application, Network or Gateway Load Balancer that used no capacity and got no new connection or flow in any hour of 14 days. AWS charges a Gateway Load Balancer for each zone it is in;
   - a Classic Load Balancer with no instances in any hour of 14 days, made before them;
   - a NAT gateway that no route of its region leads to and no appliance is attached to;
   - a Site-to-Site VPN connection whose tunnels were down in every hour of 14 days;

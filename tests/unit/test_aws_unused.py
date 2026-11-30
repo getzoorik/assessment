@@ -263,13 +263,13 @@ class BalancerTest(AwsUnusedTest):
                 self.assert_unused("front", 16.43, self.WHY, [metrics(FRONT, ZERO, came)], balancers=[balancer()])
 
     def test_each_kind_has_metrics_and_a_price_of_its_own(self) -> None:
-        """Network: 0.02 x 730 = $14.60. Gateway: 0.0125 x 730 = $9.125, $9.13."""
+        """Network: 0.02 x 730 = $14.60. Gateway, charged in each of its zones: 2 x 0.0125 x 730 = $18.25."""
         net = balancer_metrics("AWS/NetworkELB", "NewFlowCount", "net/front/1a2b")
         mine = balancer("network", "net/front/1a2b")
         self.assert_unused("front", 14.6, self.WHY, [metrics(net, ZERO, ZERO)], balancers=[mine])
         gwy = balancer_metrics("AWS/GatewayELB", "NewFlowCount", "gwy/front/1a2b")
         mine = balancer("gateway", "gwy/front/1a2b")
-        self.assert_unused("front", 9.13, self.WHY, [metrics(gwy, ZERO, NONE)], balancers=[mine])
+        self.assert_unused("front", 18.25, self.WHY, [metrics(gwy, ZERO, NONE)], balancers=[mine])
 
     def test_one_on_an_outpost_has_a_price_of_its_own(self) -> None:
         """0.03 x 730 = $21.90."""
