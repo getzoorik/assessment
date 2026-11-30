@@ -362,13 +362,21 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 
 **Units:** GB means GiB (2^30 bytes), the unit both clouds size disks in. On Azure, MB/s means 10^6 bytes per second. On AWS, MB/s means MiB/s (2^20 bytes per second), the unit gp3 throughput is set in.
 
+### Disks attached to nothing
+
+A disk that nothing holds saves its whole list price, with the tier, IOPS and MB/s set on it. The report states the assumption beside the figure: nobody needs what is on them.
+
+- **Azure:** a managed disk whose state is Unattached. A deallocated VM's disk (Reserved), one that is uploaded to or exported, one that Site Recovery or Azure Backup writes to, and one in a resource group that another Azure service manages, are not counted.
+- **AWS:** a volume whose state is available, unless an AWS service manages it.
+- A disk made for a Kubernetes volume claim counts like any other. Its line names the claim, so you can look there first.
+
 ## What is not in the saving
 
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
 - in clusters: storage, network, load balancers, control-plane fees and licences, and pods not yet placed on a machine;
-- for disks: transaction and I/O request charges, bursting and snapshots; OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances; unattached disks.
+- for disks: transaction and I/O request charges, bursting and snapshots; OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances.
 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
@@ -382,7 +390,8 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
   - not enough free data-disk slots to build the pool beside today's disks;
   - a pool that would cost no less;
   - no group of mounts that can move: each one holds `/`, has a mount with no used space reported, or has a disk with no details, list price or metrics;
-- in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons.
+- in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
+- how many disks attached to nothing have no list price, and how many a cluster or another service may manage.
 
 ## Where the figures come from
 

@@ -65,7 +65,8 @@ zoorik/
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
                    pools.py, model.py and assessment.py
   account/         the account part: azure_inventory.py and aws_inventory.py (the account's disks and VMs),
-                   reading.py (what the two share) and model.py
+                   reading.py (what the two share), disks.py (what each disk costs), free_disks.py (disks attached to
+                   nothing), model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py

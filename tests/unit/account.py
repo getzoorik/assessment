@@ -1,0 +1,130 @@
+"""Made-up accounts for the account part's tests: disks, price lists at real list prices, and what reads them."""
+
+from dataclasses import replace
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from zoorik.account.model import AccountDisk, AccountEstate, DiskState, Machine
+from zoorik.cloud.cli import Window
+from zoorik.cloud.keys import AWS, AZURE
+from zoorik.console import Progress
+from zoorik.errors import PriceNotFound
+from zoorik.metrics.model import OS_DISK, MetricKey
+from zoorik.pricing.aws_ebs import EbsRate, ebs_monthly
+from zoorik.pricing.azure_disks import AzureDiskPrices
+from zoorik.pricing.disks import DiskSpec
+from zoorik.savings import Place
+
+EASTUS = Place(AZURE, "sub-one", "eastus")
+VIRGINIA = Place(AWS, "111122223333", "us-east-1")
+VM = "/vms/vm-one"
+
+# East US's list prices on 1 Dec 2026: the size tiers' a month, and the hourly meters of the provisioned types.
+EASTUS_TIERS = {"P10 LRS": 19.71, "P30 LRS": 135.17, "P10 ZRS": 29.57}
+PREMIUM = "Premium SSD Managed Disks"
+PREMIUM_V2 = "Azure Premium SSD v2"
+EASTUS_HOURLY = (
+    (PREMIUM_V2, "Premium LRS Provisioned Capacity", "1 GiB/Hour", 0, 0.00011),
+    (PREMIUM_V2, "Premium LRS Provisioned IOPS", "1/Hour", 0, 0.0),
+    (PREMIUM_V2, "Premium LRS Provisioned IOPS", "1/Hour", 3000, 0.000007),
+    (PREMIUM_V2, "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0, 0.0),
+    (PREMIUM_V2, "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 125, 0.000055),
+)
+# us-east-1's list prices on 1 Dec 2026, a month.
+VIRGINIA_PRICES: Mapping[str, EbsRate] = {
+    "gp2": EbsRate(0.10),
+    "gp3": EbsRate(0.08, {0: 0.005}, 3000, 0.04, 125),
+    "io1": EbsRate(0.125, {0: 0.065}),
+    "io2": EbsRate(0.125, {0: 0.065, 32000: 0.0455, 64000: 0.03185}),
+    "st1": EbsRate(0.045),
+    "sc1": EbsRate(0.015),
+    "standard": EbsRate(0.05),
+}
+
+
+def spec(sku: str, size_gb: int, tier: str = "", iops: Optional[int] = None, mbps: Optional[int] = None) -> DiskSpec:
+    """Make a disk as its price sees it."""
+    return DiskSpec(sku, size_gb, tier, iops, mbps)
+
+
+def disk(name: str, priced_as: DiskSpec, place: Place, **changes: Any) -> AccountDisk:
+    """Make a disk, attached to one VM and the customer's to change unless a test says otherwise."""
+    made = AccountDisk(
+        id=f"/disks/{name}",
+        name=name,
+        place=place,
+        spec=priced_as,
+        state=DiskState.ATTACHED,
+        vm=MetricKey(VM, place.account, place.region),
+        lun=0,
+        cached=False,
+        new=False,
+        held=None,
+        claim="",
+        has=frozenset(),
+    )
+    return replace(made, **changes)
+
+
+def free(name: str, priced_as: DiskSpec, place: Place, **changes: Any) -> AccountDisk:
+    """Make a disk that is attached to nothing."""
+    return disk(name, priced_as, place, state=DiskState.FREE, vm=None, lun=OS_DISK, **changes)
+
+
+def estate(*disks: AccountDisk, unread: Tuple[str, ...] = (), machines: Tuple[Machine, ...] = ()) -> AccountEstate:
+    """Make a cloud's estate of disks and VMs; unread is what couldn't be read of its disks."""
+    return AccountEstate(disks, machines, unread, ())
+
+
+def quiet(done: int, total: int) -> None:
+    """Take a read's progress and show nothing."""
+
+
+class Inventory:
+    """A cloud's disks and VMs that are there already."""
+
+    def __init__(self, found: AccountEstate) -> None:
+        """Give found."""
+        self._found = found
+        self.windows: List[Window] = []
+
+    def read(self, window: Window, progress: Progress) -> AccountEstate:
+        """Keep the window and give the estate, after one step of progress."""
+        self.windows.append(window)
+        progress(1, 1)
+        return self._found
+
+
+class EastUs:
+    """The Azure Retail Prices API, which gives East US's items whatever it is asked."""
+
+    def get_json(self, url: str) -> object:
+        """Give every item of the region's managed disks."""
+        tiers = [retail_item(PREMIUM, f"{tier} Disk", "1/Month", 0, price) for tier, price in EASTUS_TIERS.items()]
+        return {"Items": [*tiers, *(retail_item(*each) for each in EASTUS_HOURLY)]}
+
+
+def retail_item(product: str, meter: str, unit: str, start: float, price: float) -> Dict[str, object]:
+    """Make one retail item, whose price starts at start units."""
+    return {
+        "productName": product,
+        "meterName": meter,
+        "unitOfMeasure": unit,
+        "unitPrice": price,
+        "tierMinimumUnits": start,
+    }
+
+
+def azure_prices() -> AzureDiskPrices:
+    """Make East US's managed-disk price list."""
+    return AzureDiskPrices(EastUs())
+
+
+class EbsPrices:
+    """us-east-1's EBS price list."""
+
+    def monthly(self, region: str, disk: DiskSpec) -> float:
+        """Give a volume's list price a month, or say that its type has none."""
+        rate = VIRGINIA_PRICES.get(disk.sku)
+        if rate is None:
+            raise PriceNotFound(f"no {disk.sku} list price in {region}")
+        return ebs_monthly(rate, disk)

@@ -759,7 +759,7 @@ class TextsTest(AccountCase):
                 Held.SERVICE: "another service manages it",
                 Held.MACHINE: "it comes and goes with a cluster's machine",
                 Held.SCALE_SET: "it comes and goes with a scale set's VM",
-                Held.UNKNOWN: "could not tell whether a cluster or another service manages it",
+                Held.UNKNOWN: "could not tell what a cluster or another service manages",
             },
         )
 

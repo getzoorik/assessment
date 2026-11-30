@@ -26,7 +26,7 @@ class Held(Enum):
     SERVICE = "another service manages it"
     MACHINE = "it comes and goes with a cluster's machine"
     SCALE_SET = "it comes and goes with a scale set's VM"
-    UNKNOWN = "could not tell whether a cluster or another service manages it"
+    UNKNOWN = "could not tell what a cluster or another service manages"
 
 
 class DiskTrait(Enum):

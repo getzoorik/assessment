@@ -33,10 +33,15 @@ def left_out(what: str, n: int, reason: str, where: str = "") -> Tuple[str, ...]
     return (f"{count(n, what)}{where} not counted: {reason}",) if n else ()
 
 
+def left_out_each(what: str, reasons: Iterable[str], where: str = "") -> Tuple[str, ...]:
+    """Say how many things aren't counted, by the reason; reasons has one for each thing."""
+    found = sorted(Counter(reasons).items())
+    return tuple(text for reason, n in found for text in left_out(what, n, reason, where))
+
+
 def unreadable(what: str, rows: Iterable[Unreadable], where: str = "") -> Tuple[str, ...]:
     """Say how many things' rows can't be read, by the reason."""
-    reasons = Counter(row.reason for row in rows)
-    return tuple(text for reason, n in sorted(reasons.items()) for text in left_out(what, n, reason, where))
+    return left_out_each(what, (row.reason for row in rows), where)
 
 
 def made_since(created: str, start: str) -> bool:
