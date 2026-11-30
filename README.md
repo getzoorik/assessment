@@ -90,7 +90,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 - the list price of each fee in the cluster's region, from the same price lists.
 
 **The machines of each cluster's own pools,** after its nodes:
-- **AKS:** the VMs and scale-set instances of the cluster's node resource group that carry a pool's name, from Azure Resource Graph (id, size, power state, provisioning state, when each was created, priority and pool). The node resource group, and which pools keep stopped machines, come from the same `az aks list`;
+- **AKS:** the VMs and scale-set instances of the cluster's node resource group that carry a pool's name, from Azure Resource Graph (id, size, power state, provisioning state, when each was created, priority and pool). The node resource group, and which pools are on spot or keep stopped machines, come from the same `az aks list`;
 - **EKS:** the region's running instances that a node group, a NodePool or an Auto Scaling group started, from `aws ec2 describe-instances` (id, type, how each is bought, when it was started, and tags); and, only when one of an Auto Scaling group has no node, which instances those groups have in service, from `aws autoscaling describe-auto-scaling-groups`.
 
 ### Disks

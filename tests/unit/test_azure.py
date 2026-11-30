@@ -298,6 +298,7 @@ class ClusterTest(CloudTestCase):
                     states=("Succeeded", "Succeeded", "Succeeded"),
                     node_group="nodes-one",
                     stopping_pools=frozenset(),
+                    spot_pools=frozenset(),
                 )
             ],
         )
@@ -348,6 +349,17 @@ class ClusterTest(CloudTestCase):
         ]
         (found,) = self.read(cluster(agentPoolProfiles=settings))
         self.assertEqual(found.stopping_pools, {"one", "two"})
+
+    def test_the_pools_on_spot_are_read(self) -> None:
+        """A pool on spot says so; one whose priority is Regular, or isn't given, is not."""
+        settings: List[Dict[str, object]] = [
+            {"name": "one", "scaleSetPriority": "Spot"},
+            {"name": "two", "scaleSetPriority": "Regular"},
+            {"name": "three", "scaleSetPriority": None},
+            {"name": "four", "scaleSetPriority": ["Spot"]},
+        ]
+        (found,) = self.read(cluster(agentPoolProfiles=settings))
+        self.assertEqual(found.spot_pools, {"one"})
 
     def test_a_public_cluster_has_no_access_profile(self) -> None:
         """apiServerAccessProfile, null or left out on a public cluster with no access settings, reads as None."""

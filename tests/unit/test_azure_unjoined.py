@@ -63,6 +63,13 @@ class MachinesTest(unittest.TestCase):
                 self.changed(priority=priority), [PoolMachine(ID.lower(), "batch", D4S, capacity, "")], priority
             )
 
+    def test_a_machine_of_a_pool_on_spot_costs_the_spot_price(self) -> None:
+        """A scale set's instance gives no priority of its own, so its pool says it."""
+        record = aks_record(spot_pools=frozenset({"batch"}))
+        found = self.read([VM, replace(VM, id="/vm-1", pool="apps")], (), record)
+        spot, regular = PoolMachine(ID.lower(), "batch", D4S, Capacity.SPOT, ""), Capacity.REGULAR
+        self.assertEqual(found, [spot, PoolMachine("/vm-1", "apps", D4S, regular, "")])
+
     def test_a_machine_created_less_than_an_hour_ago_may_be_joining(self) -> None:
         """At 09:00, one created at 08:01 has had 59 minutes."""
         self.assertEqual(self.changed(created="2026-01-05T08:01:00Z"), [])

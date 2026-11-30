@@ -2,7 +2,7 @@
 
 from typing import List, Sequence, Union
 
-from zoorik.cloud.azure import AksCluster, AzureCli, PoolVm
+from zoorik.cloud.azure import SPOT, AksCluster, AzureCli, PoolVm
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.objects import Node
 from zoorik.kubernetes.azure_facts import ENDED
@@ -11,7 +11,6 @@ from zoorik.pricing.machines import Capacity
 from zoorik.system.clock import Clock
 
 RUNNING = "PowerState/running"
-SPOT = "Spot"
 # A stopped machine that starts again keeps the time it was created, so it can't be told from one that never joined.
 MAY_BE_STARTING = "a pool that stops its machines may be starting them"
 
@@ -20,7 +19,8 @@ def pool_machine(vm: PoolVm, record: AksCluster) -> PoolMachine:
     """Give a VM of a cluster's pools; one of a pool that keeps stopped machines can't be counted."""
     if vm.pool in record.stopping_pools:
         return PoolMachine(vm.id.lower(), vm.pool, vm.size, None, MAY_BE_STARTING)
-    capacity = Capacity.SPOT if vm.priority == SPOT else Capacity.REGULAR
+    spot = vm.priority == SPOT or vm.pool in record.spot_pools
+    capacity = Capacity.SPOT if spot else Capacity.REGULAR
     return PoolMachine(vm.id.lower(), vm.pool, vm.size, capacity, "")
 
 

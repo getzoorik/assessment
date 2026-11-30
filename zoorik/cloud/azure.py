@@ -112,6 +112,8 @@ RESOURCE_GROUP_TYPE = "microsoft.resources/subscriptions/resourcegroups"
 # A pool with one of these settings keeps machines it doesn't run, stopped, instead of deleting them.
 STOP_SETTINGS = ("scaleDownMode", "scaleSetEvictionPolicy")
 STOPS = "Deallocate"
+# The priority of a pool, or of a VM, on spot.
+SPOT = "Spot"
 CONTAINERS_QUERY = f"""resourcecontainers
 | where type in~ ('microsoft.resources/subscriptions', '{RESOURCE_GROUP_TYPE}')
 | project id, type, subscriptionId, name, tags, offer = tostring(properties.subscriptionPolicies.quotaId)
@@ -209,6 +211,8 @@ class AksCluster:
     # Its pools that keep stopped machines, which they may start again: those they don't need (scaleDownMode), or those
     # on spot that Azure took back (scaleSetEvictionPolicy).
     stopping_pools: FrozenSet[str]
+    # Its pools on spot. Azure gives a scale set's priority, but not its instances'.
+    spot_pools: FrozenSet[str]
 
 
 @dataclass(frozen=True)
@@ -295,7 +299,7 @@ class PoolVm:
     state: str
     # When it was created, in UTC.
     created: str
-    # Spot for a machine on spot.
+    # Spot for a VM of its own on spot; "" for a scale set's instance, whose pool says whether it is on spot.
     priority: str
     # Its pool, or the NodePool of node auto-provisioning it was made for.
     pool: str
@@ -667,6 +671,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         states=tuple(each.known_text("provisioningState") for each in (record, *pools)),
         node_group=record.known_text("nodeResourceGroup"),
         stopping_pools=frozenset(pool.known_text("name") for pool in pools if _keeps_stopped(pool)),
+        spot_pools=frozenset(pool.known_text("name") for pool in pools if pool.known_text("scaleSetPriority") == SPOT),
     )
 
 
