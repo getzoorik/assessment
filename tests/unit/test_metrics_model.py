@@ -7,7 +7,8 @@ from tests.replay.disks import END, HOUR_ONE, START
 from tests.replay.fake_cloud import VirtualClock
 from tests.replay.scenarios import FACTS
 from zoorik.cloud.cli import utc_text
-from zoorik.metrics.model import Load, add_hour, metric_window, parts
+from zoorik.cloud.keys import AWS, AZURE
+from zoorik.metrics.model import MEGABYTE, Load, add_hour, metric_window, parts, peak_of
 
 
 class WindowTest(unittest.TestCase):
@@ -33,3 +34,14 @@ class WindowTest(unittest.TestCase):
         self.assertEqual([len(part) for part in cut], [20, 20, 5])
         self.assertEqual([item for part in cut for item in part], items)
         self.assertEqual(parts([], 20), [])
+
+
+class PeakTest(unittest.TestCase):
+    """peak_of."""
+
+    def test_disks_are_added_hour_by_hour_then_each_figure_takes_its_busiest_hour(self) -> None:
+        """Two disks' hours add up; the busiest IOPS and the busiest throughput may come from different hours."""
+        one = {"10:00": Load(300, 20e6, 200, 10e6), "11:00": Load(100, 40e6, 50, 30e6)}
+        two = {"10:00": Load(300, 2e6, 50, 2e6)}
+        self.assertEqual(peak_of([one, two], MEGABYTE[AZURE]), Load(600, 40, 250, 30))
+        self.assertEqual(peak_of([{"10:00": Load(1, 2**20, 1, 2**20)}], MEGABYTE[AWS]), Load(1, 1, 1, 1))

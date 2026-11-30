@@ -56,7 +56,7 @@ zoorik/
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
-                   Prices API), machines.py, disks.py, azure_disks.py and aws_ebs.py
+                   Prices API), machines.py, disks.py, azure_disks.py, aws_ebs.py and disk_limits.py
   kubernetes/      the Kubernetes part: discovery.py (which clusters, and how each is read), collect.py (pools,
                    machines and pods), placement.py (where a pod may run), packing.py, catalogue.py (the machine
                    types a region offers), allocatable.py (what a type the cluster doesn't run gives its pods),
@@ -151,7 +151,7 @@ A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds i
 
 - **Regions** come from the cloud at run time, and prices are looked up by region, so most new regions need no code. If a report says there is no list price in a region, first check that the public price list has that region.
 - **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/cloud/premium_v2.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
-- **Disk sizes and limits:** the Premium SSD sizes and performance and the Premium SSD v2 and gp3 limits in `zoorik/disks/pools.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. The pool sizing constants at the top of that file are the disk method's own; please open an issue before changing one.
+- **Disk sizes and limits:** the sizes in `zoorik/pricing/azure_disks.py`, what each type may be set to and does in `zoorik/pricing/disk_limits.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. The pool sizing constants at the top of `zoorik/disks/pools.py` are the disk method's own; please open an issue before changing one.
 
 ## Code style
 

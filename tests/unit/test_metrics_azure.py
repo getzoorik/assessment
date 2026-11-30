@@ -26,10 +26,9 @@ from tests.unit.clis import CloudTestCase, WatchingRunner
 from zoorik.cloud import azure as azure_cloud
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.started import StartedCommands
-from zoorik.disks.pools import peak_of
 from zoorik.errors import AccessDenied, AssessmentError, CommandFailed, NotMeasured
 from zoorik.metrics.azure import DATA_METRICS, DETACHED, MACHINE_METRICS, MEMORY, AzureUse
-from zoorik.metrics.model import OS_DISK, Average, Load, MachineUse, MetricKey, metric_window
+from zoorik.metrics.model import OS_DISK, Average, Load, MachineUse, MetricKey, metric_window, peak_of
 
 GIB = 2**30
 FIGURES = "Maximum,Minimum,Average,Count"

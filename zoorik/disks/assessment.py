@@ -34,22 +34,21 @@ from zoorik.disks.model import (
     Vm,
     VmResult,
 )
-from zoorik.disks.pools import (
-    MEGABYTE,
-    MIN_VM_SLOTS,
-    Demand,
-    NotEstimated,
-    Overloaded,
-    Pool,
-    aws_pool,
-    azure_pool,
-    peak_of,
-)
+from zoorik.disks.pools import MIN_VM_SLOTS, Demand, NotEstimated, Overloaded, Pool, aws_pool, azure_pool
 from zoorik.errors import AssessmentError, NotMeasured, PriceNotFound
 from zoorik.format import GIB, cents, count, half_up, usd
 from zoorik.metrics.aws import AwsUse
 from zoorik.metrics.azure import AzureUse
-from zoorik.metrics.model import METRIC_DAYS, Hourly, Load, MetricKey, UseMetrics, metric_window
+from zoorik.metrics.model import (
+    MEGABYTE,
+    METRIC_DAYS,
+    Hourly,
+    Load,
+    MetricKey,
+    UseMetrics,
+    metric_window,
+    peak_of,
+)
 from zoorik.pricing.disks import DiskPrices
 from zoorik.system.clock import Clock
 from zoorik.system.prompt import Prompt

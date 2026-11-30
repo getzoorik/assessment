@@ -3,10 +3,8 @@
 import unittest
 from typing import List, Tuple
 
-from zoorik.cloud.keys import AWS, AZURE
 from zoorik.disks.model import AzureLimits, EbsLimits
 from zoorik.disks.pools import (
-    MEGABYTE,
     TOO_BUSY,
     TOO_MUCH_DATA,
     AzureRoom,
@@ -25,7 +23,6 @@ from zoorik.disks.pools import (
     hold_gib,
     member_iops,
     member_mbps,
-    peak_of,
     pool_members,
     pool_size_gib,
     tier_down,
@@ -177,14 +174,3 @@ class AwsPoolTest(unittest.TestCase):
         pool = aws_pool(prices, "eu-west-1", NITRO, Demand((100 * GIB,), Load(200, 14.3, 100, 4.8)))
         self.assertEqual(pool, Pool(116, 116.0))
         self.assertEqual(prices.disks, [("eu-west-1", DiskSpec("gp3", 58, "", 3000, 125))])
-
-
-class PeakTest(unittest.TestCase):
-    """peak_of."""
-
-    def test_disks_are_added_hour_by_hour_then_each_figure_takes_its_busiest_hour(self) -> None:
-        """Two disks' hours add up; the busiest IOPS and the busiest throughput may come from different hours."""
-        one = {"10:00": Load(300, 20e6, 200, 10e6), "11:00": Load(100, 40e6, 50, 30e6)}
-        two = {"10:00": Load(300, 2e6, 50, 2e6)}
-        self.assertEqual(peak_of([one, two], MEGABYTE[AZURE]), Load(600, 40, 250, 30))
-        self.assertEqual(peak_of([{"10:00": Load(1, 2**20, 1, 2**20)}], MEGABYTE[AWS]), Load(1, 1, 1, 1))

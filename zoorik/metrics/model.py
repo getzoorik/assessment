@@ -5,9 +5,14 @@ from datetime import timedelta
 from typing import Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 from zoorik.cloud.cli import Window
+from zoorik.cloud.keys import AWS, AZURE
 from zoorik.system.clock import Clock
 
 METRIC_DAYS = 14
+# What the busiest minute is multiplied by, so that what replaces a disk has room to spare.
+DEMAND_FACTOR = 1.3
+# MB/s: 10^6 bytes per second on Azure; on AWS MiB/s, the unit gp3 throughput is set in.
+MEGABYTE = {AZURE: 1e6, AWS: float(2**20)}
 # The OS disk's place among a VM's disks, whose data disks are at LUN 0 and up.
 OS_DISK = -1
 
@@ -91,6 +96,20 @@ def metric_window(clock: Clock) -> Window:
     """Give the last 14 whole days, ending at the start of this hour."""
     end = clock.now().replace(minute=0, second=0, microsecond=0)
     return Window(end - timedelta(days=METRIC_DAYS), end)
+
+
+def peak_of(hourlies: Sequence[Hourly], megabyte: float) -> Load:
+    """Give the peak of disks together: their load added per hour, then each figure's busiest hour (MB/s)."""
+    hours: Dict[str, Load] = {}
+    for hourly in hourlies:
+        for stamp, load in hourly.items():
+            hours[stamp] = hours[stamp].plus(load) if stamp in hours else load
+    return Load(
+        max(hour.iops for hour in hours.values()),
+        max(hour.throughput for hour in hours.values()) / megabyte,
+        max(hour.write_iops for hour in hours.values()),
+        max(hour.write_throughput for hour in hours.values()) / megabyte,
+    )
 
 
 def add_hour(hours: Dict[str, Load], stamp: str, ops: bool, write: bool, value: float) -> None:
