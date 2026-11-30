@@ -7,6 +7,7 @@ from typing import Dict, List, Sequence
 
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.cloud.aws import (
+    EC2_PRICES,
     INSTANCE_TYPES_TIMEOUT,
     PRICE_LIST_TIMEOUT,
     AttachedVolume,
@@ -506,12 +507,21 @@ class MetricsAndPricesTest(CloudTestCase):
         reserved_only = json.dumps({"product": {"attributes": {"volumeApiName": "io2"}}, "terms": {"Reserved": {}}})
         host, runner = self.host([answer(argv, {"PriceList": [priced, reserved_only], "FormatVersion": "aws_v1"})])
         first, second = AwsCli(host, StartedCommands()).price_products(
-            (("regionCode", "eu-west-1"), ("productFamily", "Storage"))
+            EC2_PRICES, (("regionCode", "eu-west-1"), ("productFamily", "Storage"))
         )
         self.assertEqual(first.attributes, {"volumeApiName": "gp3"})
         self.assertEqual(first.on_demand, (PriceDimension(0.088, "GB-Mo"),))
         self.assertEqual(second.on_demand, ())
         self.assertEqual(runner.runs[0][1], PRICE_LIST_TIMEOUT)
+
+    def test_price_products_are_read_for_the_service_asked(self) -> None:
+        """Another service's price list is asked for by its own code."""
+        filters = json.dumps([{"Type": "TERM_MATCH", "Field": "operation", "Value": "CreateOperation"}])
+        listed = ("pricing", "get-products", "--service-code", "AmazonEKS", "--format-version", "aws_v1")
+        argv = aws(*listed, "--filters", filters, "--region", "us-east-1")
+        host, _ = self.host([answer(argv, {"PriceList": []})])
+        terms = (("operation", "CreateOperation"),)
+        self.assertEqual(AwsCli(host, StartedCommands()).price_products("AmazonEKS", terms), [])
 
     def test_a_price_list_entry_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """One is not JSON, and one has a price in no US dollars beside its price in them: it is read whole, or not."""
@@ -533,7 +543,7 @@ class MetricsAndPricesTest(CloudTestCase):
         gp3, gp2 = (price_item({"volumeApiName": kind}, [usd]) for kind in ("gp3", "gp2"))
         items = [gp3, "{not json", price_item({"volumeApiName": "io1"}, [usd, cny]), gp2]
         host, _ = self.host([answer(argv, {"PriceList": items})])
-        products = AwsCli(host, StartedCommands()).price_products((("regionCode", "eu-west-1"),))
+        products = AwsCli(host, StartedCommands()).price_products(EC2_PRICES, (("regionCode", "eu-west-1"),))
         self.assertEqual([product.attributes["volumeApiName"] for product in products], ["gp3", "gp2"])
 
     def test_spot_prices_are_read_for_each_zone(self) -> None:

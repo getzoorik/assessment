@@ -64,6 +64,8 @@ AWS = Tool(
 ACCOUNT_REGION = "us-east-1"
 # The Price List API answers in us-east-1.
 PRICE_LIST_REGION = "us-east-1"
+# The Price List's code for EC2, whose products are its machines and its volumes.
+EC2_PRICES = "AmazonEC2"
 # A region's whole price list, and its whole list of instance types, take minutes to page through.
 PRICE_LIST_TIMEOUT = 300.0
 INSTANCE_TYPES_TIMEOUT = 300.0
@@ -357,15 +359,15 @@ class AwsCli:
         points = Record(self._cli.read(argv), "aws cloudwatch get-metric-statistics").records("Datapoints")
         return [Datapoint(point.text("Timestamp"), point.optional_number("Maximum")) for point in points]
 
-    def price_products(self, terms: Sequence[Tuple[str, str]]) -> List[PriceProduct]:
-        """Read the EC2 products of the Price List that match every term, a field and its value."""
+    def price_products(self, service: str, terms: Sequence[Tuple[str, str]]) -> List[PriceProduct]:
+        """Read a service's products of the Price List that match every term, a field and its value."""
         filters = json.dumps([{"Type": "TERM_MATCH", "Field": field, "Value": value} for field, value in terms])
         argv = [
             "aws",
             "pricing",
             "get-products",
             "--service-code",
-            "AmazonEC2",
+            service,
             "--format-version",
             "aws_v1",
             "--filters",

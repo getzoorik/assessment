@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Dict, List, Protocol, Tuple
 
-from zoorik.cloud.aws import AwsCli
+from zoorik.cloud.aws import EC2_PRICES, AwsCli
 from zoorik.cloud.fields import Record, listed
 from zoorik.errors import PriceNotFound
 from zoorik.pricing.retail import retail_items
@@ -144,7 +144,7 @@ class AwsMachinePrices:
         A product that names no machine type prices nothing.
         """
         found: Dict[str, List[float]] = {}
-        for product in self._aws.price_products((("regionCode", region), *ON_DEMAND_TERMS)):
+        for product in self._aws.price_products(EC2_PRICES, (("regionCode", region), *ON_DEMAND_TERMS)):
             machine_type = product.attributes.get("instanceType")
             hourly = [price.usd for price in product.on_demand if price.unit == "Hrs" and price.usd > 0]
             if machine_type is not None and hourly:

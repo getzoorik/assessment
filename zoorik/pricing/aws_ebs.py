@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence
 
-from zoorik.cloud.aws import AwsCli, PriceProduct
+from zoorik.cloud.aws import EC2_PRICES, AwsCli, PriceProduct
 from zoorik.errors import PriceNotFound
 from zoorik.format import MIB_PER_GIB, cents
 from zoorik.pricing.disks import DiskSpec
@@ -158,7 +158,7 @@ class AwsEbsPrices:
         """Read the rate of every volume type the region's price list prices in full."""
         served: Dict[str, Served] = {}
         for family in EBS_PRICE_FAMILIES:
-            for product in self._aws.price_products((("regionCode", region), ("productFamily", family))):
+            for product in self._aws.price_products(EC2_PRICES, (("regionCode", region), ("productFamily", family))):
                 add_product(served, family, product)
         rates = {kind: ebs_rate(served.get(kind), charges) for kind, charges in EBS_CHARGES.items()}
         return {kind: rate for kind, rate in rates.items() if rate is not None}
