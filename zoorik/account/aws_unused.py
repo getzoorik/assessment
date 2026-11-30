@@ -39,6 +39,8 @@ CLASSIC = AwsMeter(ELB_PRICES, (("operation", "LoadBalancing"),), BALANCER_HOURS
 ARN_NAME = ":loadbalancer/"
 # A regional NAT gateway is charged for each zone it is in.
 ZONAL_NAT = AwsMeter(EC2_PRICES, (("operation", "NatGateway"),), "NatGateway-Hours")
+# How an address of a regional gateway says that it keeps the gateway in no zone.
+OUT_OF_ZONE = ("failed", "disassociating", "unassigning")
 REGIONAL_NAT = AwsMeter(EC2_PRICES, (("operation", "RegionalNatGateway"),), "RegionalNatGateway-Hours")
 CREATE_VPN = (("operation", "CreateVpnConnection"),)
 VPN = AwsMeter(VPC_PRICES, CREATE_VPN, "VPN-Usage-Hours:ipsec.1")
@@ -277,7 +279,8 @@ def nat_gateway(routed: FrozenSet[Optional[str]], row: Record) -> Optional[Candi
     why = "NAT gateway with no route to it"
     if row.optional_text("AvailabilityMode") != "regional":
         return unmeasured(name, Spare(why, ZONAL_NAT))
-    zones = {each.text("AvailabilityZone") for each in row.records("NatGatewayAddresses")}
+    addresses = row.records("NatGatewayAddresses")
+    zones = {each.text("AvailabilityZone") for each in addresses if each.optional_text("Status") not in OUT_OF_ZONE}
     return unmeasured(name, Spare(why, REGIONAL_NAT, len(zones)))
 
 

@@ -337,6 +337,13 @@ class NatGatewayTest(AwsUnusedTest):
         mine = gateway(AvailabilityMode="regional", NatGatewayAddresses=zones)
         self.assert_unused("nat-1", 73.0, self.WHY, gateways=[mine])
 
+    def test_a_zone_that_a_regional_one_is_not_in_is_not_charged(self) -> None:
+        """Four addresses, each in a zone of its own, only one of which works and stays: 0.05 x 730 = $36.50."""
+        states = "succeeded", "failed", "disassociating", "unassigning"
+        addresses: List[Row] = [{"AvailabilityZone": f"zone-{state}", "Status": state} for state in states]
+        mine = gateway(AvailabilityMode="regional", NatGatewayAddresses=addresses)
+        self.assert_unused("nat-1", 36.5, self.WHY, gateways=[mine])
+
     def test_a_route_of_any_table_uses_it(self) -> None:
         """The second table's second route leads to it."""
         self.assert_used(gateways=[gateway()], tables=[table(), table("nat-2", "nat-1")])
