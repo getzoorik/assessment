@@ -481,6 +481,19 @@ class AwsBalancersTest(CloudTestCase):
         other.rules += (rule_for(index + 2, for_host(f"b{index}.com")) for index in range(9))
         self.assertEqual(self.names(one, other), [])
 
+    def test_requests_that_cannot_be_read_leave_out_only_what_needs_them(self) -> None:
+        """The report names them once. One rule each is tried free of charge, 0.0225 x 730 = $16.425; eleven aren't."""
+        for many, month in ((1, 16), (10, 0)):
+            with self.subTest(many):
+                one, other = Alb("a"), Alb("b")
+                other.rules = [rule_for(index + 1, for_host(f"b{index}.com")) for index in range(many)]
+                reads = self.region([one, other], [one, other])
+                denied = requesting([one, other])
+                calls = [failing(each.argv, DENIED) if each == denied else each for each in reads]
+                (saving,) = self.shared([*calls, *one.calls(), *other.calls()])[0].savings
+                reason = "requests of load balancers in us-east-1: access denied"
+                self.assertEqual((saving.month, saving.unread), (month, (reason,)))
+
     def test_hosts_are_compared_in_small_letters(self) -> None:
         """A host in capitals is the same host."""
         one, other = Alb("a"), Alb("b")
@@ -508,10 +521,10 @@ class AwsBalancersTest(CloudTestCase):
         self.assertEqual(len(self.names(one, part)), 2)
 
     def test_a_region_that_cannot_be_read_is_named(self) -> None:
-        """Whatever the region's own read that fails, its load balancers are left out."""
+        """Whatever the region's own read that fails, besides the requests, its load balancers are left out."""
         albs = [Alb("a"), Alb("b")]
         reads = self.region(albs, albs)
-        for failed in reads:
+        for failed in (each for each in reads if each != requesting(albs)):
             with self.subTest(failed.argv[1:3]):
                 calls = [failing(failed.argv, DENIED) if each is failed else each for each in reads]
                 shared, _ = self.shared(calls)

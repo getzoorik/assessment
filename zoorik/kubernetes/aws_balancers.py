@@ -12,7 +12,7 @@ given to all of them. A load balancer is read in full only when another one of i
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Dict, FrozenSet, Hashable, Iterable, List, Mapping, Sequence, Tuple
+from typing import Dict, FrozenSet, Hashable, Iterable, List, Mapping, Sequence, Tuple, Union
 
 from zoorik.cloud.aws import (
     AppBalancer,
@@ -70,8 +70,9 @@ class RegionReads:
     target_groups: Mapping[str, Tuple[str, ...]]
     # By their id.
     security_groups: Mapping[str, SecurityGroup]
-    # The most requests an hour, by ARN, of the load balancers that were there for a whole day or more.
-    requests: Mapping[str, float]
+    # The most requests an hour, by ARN, of the load balancers that were there for a whole day or more; or why they
+    # can't be read.
+    requests: Union[Mapping[str, float], str]
     limits: Limits
     rate: BalancerRate
 
@@ -120,13 +121,16 @@ class AwsBalancers:
                 continue
             candidates += found.candidates
             failed += ((region, reason) for reason in found.unreadable)
+        reads = {candidate.place.region: candidate.reads for candidate in candidates}
+        for region, each in reads.items():
+            if isinstance(each.requests, str):
+                unread.append(f"requests of load balancers in {region}: {each.requests}")
         read: Dict[str, List[Balancer]] = {}
         for candidate, balancer in zip(candidates, parallel(self._balancer, candidates, progress)):
             if isinstance(balancer, AssessmentError):
                 failed.append((candidate.place.region, str(balancer)))
             else:
                 read.setdefault(candidate.place.region, []).append(balancer)
-        reads = {candidate.place.region: candidate.reads for candidate in candidates}
         for (region, reason), many in Counter(failed).items():
             unread.append(f"{count(many, 'load balancer')} in {region}: {reason}")
         return shared_balancers(
@@ -161,16 +165,22 @@ class AwsBalancers:
 
     def _reads(self, region: str, balancers: Sequence[AppBalancer]) -> RegionReads:
         """Read what a region's load balancers are worked out with."""
-        days = {balancer.arn: self._days(balancer) for balancer in balancers}
-        there = [arn for arn, many in days.items() if many]
-        requests = self._aws.balancer_requests(region, there, self._window)
         return RegionReads(
             target_groups=self._aws.balancer_target_groups(region),
             security_groups=self._aws.security_groups(region),
-            requests={arn: total / (days[arn] * DAY_HOURS) for arn, total in requests.items()},
+            requests=self._requests(region, balancers),
             limits=limits_of(self._aws.balancer_limits(region)),
             rate=self._prices.rate(region),
         )
+
+    def _requests(self, region: str, balancers: Sequence[AppBalancer]) -> Union[Mapping[str, float], str]:
+        """Read the most requests an hour of a region's load balancers, or name why they can't be read."""
+        days = {balancer.arn: self._days(balancer) for balancer in balancers}
+        try:
+            totals = self._aws.balancer_requests(region, [arn for arn, many in days.items() if many], self._window)
+        except AssessmentError as error:
+            return str(error)
+        return {arn: total / (days[arn] * DAY_HOURS) for arn, total in totals.items()}
 
     def _days(self, balancer: AppBalancer) -> int:
         """Count the days a load balancer was there from their start: the one it was made on isn't a whole one."""
@@ -194,7 +204,7 @@ class AwsBalancers:
             ),
             target_groups=len(target_groups),
             targets=sum(self._aws.target_count(region, group) for group in target_groups),
-            requests=reads.requests.get(record.arn),
+            requests=None if isinstance(reads.requests, str) else reads.requests.get(record.arn),
         )
 
     def _listener(self, region: str, record: AppListener, groups: Iterable[SecurityGroup]) -> Listener:
