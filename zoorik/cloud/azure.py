@@ -108,6 +108,8 @@ BURSTABLE_FAMILY = "standardb"
 GPU_SERIES = "standard_n"
 # The year of the day Azure retires a size it doesn't retire.
 NEVER = "9999"
+# A whole number of more digits may be past 64 bits, and no size lists one.
+MOST_DIGITS = 18
 
 SUBSCRIPTIONS_QUERY = "resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId"
 # A true or false is read as a text: Resource Graph gives one it made itself as 1 or 0.
@@ -602,7 +604,7 @@ class ComputeSku:
     def _integer(self, name: str) -> Optional[int]:
         """Read a whole-number capability; None when the SKU lists no such number."""
         text = self.capabilities.get(name, "")
-        return int(text) if text.isdecimal() else None
+        return int(text) if text.isdecimal() and len(text) <= MOST_DIGITS else None
 
     def _megabytes(self, name: str) -> Optional[int]:
         """Read a capability in bytes per second as MB/s of 10^6 bytes; None when the SKU lists no such number."""

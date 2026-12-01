@@ -1176,8 +1176,8 @@ class ComputeSkusTest(CloudTestCase):
 
     def test_a_capability_of_another_form_is_not_listed(self) -> None:
         """A capability the run reads as a number or a flag, written otherwise, reads as one the SKU doesn't list."""
-        for value in ("four", "12a", "4.5", "-4", "", "\N{SUPERSCRIPT TWO}"):
-            with self.subTest(value):
+        for value in ("four", "12a", "4.5", "-4", "", "\N{SUPERSCRIPT TWO}", "9" * 19, "9" * 5000):
+            with self.subTest(value[:20]):
                 listed = [{"name": name, "value": value} for name in ("vCPUsAvailable", "MaxDataDiskCount")]
                 read = self.size(capabilities=listed)
                 self.assertEqual((read.vcpus, read.max_data_disks), (None, None))

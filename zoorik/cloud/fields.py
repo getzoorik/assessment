@@ -8,6 +8,9 @@ from zoorik.errors import UnexpectedResponse
 
 Value = TypeVar("Value")
 
+# No API gives a number past 64 bits.
+MOST = 2**63
+
 
 def parse_json(text: str, source: str) -> object:
     """Parse a whole answer from source; an empty or malformed answer is unexpected."""
@@ -34,7 +37,7 @@ def texts_of(value: object, path: str) -> List[str]:
 def numbers_of(value: object, path: str) -> List[float]:
     """Read an answer that is a list of numbers."""
     items = _list(value, path)
-    numbers = [float(item) for item in items if isinstance(item, (int, float)) and not isinstance(item, bool)]
+    numbers = [float(item) for item in items if isinstance(item, (int, float)) and _is_number(item)]
     if len(numbers) != len(items):
         raise UnexpectedResponse(f"unexpected answer: {path} is not a list of numbers")
     return numbers
@@ -71,6 +74,11 @@ def listed(records: Iterable["Record"], read: Callable[["Record"], Value]) -> Li
     return Listed(tuple(values), tuple(unreadable))
 
 
+def _is_number(value: float) -> bool:
+    """Tell whether a value is a number; true and false are whole numbers to Python, and NaN is within no limits."""
+    return not isinstance(value, bool) and -MOST <= value <= MOST
+
+
 def _list(value: object, path: str) -> List[object]:
     """Give value as a list, or raise UnexpectedResponse naming path."""
     if not isinstance(value, list):
@@ -82,6 +90,7 @@ class Record:
     """One JSON object of an answer, read field by field.
 
     A required field that is missing or null, or any field of another type, raises UnexpectedResponse naming its path.
+    A number past 64 bits is of another type.
     An optional field, one the API documents as left out or sent as null when it doesn't apply, reads as None.
     """
 
@@ -115,7 +124,7 @@ class Record:
     def optional_integer(self, key: str) -> Optional[int]:
         """Read an optional whole number."""
         value = self._fields.get(key)
-        if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+        if value is None or (isinstance(value, int) and _is_number(value)):
             return value
         raise self._wrong(key, "a whole number")
 
@@ -128,7 +137,7 @@ class Record:
         value = self._fields.get(key)
         if value is None:
             return None
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float)) and _is_number(value):
             return float(value)
         raise self._wrong(key, "a number")
 

@@ -169,6 +169,24 @@ class RecordTest(unittest.TestCase):
             with self.assertRaisesRegex(UnexpectedResponse, message):
                 read()
 
+    def test_a_number_that_is_no_number_or_past_64_bits_is_unexpected(self) -> None:
+        """JSON may hold either, and no API gives one: a figure worked out of it would be none."""
+        whole, number = r"answer\.count is not a whole number$", r"answer\.count is not a number$"
+        for written in ("NaN", "Infinity", "-Infinity", "1e400", "9223372036854775809", "-" + "9" * 400, "9" * 400):
+            record = Record(parse_json(f'{{"count": {written}, "counts": [1, {written}]}}', "az"), "answer")
+            with self.subTest(written[:20]):
+                with self.assertRaisesRegex(UnexpectedResponse, whole):
+                    record.integer("count")
+                with self.assertRaisesRegex(UnexpectedResponse, number):
+                    record.number("count")
+                with self.assertRaisesRegex(UnexpectedResponse, r"answer\.counts is not a list of numbers$"):
+                    record.numbers("counts")
+        for count in (2**63, -(2**63)):
+            record = Record({"count": count, "counts": [count]}, "answer")
+            with self.subTest(count):
+                self.assertEqual((record.integer("count"), record.number("count")), (count, float(count)))
+                self.assertEqual(record.numbers("counts"), [float(count)])
+
     def test_a_record_that_cant_be_read_is_named_by_the_texts_it_gives(self) -> None:
         """A text names the record; a field that is missing, null or of another type gives an empty name."""
         names = [self.record.known_text(key) for key in ("name", "absent", "nothing", "count")]
