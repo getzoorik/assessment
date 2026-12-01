@@ -55,7 +55,6 @@ SERVICE_TAGS = ("aws:elasticmapreduce:job-flow-id", "AWSBatchServiceTag")
 CLAIM_NAMESPACE = "kubernetes.io/created-for/pvc/namespace"
 CLAIM_NAME = "kubernetes.io/created-for/pvc/name"
 SPOT = "spot"
-CAPACITY_BLOCK = "capacity-block"
 OWN_HARDWARE = ("dedicated", "host")
 # What is charged for an instance that pays for Windows, and for nothing else of Microsoft's.
 WINDOWS = "RunInstances:0002"
@@ -313,7 +312,8 @@ def stays_of(
     found = {
         Stays.SPOT: instance.lifecycle == SPOT,
         Stays.HOST: facts.tenancy in OWN_HARDWARE,
-        Stays.RESERVATION: facts.reservation != "" or instance.lifecycle == CAPACITY_BLOCK,
+        Stays.RESERVATION: facts.reservation != "",
+        Stays.OWN_PRICE: instance.lifecycle not in (None, SPOT),
         Stays.PLACEMENT: facts.placement_group != "",
         Stays.LOCAL_DISK: kind is None or kind.store_disks > 0,
         Stays.OS_ON_HOST: facts.root_on_host,

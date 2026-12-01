@@ -53,7 +53,8 @@ class StoppedMachinesTest(unittest.TestCase):
         not_counted = {
             stay for stay in Stays if not counted(stopped("one", D2S, stay), prices=Prices({D2S: 0.096})).items
         }
-        self.assertEqual(not_counted, {Stays.HOST, Stays.RESERVATION, Stays.SERVICE, Stays.OS_ON_HOST, Stays.ENDS})
+        charged = {Stays.HOST, Stays.RESERVATION, Stays.OWN_PRICE, Stays.SERVICE}
+        self.assertEqual(not_counted, charged | {Stays.OS_ON_HOST, Stays.ENDS})
 
     def test_a_local_disk_is_named(self) -> None:
         """What is on it is lost: 0.096 x 730 = $70.08."""

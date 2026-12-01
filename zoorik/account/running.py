@@ -18,8 +18,8 @@ from zoorik.system.workers import parallel, spread
 WHAT = "VM"
 NO_METRICS = f"no CPU metrics in the last {METRIC_DAYS} days"
 WINDOW_HOURS = METRIC_DAYS * 24
-# A VM of another service, or on a dedicated host, isn't charged for by itself.
-APART = frozenset((Stays.SERVICE, Stays.HOST))
+# A VM of another service, on a dedicated host or of capacity with a price of its own isn't charged its type's price.
+APART = frozenset((Stays.SERVICE, Stays.HOST, Stays.OWN_PRICE))
 # One that can't be stopped, or may end with it, or whose capacity is charged for all the same.
 NEVER_OFF = APART | {Stays.RESERVATION, Stays.OS_ON_HOST, Stays.ENDS}
 # What turning a VM off does to one that has a local disk.

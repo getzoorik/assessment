@@ -53,8 +53,9 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(fleet(*machines), Fleet((), {}, ()))
 
     def test_what_is_charged_for_with_something_else_is_left_out(self) -> None:
-        """A VM of another service, and one on a dedicated host."""
-        machines = [machine("one", stays=frozenset((stay,))) for stay in (Stays.SERVICE, Stays.HOST)]
+        """A VM of another service, one on a dedicated host, and one of capacity with a price of its own."""
+        stays = (Stays.SERVICE, Stays.HOST, Stays.OWN_PRICE)
+        machines = [machine("one", stays=frozenset((stay,))) for stay in stays]
         self.assertEqual(fleet(*machines), Fleet((), {}, ()))
 
     def test_of_a_group_with_a_vm_that_runs_the_others_are_read_too(self) -> None:

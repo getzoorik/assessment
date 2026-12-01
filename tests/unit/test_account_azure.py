@@ -818,6 +818,7 @@ class TextsTest(AccountCase):
                 Stays.SPOT: "spot capacity",
                 Stays.HOST: "a dedicated host",
                 Stays.RESERVATION: "reserved capacity",
+                Stays.OWN_PRICE: "capacity with a price of its own",
                 Stays.PLACEMENT: "a placement group",
                 Stays.CONFIDENTIAL: "a confidential VM",
                 Stays.LOCAL_DISK: "a local disk",

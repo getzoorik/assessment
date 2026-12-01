@@ -409,7 +409,8 @@ class MachinesTest(AccountCase):
         """Each from its own field; a tenancy of default, and a setting that is off, keep nothing."""
         for row, stays in (
             (vm(InstanceLifecycle="spot"), {Stays.SPOT, Stays.ENDS}),
-            (vm(InstanceLifecycle="capacity-block"), {Stays.RESERVATION}),
+            (vm(InstanceLifecycle="capacity-block"), {Stays.OWN_PRICE}),
+            (vm(InstanceLifecycle="interruptible-capacity-reservation"), {Stays.OWN_PRICE}),
             (vm(CapacityReservationId="cr-01"), {Stays.RESERVATION}),
             (vm(Placement={"Tenancy": "dedicated"}), {Stays.HOST}),
             (vm(Placement={"Tenancy": "host"}), {Stays.HOST}),

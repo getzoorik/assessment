@@ -92,6 +92,8 @@ class Stays(Enum):
     SPOT = "spot capacity"
     HOST = "a dedicated host"
     RESERVATION = "reserved capacity"
+    # An EC2 Capacity Block, an interruptible capacity reservation or a scheduled instance.
+    OWN_PRICE = "capacity with a price of its own"
     PLACEMENT = "a placement group"
     CONFIDENTIAL = "a confidential VM"
     # What is on it is lost when the VM stops or takes another size.

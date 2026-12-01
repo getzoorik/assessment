@@ -50,9 +50,10 @@ class ScheduledMachinesTest(unittest.TestCase):
         self.assertEqual(scheduled_machines([runs("one", 1.0, 336, non_production=False)]).items, ())
 
     def test_what_is_charged_for_while_it_is_off_or_would_end_stays_on(self) -> None:
-        """Its host or reserved capacity, another service's VM, an OS disk on the host and a one-time spot request."""
+        """Its host, its capacity, another service's VM, an OS disk on the host and a one-time spot request."""
         stays_on = {stay for stay in Stays if not scheduled_machines([runs("one", 0.154, 336, stay)]).items}
-        expected = {Stays.HOST, Stays.RESERVATION, Stays.SERVICE, Stays.OS_ON_HOST, Stays.ENDS}
+        charged = {Stays.HOST, Stays.RESERVATION, Stays.OWN_PRICE, Stays.SERVICE}
+        expected = charged | {Stays.OS_ON_HOST, Stays.ENDS}
         self.assertEqual(stays_on, expected)
 
     def test_a_local_disk_is_named(self) -> None:
