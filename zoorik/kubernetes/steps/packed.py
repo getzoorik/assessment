@@ -15,7 +15,7 @@ from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequenc
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Phase, Pod, Resources
 from zoorik.kubernetes.packing import Job, Packing, checks, pack, spreads
-from zoorik.kubernetes.placement import Board, Placed, demand_of, empty_room, overheads
+from zoorik.kubernetes.placement import Placed, board_of, daemons_of, demand_of, empty_room, overheads
 from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, fleet_month, grows
 
 # Cheapest first: a machine's month per share of the pods' demand, or, for a machine with no room for that demand, last.
@@ -76,6 +76,7 @@ def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
             templates=(),
             others=among.others,
             overheads=overhead,
+            daemons=daemons_of(state),
         )
     )
     if packing is None:
@@ -158,11 +159,8 @@ def keeps_spread(before: ClusterState, after: ClusterState, placed: AbstractSet[
 def excesses(state: ClusterState, keys: AbstractSet[str]) -> Dict[str, int]:
     """Give how far the skew of each pod of keys is past its maximum where it is."""
     machines = {machine.name: machine for machine in state.machines}
-    board = Board(state.machines, {}, frozenset())
-    pods = [pod for pod in state.pods if not pod.overhead]
-    for pod in pods:
-        board.place(pod, machines[pod.node])
-    return {pod.key: board.excess(pod, machines[pod.node]) for pod in pods if pod.key in keys}
+    board = board_of(state)
+    return {pod.key: board.excess(pod, machines[pod.node]) for pod in state.pods if pod.key in keys}
 
 
 def open_machines(machines: Iterable[Machine]) -> List[Machine]:

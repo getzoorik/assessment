@@ -10,9 +10,10 @@ from zoorik.kubectl.objects import AffinityTerm, LabelSelector, SpreadConstraint
 from zoorik.kubernetes import packing
 from zoorik.kubernetes.model import Machine, Pod
 from zoorik.kubernetes.packing import Job, Opener, Packing, companions, largest_share, order, pack
-from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL, Board, Overhead, Placed
+from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL, Board, Daemons, Overhead, Placed
 
 NONE = Overhead({}, frozenset())
+NO_DAEMONS = Daemons({}, (), frozenset())
 ROOM = {"cpu": 4000, "memory": 16 * 2**30, "pods": 110}
 
 
@@ -30,7 +31,7 @@ def packed(pods: Sequence[Pod], machines: Sequence[Machine], **changes: Any) -> 
     """Pack pods, each on its machine now, onto as few of machines as hold them."""
     by_name = {each.name: each for each in machines}
     homes = {pod.key: by_name[pod.node] for pod in pods}
-    job = Job(tuple(pods), homes, (), (), tuple(machines), (), (), {"node pool apps": NONE})
+    job = Job(tuple(pods), homes, (), (), tuple(machines), (), (), {"node pool apps": NONE}, NO_DAEMONS)
     found = pack(replace(job, **changes))
     assert found is not None
     return found
@@ -180,7 +181,7 @@ class PackTest(unittest.TestCase):
         """Big stays after the first round, so the packing takes two: with one at the most there is none."""
         machines = [machine("m1"), machine("m2", allocatable={**ROOM, "cpu": 6000})]
         pods, homes = (app("big", "m2", 5000),), {"shop/big": machines[1]}
-        job = Job(pods, homes, (), (), (machines[0],), (), (), {"node pool apps": NONE})
+        job = Job(pods, homes, (), (), (machines[0],), (), (), {"node pool apps": NONE}, NO_DAEMONS)
         with mock.patch.object(packing, "ROUNDS", 1):
             self.assertIsNone(pack(job))
         with mock.patch.object(packing, "ROUNDS", 2):

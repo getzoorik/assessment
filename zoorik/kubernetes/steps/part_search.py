@@ -32,6 +32,7 @@ from zoorik.kubernetes.placement import (
     added,
     allows,
     attach_fits,
+    daemons_of,
     demand_of,
     empty_room,
     gpu_label,
@@ -246,6 +247,7 @@ class PartSearch:
         self._machines = {machine.name: machine for machine in state.machines}
         self._stays = {placed.machine.name for placed in self._sides.fixed}
         self._overheads = overheads(state)
+        self._daemons = daemons_of(state)
         overhead = self._overheads[ONE_POOL.id]
         self._ports = overhead.ports
         self._offers = tuple(
@@ -396,6 +398,7 @@ class PartSearch:
             templates=self._templates(offer, split.pods),
             others=(*self._sides.others, *split.closed),
             overheads=self._overheads,
+            daemons=self._daemons,
         )
         packing = self._packed(job, each.needed)
         if packing is not None and self._lacks_system((*split.closed, *packing.machines)):

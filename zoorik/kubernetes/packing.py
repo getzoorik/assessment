@@ -16,6 +16,7 @@ from zoorik.kubernetes.model import Machine, Pod, Resources
 from zoorik.kubernetes.placement import (
     HOSTNAME,
     Board,
+    Daemons,
     Mark,
     Overhead,
     Placed,
@@ -52,6 +53,7 @@ class Job:
     # The cluster's other machines, which stay as they are and count in spread.
     others: Tuple[Machine, ...]
     overheads: Mapping[str, Overhead]
+    daemons: Daemons
 
 
 @dataclass(frozen=True)
@@ -214,7 +216,10 @@ class Round:
 
     def _board(self, machines: Sequence[Machine], waiting: AbstractSet[str]) -> Board:
         """Make a pass's board over machines and the cluster's others, with the pods that stay placed."""
-        board = Board((*self._job.others, *machines), self._job.overheads, waiting)
+        job = self._job
+        board = Board((*job.others, *machines), job.overheads, waiting)
+        for machine in (*job.others, *machines, *job.candidates, *job.templates):
+            board.start(machine, job.daemons)
         for machine in self._opened:
             board.open(machine)
         for placed in self._fixed:
@@ -235,6 +240,7 @@ class Round:
                 return False
             self._opened.append(machine)
             board.add(machine)
+            board.start(machine, self._job.daemons)
             board.open(machine)
         board.place(pod, machine)
         return True

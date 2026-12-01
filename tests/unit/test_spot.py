@@ -288,6 +288,9 @@ class PodsTest(unittest.TestCase):
         self.assertEqual(moved(replace(fleet(2), pods=zoned)), ["m02"])
         zoned = (on("m01", affinity=(by_zone,)), replace(cache, node="m02"))
         self.assertEqual(moved(replace(fleet(2), pods=zoned)), ["m01"])
+        agent = replace(cache, workload=Workload("DaemonSet", "shop", "cache"))
+        self.assertEqual(moved(replace(fleet(2), pods=(pod, agent))), ["m01"])
+        self.assertEqual(moved(replace(fleet(2), pods=(pod, replace(agent, node="m02")))), ["m02"])
 
     def test_a_pod_that_comes_at_quiet_times_keeps_the_machine_too(self) -> None:
         """The pod is on m02 in the busy hours and on m01 at quiet times, which run 84 hours each on both machines."""

@@ -8,7 +8,7 @@ pod whose rules read a label it may have or not.
 """
 
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import AbstractSet, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from zoorik.cloud.keys import TOPOLOGY_DOMAINS
@@ -28,7 +28,7 @@ from zoorik.kubectl.objects import (
 )
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubernetes.model import MEMORY, ONE_POOL, PODS, ClusterState, Machine, Pod, Resources
+from zoorik.kubernetes.model import MEMORY, ONE_POOL, PODS, ClusterState, Machine, Pod, Resources, Workload
 
 HOSTNAME = "kubernetes.io/hostname"
 OS_LABEL = "kubernetes.io/os"
@@ -446,6 +446,8 @@ class Placed:
 
     pod: Pod
     machine: Machine
+    # Whether it surely is, as a DaemonSet's pod on a machine a step makes may not be.
+    sure: bool = True
 
 
 # A key the board keeps counts under: one label a selector names by its value, or None for a selector that names none.
@@ -460,6 +462,58 @@ def marks(pod: ApiPod) -> Tuple[Mark, ...]:
 def mark_of(selector: Optional[Selector]) -> Mark:
     """Give a selector's mark: a label every pod it selects carries, or None when it names none by its value."""
     return selector.labels[0] if selector is not None and selector.labels else None
+
+
+@dataclass(frozen=True)
+class Daemons:
+    """The DaemonSet and static pods that other pods' rules count, or whose own rules count other pods."""
+
+    # Those of each machine of the cluster, by its name.
+    running: Mapping[str, Sequence[Pod]]
+    # One of each DaemonSet of the open machines, which a machine that a step makes may run.
+    new: Sequence[Pod]
+    # The DaemonSets that every open machine runs, so that a new one surely does, if its labels allow it.
+    everywhere: AbstractSet[Workload]
+
+    def on(self, machine: Machine) -> Sequence[Placed]:
+        """Give those on a machine."""
+        if machine.pool == ONE_POOL.id:
+            return [Placed(pod, machine, pod.workload in self.everywhere and allows(machine, pod)) for pod in self.new]
+        return [Placed(pod, machine) for pod in self.running.get(machine.name, ())]
+
+
+def daemons_of(state: ClusterState) -> Daemons:
+    """Give a state's DaemonSet and static pods as the packings count them."""
+    terms: Set[Term] = set()
+    for source in (pod.source for pod in state.pods):
+        terms.update(term_of(item, source) for item in (*source.affinity, *source.anti_affinity))
+        for item in source.spread:
+            selector = selector_of(item.label_selector, item.match_label_keys, (), source.labels)
+            terms.add(Term(selector, frozenset({source.namespace}), item.topology_key))
+    closed = {machine.name for machine in state.machines if not machine.open}
+    today = {pod.node for pod in state.pods if pod.overhead} - closed
+    today.update(machine.name for machine in state.machines if machine.open and machine.pool != ONE_POOL.id)
+    counted: Dict[Workload, bool] = {}
+    running: Dict[str, List[Pod]] = {}
+    nodes: Dict[Workload, Set[str]] = {}
+    new: Dict[Workload, Pod] = {}
+    for pod in (pod for pod in state.pods if pod.overhead):
+        if pod.workload not in counted:
+            rules = bool(pod.source.anti_affinity)
+            counted[pod.workload] = rules or any(term.covers(pod.source) for term in terms)
+        if counted[pod.workload]:
+            running.setdefault(pod.node, []).append(pod)
+            nodes.setdefault(pod.workload, set()).add(pod.node)
+            if pod.node not in closed and not pod.source.static:
+                new.setdefault(pod.workload, for_any_machine(pod))
+    everywhere = frozenset(workload for workload, names in nodes.items() if today <= names)
+    return Daemons(running, tuple(new.values()), everywhere)
+
+
+def for_any_machine(pod: Pod) -> Pod:
+    """Give a DaemonSet's pod without its machine's name, which its controller adds to its node affinity."""
+    terms = [replace(term, match_fields=()) for term in pod.source.node_affinity or () if term.match_expressions]
+    return replace(pod, source=replace(pod.source, node_affinity=tuple(terms) or None))
 
 
 @dataclass
@@ -557,6 +611,7 @@ class Board:
         """Start with no machine open and no pod placed; waiting names the machines that may open."""
         self._universe = {machine.name: machine for machine in universe}
         self._overheads = overheads
+        self._started: Set[str] = set()
         self._waiting = set(waiting)
         self._rooms: Dict[str, Room] = {}
         self._empty: Dict[str, Room] = {}
@@ -593,16 +648,21 @@ class Board:
                             count.names.add(machine.name)
                             count.domains.add(machine.labels[topology])
 
+    def start(self, machine: Machine, daemons: Daemons) -> None:
+        """Count, once, the DaemonSet and static pods on machine; where it isn't in the universe, for it alone."""
+        if machine.name in self._started:
+            return
+        self._started.add(machine.name)
+        found = daemons.on(machine)
+        if found and machine.name not in self._universe:
+            own = replace(machine, labels={key: value for key, value in machine.labels.items() if key == HOSTNAME})
+            found = [replace(placed, machine=own) for placed in found]
+        for placed in found:
+            self._put(placed)
+
     def place(self, pod: Pod, machine: Machine) -> None:
         """Put pod on machine, which takes its room if it is opened, and add it to every count it matches."""
-        placed = Placed(pod, machine)
-        for mark in marks(pod.source):
-            self._placed.setdefault(mark, []).append(placed)
-        self._count(placed)
-        for term in (term_of(item, pod.source) for item in pod.source.anti_affinity):
-            if term.key in machine.labels:
-                holders = self._holders.setdefault(mark_of(term.selector), {})
-                holders.setdefault(term, set()).add(machine.labels[term.key])
+        self._put(Placed(pod, machine))
         room = self._rooms.get(machine.name)
         if room is not None:
             room.take(pod)
@@ -634,11 +694,22 @@ class Board:
             kept[terms] = {
                 (term.key, placed.machine.labels[term.key])
                 for placed in self._placed.get(mark, ())
-                if all(each.covers(placed.pod.source) for each in terms)
+                if placed.sure and all(each.covers(placed.pod.source) for each in terms)
                 for term in terms
                 if term.key in placed.machine.labels
             }
         return kept[terms]
+
+    def _put(self, placed: Placed) -> None:
+        """Keep a pod and its own anti-affinity under their marks, and add it to every count it matches."""
+        source, labels = placed.pod.source, placed.machine.labels
+        for mark in marks(source):
+            self._placed.setdefault(mark, []).append(placed)
+        self._count(placed)
+        for term in (term_of(item, source) for item in source.anti_affinity):
+            if term.key in labels:
+                holders = self._holders.setdefault(mark_of(term.selector), {})
+                holders.setdefault(term, set()).add(labels[term.key])
 
     def _count(self, placed: Placed) -> None:
         """Add a placed pod to every kept count it matches."""
@@ -649,7 +720,7 @@ class Board:
                 if counted and selected(selector, source.labels):
                     count.pods[labels[key]] = count.pods.get(labels[key], 0) + 1
             for terms, pairs in self._affinities.get(mark, {}).items():
-                if all(term.covers(source) for term in terms):
+                if placed.sure and all(term.covers(source) for term in terms):
                     pairs.update((term.key, labels[term.key]) for term in terms if term.key in labels)
             for term, values in self._anti.get(mark, {}).items():
                 if term.key in labels and term.covers(source):
@@ -751,3 +822,15 @@ class Board:
                 if term.covers(pod):
                     forbidden.setdefault(term.key, set()).update(values)
         return forbidden
+
+
+def board_of(state: ClusterState) -> Board:
+    """Give a board with every pod of state where it is."""
+    machines = {machine.name: machine for machine in state.machines}
+    board, running = Board(state.machines, {}, frozenset()), daemons_of(state)
+    for machine in state.machines:
+        board.start(machine, running)
+    for pod in state.pods:
+        if not pod.overhead:
+            board.place(pod, machines[pod.node])
+    return board

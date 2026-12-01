@@ -1030,6 +1030,35 @@ class OverheadTest(unittest.TestCase):
         stored = replace(plain, allocatable={**plain.allocatable, "ephemeral-storage": 50 * GIB})
         self.assertEqual([month(moved_to(before, each)) for each in (plain, stored)], [146, 73])
 
+    def test_a_rule_that_counts_a_daemonsets_pod_counts_it_on_a_new_machine(self) -> None:
+        """P0 needs the agent beside it, or keeps off it: the agent surely runs on a new machine, or it may.
+
+        Where it surely does, p0 goes to one beside it, $438 to $292. Where it selects the type of m0 and m1, or m1 has
+        none, p0 stays, 219 + 146 = $365. So does a p0 that keeps off an agent that m1 alone runs.
+        """
+        near = AffinityTerm(LabelSelector({"app": "agent"}, ()), (), None, HOSTNAME, (), ())
+        everywhere: Mapping[str, str] = {}
+        cases: Tuple[Tuple[Dict[str, Any], Mapping[str, str], Sequence[int], int], ...] = (
+            ({"affinity": (near,)}, everywhere, (0, 1), 292),
+            ({"affinity": (near,)}, {TYPE_LABEL: TYPE_B}, (0, 1), 365),
+            ({"affinity": (near,)}, everywhere, (0,), 365),
+            ({"anti_affinity": (near,)}, {"disktype": "ssd"}, (1,), 365),
+        )
+        for rules, selector, nodes, expected in cases:
+            with self.subTest(rules=sorted(rules), nodes=nodes):
+                machines = on_b(2)
+                agents = []
+                for n in nodes:
+                    machines[n] = replace(machines[n], labels={**machines[n].labels, **selector})
+                    by_name = NodeSelectorTerm((), (Requirement("metadata.name", "In", (f"m{n}",)),))
+                    source = api_pod("agent", labels={"app": "agent"}, controller=("DaemonSet", "agent"))
+                    source = replace(source, node_selector=selector, node_affinity=(by_name,))
+                    agents.append(placed(source, f"m{n}"))
+                pods = one_each(2)
+                pods[0] = with_rules(pods[0], **rules)
+                before = state([pool()], machines, [*pods, *agents])
+                self.assertEqual((month(before), month(moved_to(before, offer(TYPE_A, 0.2, 4)))), (438, expected))
+
     def test_a_host_port_the_daemonsets_take_is_taken_on_a_new_machine(self) -> None:
         """P0's host port is the agent's on every new machine, so p0 stays on m0, where no agent runs."""
         port = HostPort(9100, "TCP")

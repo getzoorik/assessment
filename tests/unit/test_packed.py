@@ -2,7 +2,7 @@
 
 import unittest
 from dataclasses import replace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from unittest import mock
 
 from tests.unit.fleet import GIB, TYPE, api_pod, disk, local_volume, machine, peaks, placed, pool, state, taint
@@ -308,6 +308,45 @@ class SpreadAndAffinityTest(unittest.TestCase):
 def zonal(name: str, zone: str) -> PersistentVolume:
     """Make an Azure disk of a zone."""
     return replace(disk(name), node_affinity=(NodeSelectorTerm((Requirement(ZONE_LABEL, "In", (zone,)),), ()),))
+
+
+class DaemonSetTest(unittest.TestCase):
+    """The pods of DaemonSets, which the rules of the other pods count on the machines they run on."""
+
+    TERM = AffinityTerm(LabelSelector({"app": "agent"}, ()), (), None, HOSTNAME, (), ())
+
+    def agent(self, node: str, **changes: Any) -> Pod:
+        """Place the agent's pod on node."""
+        return placed(api_pod("agent", labels={"app": "agent"}, controller=("DaemonSet", "agent"), **changes), node)
+
+    def test_a_pod_goes_beside_the_daemonsets_pod_that_it_needs(self) -> None:
+        """P needs the agent beside it: from m2, at $146, it goes to m1, at $73, when the agent runs there: $219."""
+        machines = [machine("m1", hourly=0.1), machine("m2")]
+        for nodes, expected in ((("m1", "m2"), 73), (("m2",), 146)):
+            with self.subTest(nodes):
+                pods = [placed(api_pod("p", affinity=(self.TERM,)), "m2"), *map(self.agent, nodes)]
+                before = state([pool()], machines, pods)
+                self.assertEqual((month(before), month(SpareMachines().apply(before))), (219, expected))
+
+    def test_a_daemonsets_pod_keeps_a_pod_off_its_machine(self) -> None:
+        """P keeps off the agent, the agent off p, or p spreads over machines with it: p stays on m2, at $146.
+
+        The agent is on m1, at $73, and m3, which is closed, has none. P on m1 would be $146 + 73, and not 146 + 146.
+        """
+        machines = [machine("m1", hourly=0.1), machine("m2"), machine("m3", open=False)]
+        off_p = replace(self.TERM, label_selector=LabelSelector({"app": "p"}, ()))
+        cases: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {
+            "p keeps off": ({"anti_affinity": (self.TERM,)}, {}),
+            "the agent keeps off": ({}, {"anti_affinity": (off_p,)}),
+            "spread": ({"labels": {"app": "agent"}, "spread": (spread(HOSTNAME, "agent"),)}, {}),
+            "no rule": ({}, {}),
+        }
+        for name, (rules, own) in cases.items():
+            with self.subTest(name):
+                pods = [placed(api_pod("p", **{"labels": {"app": "p"}, **rules}), "m2"), self.agent("m1", **own)]
+                before = state([pool()], machines, pods)
+                expected = 219 if name == "no rule" else 292
+                self.assertEqual((month(before), month(SpareMachines().apply(before))), (365, expected))
 
 
 class StayingTest(unittest.TestCase):
