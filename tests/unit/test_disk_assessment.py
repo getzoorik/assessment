@@ -1,8 +1,9 @@
 """The disk part's judgement: what rules a pool out, what a pool saves, and what the data disks cost today."""
 
+import threading
 import unittest
 from dataclasses import replace
-from typing import Dict, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.fake_cloud import CapturingConsole, VirtualClock
 from tests.replay.replay import ReplayPrompt
@@ -542,6 +543,50 @@ class HalfADollar:
     def monthly(self, region: str, disk: DiskSpec) -> float:
         """Give $20.50."""
         return 20.5
+
+
+class Together(NotRead):
+    """Two clouds' VMs, whose reads wait for each other. It keeps what happened, in order."""
+
+    def __init__(self) -> None:
+        """Wait for two reads, and fail when the other one doesn't begin."""
+        self._both = threading.Barrier(2, timeout=10)
+        self.happened: List[str] = []
+
+    def question(self, vms: Sequence[Vm]) -> str:
+        """Name the VMs."""
+        return ", ".join(each.name for each in vms)
+
+    def ask(self, question: str) -> Optional[bool]:
+        """Answer yes."""
+        self.happened.append(f"asked about {question}")
+        return True
+
+    def read(self, vm: Vm) -> Guest:
+        """Wait for the other cloud's read, then give nothing."""
+        self.happened.append("read")
+        self._both.wait()
+        raise AccessDenied(f"{vm.name} answered nothing")
+
+
+class InsideTest(unittest.TestCase):
+    """The reads inside the VMs of two clouds."""
+
+    def test_both_questions_come_first_then_both_clouds_are_read_side_by_side(self) -> None:
+        """Reading inside many VMs takes long: nobody has to wait for the second question."""
+        one = vm("vm-one", attached(0, disk("data-one")))
+        two = replace(vm("i-01", attached(0, disk("vol-01"))), cloud=AWS)
+        both = Together()
+        clouds = [
+            DiskCloud(each.cloud, Listed(Inventory((each,), (), (), (), {})), both, both, HalfADollar())
+            for each in (one, two)
+        ]
+        result = DisksAssessment(clouds, WINDOW, both, CapturingConsole().part("Disks")).run()
+        self.assertEqual(both.happened, ["asked about vm-one", "asked about i-01", "read", "read"])
+        self.assertEqual(
+            [each.reasons for each in result.vms],
+            [(f"disk usage not read: {name} answered nothing",) for name in ("vm-one", "i-01")],
+        )
 
 
 class PricesTest(unittest.TestCase):

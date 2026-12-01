@@ -7,7 +7,8 @@ others. A VM without a saving keeps the reasons.
 
 import re
 from dataclasses import dataclass, replace
-from typing import Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Union
+from functools import partial
+from typing import Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope
@@ -50,7 +51,7 @@ from zoorik.metrics.model import (
 from zoorik.pricing.disks import DiskPrices
 from zoorik.system.clock import Clock
 from zoorik.system.prompt import Prompt
-from zoorik.system.workers import parallel, spread
+from zoorik.system.workers import parallel, side_by_side, spread
 
 KERNEL_FLOOR = (5, 14)
 BTRFS_READY = ("loaded", "module")
@@ -183,7 +184,11 @@ class DisksAssessment:
 
     def run(self) -> DisksResult:
         """Assess every VM with data disks."""
-        inventories = [self._inventory(cloud) for cloud in self._clouds.values()]
+        clouds = self._clouds.values()
+        inventories = side_by_side(*(partial(self._inventory, cloud) for cloud in clouds))
+        for cloud, inventory in zip(clouds, inventories):
+            for line in inventory_lines(cloud.key, inventory):
+                self._console.line(line)
         vms = [vm for inventory in inventories for vm in inventory.vms]
         prices = self._prices(vms)
         inside = self._inside(vms)
@@ -200,11 +205,8 @@ class DisksAssessment:
         )
 
     def _inventory(self, cloud: DiskCloud) -> Inventory:
-        """Read one cloud's VMs, and say what each subscription or region held, or why it couldn't be read."""
-        inventory = cloud.inventory.read(self._console.progress(INVENTORY_PROGRESS[cloud.key]))
-        for line in inventory_lines(cloud.key, inventory):
-            self._console.line(line)
-        return inventory
+        """Read one cloud's VMs."""
+        return cloud.inventory.read(self._console.progress(INVENTORY_PROGRESS[cloud.key]))
 
     def _prices(self, vms: Sequence[Vm]) -> Dict[str, Price]:
         """Price each data disk once, a few at a time; a price list that can't be read is named once for each cloud."""
@@ -244,22 +246,33 @@ class DisksAssessment:
                 candidates.append(vm)
             else:
                 inside[vm.id] = Inside(None, note)
+        reads: List[Callable[[], Dict[str, Inside]]] = []
         for cloud in self._clouds.values():
             group = [vm for vm in candidates if vm.cloud == cloud.key]
             # A cloud with no VM to read inside asks nothing.
-            if group:
-                inside.update(self._ask_and_read(cloud, group))
+            if not group:
+                continue
+            why = self._refused(cloud, group)
+            if why is None:
+                reads.append(partial(self._read_inside, cloud, group))
+            else:
+                inside.update({vm.id: Inside(None, why) for vm in group})
+        # The reads, which can take long, start when every question is answered.
+        for found in side_by_side(*reads):
+            inside.update(found)
         return inside
 
-    def _ask_and_read(self, cloud: DiskCloud, vms: Sequence[Vm]) -> Dict[str, Inside]:
-        """Ask y/N for one cloud's VMs, and on a yes read inside them, a few at a time."""
+    def _refused(self, cloud: DiskCloud, vms: Sequence[Vm]) -> Optional[str]:
+        """Ask y/N for one cloud's VMs, and give why they aren't read inside, or None on a yes."""
         with self._console.question():
             answer = self._prompt.ask(cloud.guest.question(vms))
         if answer is None:
             self._console.line(f"No terminal to ask on, so disk usage inside {CLOUD_NAMES[cloud.key]} VMs is not read.")
-            return {vm.id: Inside(None, "no terminal to ask on") for vm in vms}
-        if not answer:
-            return {vm.id: Inside(None, "declined at the prompt") for vm in vms}
+            return "no terminal to ask on"
+        return None if answer else "declined at the prompt"
+
+    def _read_inside(self, cloud: DiskCloud, vms: Sequence[Vm]) -> Dict[str, Inside]:
+        """Read inside one cloud's VMs, a few at a time."""
         results = parallel(cloud.guest.read, vms, self._console.progress(f"{SCOPE_WORDS[cloud.key][1]}s"))
         return {vm.id: inside_of(result) for vm, result in zip(vms, results)}
 

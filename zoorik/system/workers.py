@@ -1,16 +1,62 @@
-"""Parallel reads: a few items at a time, a typed failure as that item's result, and progress for the status line."""
+"""Reads at the same time: different ones side by side, and the items of one a few at a time.
 
+Of a read's items, a typed failure is that item's result, and the progress goes on the status line.
+"""
+
+from concurrent import futures
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Callable, Dict, List, Sequence, TypeVar, Union
+from typing import Any, Callable, Dict, List, Sequence, Tuple, TypeVar, Union, overload
 
 from zoorik.console import Progress
 from zoorik.errors import AssessmentError
 
 Item = TypeVar("Item")
 Result = TypeVar("Result")
+First = TypeVar("First")
+Second = TypeVar("Second")
+Third = TypeVar("Third")
 
 # Enough reads at once to hide each call's wait, few enough that the clouds don't throttle the run.
 WORKERS = 8
+# How often a thread that waits for others wakes, so a stop signal's handler runs at once on every system.
+WAIT_SECONDS = 0.25
+
+
+@overload
+def side_by_side(first: Callable[[], First], second: Callable[[], Second], /) -> Tuple[First, Second]: ...
+
+
+@overload
+def side_by_side(
+    first: Callable[[], First], second: Callable[[], Second], third: Callable[[], Third], /
+) -> Tuple[First, Second, Third]: ...
+
+
+@overload
+def side_by_side(*calls: Callable[[], First]) -> Tuple[First, ...]: ...
+
+
+def side_by_side(*calls: Callable[[], Any]) -> Tuple[Any, ...]:
+    """Run calls in a thread each and give their results; a failure in any is raised at once.
+
+    The thread that asks only waits, waking every WAIT_SECONDS. A stop signal's handler runs in the main thread, so it
+    must hold no lock the handler takes, and the short waits let the handler run at once on Windows too.
+    """
+    if not calls:
+        return ()
+    executor = ThreadPoolExecutor(len(calls))
+    try:
+        started = [executor.submit(call) for call in calls]
+        waiting = set(started)
+        while waiting:
+            done, waiting = futures.wait(waiting, WAIT_SECONDS, futures.FIRST_EXCEPTION)
+            for future in done:
+                # A thread's failure is raised as soon as it is done, whether or not the others are.
+                future.result()
+        return tuple(future.result() for future in started)
+    finally:
+        # A thread still running when another fails is not waited for: the run is ending.
+        executor.shutdown(wait=False)
 
 
 def parallel(

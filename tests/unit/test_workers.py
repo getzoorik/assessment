@@ -6,7 +6,7 @@ import unittest
 from typing import Dict, List, Tuple, Union
 
 from zoorik.errors import AccessDenied, AssessmentError
-from zoorik.system.workers import WORKERS, parallel, spread
+from zoorik.system.workers import WORKERS, parallel, side_by_side, spread
 
 
 def no_progress(done: int, total: int) -> None:
@@ -81,6 +81,46 @@ class ParallelTest(unittest.TestCase):
         parallel(track, list(range(WORKERS * 3)), no_progress)
         self.assertLessEqual(most[0], WORKERS)
         self.assertGreater(most[0], 1)
+
+
+class SideBySideTest(unittest.TestCase):
+    """side_by_side."""
+
+    def test_the_calls_run_at_the_same_time_and_keep_their_order(self) -> None:
+        """Each waits for the others to begin; the first one ends last."""
+        both = threading.Barrier(2, timeout=10)
+
+        def first() -> str:
+            both.wait()
+            time.sleep(0.05)
+            return "first"
+
+        def second() -> int:
+            both.wait()
+            return 2
+
+        self.assertEqual(side_by_side(first, second), ("first", 2))
+
+    def test_a_failure_is_raised_at_once(self) -> None:
+        """Whether or not the other calls have ended, and whatever its place."""
+        end = threading.Event()
+        self.addCleanup(end.set)
+        ended: List[str] = []
+
+        def waits() -> None:
+            end.wait(5)
+            ended.append("waits")
+
+        def fails() -> None:
+            raise AccessDenied("not allowed")
+
+        with self.assertRaisesRegex(AccessDenied, "not allowed"):
+            side_by_side(waits, fails)
+        self.assertEqual(ended, [])
+
+    def test_no_calls_give_nothing(self) -> None:
+        """A run with no VM to read inside has none."""
+        self.assertEqual(side_by_side(), ())
 
 
 class SpreadTest(unittest.TestCase):

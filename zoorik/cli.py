@@ -12,11 +12,9 @@ import shutil
 import sys
 import textwrap
 import traceback
-from concurrent import futures
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Callable, Dict, FrozenSet, List, NoReturn, Optional, Sequence, Tuple, TypeVar, Union, overload
+from typing import Callable, Dict, FrozenSet, List, NoReturn, Optional, Sequence, Tuple, TypeVar, Union
 
 from zoorik import CONTACT, __version__
 from zoorik.account.assessment import (
@@ -78,6 +76,7 @@ from zoorik.report.parts import Discount, Parts, disks_saving, gather
 from zoorik.savings import DIRECT, Place, Saving
 from zoorik.system.clock import SystemClock
 from zoorik.system.runtime import Runtime, real_runtime
+from zoorik.system.workers import side_by_side
 
 KUBERNETES = "Kubernetes"
 DISKS = "Disks"
@@ -86,8 +85,6 @@ ACCOUNT = "Account"
 BALANCERS, UNUSED = "load balancers", "resource lists"
 # A run a signal stops exits with 128 plus the signal's number, as a shell reports it: Ctrl-C gives 130.
 SIGNAL_EXIT = 128
-# How often the main thread wakes while it waits, so a stop signal's handler runs at once on every system.
-WAIT_SECONDS = 0.25
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
 DESCRIPTION = (
     "Zoorik's free cloud cost assessment. It reads the AKS and EKS clusters and the VM data disks of every Azure and "
@@ -147,9 +144,6 @@ DOWNLOAD: Dict[Optional[CloudShell], Tuple[str, ...]] = {
 }
 
 Scope = TypeVar("Scope")
-First = TypeVar("First")
-Second = TypeVar("Second")
-Third = TypeVar("Third")
 
 
 @dataclass(frozen=True)
@@ -476,41 +470,6 @@ def read_resources(
     """Read every cloud's load balancers and unused resources, side by side; a load balancer counts in one of them."""
     places = [[place for place in clusters.with_apps if place.cloud == cloud.account.key] for cloud in clouds]
     return side_by_side(*(partial(cloud.resources, each, window, part) for cloud, each in zip(clouds, places)))
-
-
-@overload
-def side_by_side(first: Callable[[], First], second: Callable[[], Second], /) -> Tuple[First, Second]: ...
-
-
-@overload
-def side_by_side(
-    first: Callable[[], First], second: Callable[[], Second], third: Callable[[], Third], /
-) -> Tuple[First, Second, Third]: ...
-
-
-@overload
-def side_by_side(*calls: Callable[[], First]) -> Tuple[First, ...]: ...
-
-
-def side_by_side(*calls: Callable[[], Any]) -> Tuple[Any, ...]:
-    """Run calls in a thread each and give their results; a failure in any is raised at once.
-
-    The main thread only waits, waking every WAIT_SECONDS. A stop signal's handler runs in it, so it must hold no lock
-    the handler takes, and the short waits let the handler run at once on Windows too.
-    """
-    executor = ThreadPoolExecutor(len(calls))
-    try:
-        started = [executor.submit(call) for call in calls]
-        waiting = set(started)
-        while waiting:
-            done, waiting = futures.wait(waiting, WAIT_SECONDS, futures.FIRST_EXCEPTION)
-            for future in done:
-                # A thread's failure is raised as soon as it is done, whether or not the others are.
-                future.result()
-        return tuple(future.result() for future in started)
-    finally:
-        # A thread still running when another fails is not waited for: the run is ending.
-        executor.shutdown(wait=False)
 
 
 def manual_rows(

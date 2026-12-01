@@ -3,6 +3,7 @@
 import os
 import threading
 from contextlib import contextmanager
+from functools import partial
 from typing import Callable, ContextManager, Dict, Iterator, List, TextIO, Tuple
 
 STATUS_SEPARATOR = " · "
@@ -26,7 +27,8 @@ class Console:
         self._terminal = terminal
         self._lock = threading.Lock()
         self._parts: List[str] = []
-        self._progress: Dict[str, str] = {}
+        # Each part's reads by what they read: how far each one is, and whether it goes on.
+        self._progress: Dict[str, Dict[str, Tuple[str, bool]]] = {}
         self._drawn = 0
         self._asking = False
         self._held: List[Tuple[str, str]] = []
@@ -81,10 +83,16 @@ class Console:
             self._emit(part, text)
             self._draw_status()
 
-    def _status(self, part: str, text: str) -> None:
-        """Set a part's progress on the status line."""
+    def _status(self, part: str, noun: str, done: int, total: int) -> None:
+        """Set the progress of one of a part's reads on the status line, where those of its reads that ended make way.
+
+        The part's last read stays there when it ends, until the part reads something else.
+        """
         with self._lock:
-            self._progress[part] = text
+            others = self._progress.get(part, {})
+            reads = {other: read for other, read in others.items() if read[1] or other == noun}
+            reads[noun] = (f"{done}/{total} {noun}", done < total)
+            self._progress[part] = reads
             if not self._asking:
                 self._draw_status()
 
@@ -97,7 +105,11 @@ class Console:
         """Draw the status line below the lines, on a terminal only; the lock is held."""
         if not self._terminal:
             return
-        text = STATUS_SEPARATOR.join(f"{name} {self._progress[name]}" for name in self._parts if name in self._progress)
+        text = STATUS_SEPARATOR.join(
+            f"{part} {', '.join(read for read, _ in self._progress[part].values())}"
+            for part in self._parts
+            if part in self._progress
+        )
         if not text and not self._drawn:
             return
         # Back to the line's start; the padding covers what a longer status left behind.
@@ -125,17 +137,9 @@ class ConsolePart:
         """Write one of this part's lines."""
         self._console._line(self._name, text)
 
-    def status(self, text: str) -> None:
-        """Set this part's progress on the status line, such as 12/40 VMs."""
-        self._console._status(self._name, text)
-
     def progress(self, noun: str) -> Progress:
-        """Give the progress of a read of nouns, which sets this part's status line to done/total nouns."""
-
-        def show(done: int, total: int) -> None:
-            self.status(f"{done}/{total} {noun}")
-
-        return show
+        """Give the progress of a read of nouns, which the status line shows for this part, such as 12/40 VMs."""
+        return partial(self._console._status, self._name, noun)
 
     def question(self) -> ContextManager[None]:
         """Hold every other line while this part asks on the terminal."""
