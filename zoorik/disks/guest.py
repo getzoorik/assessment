@@ -12,6 +12,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Protocol, Sequence, 
 from zoorik.cloud.aws import SSM_DELIVERY_SECONDS, SSM_DOCUMENT, AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.keys import AWS, AZURE
+from zoorik.console import printable
 from zoorik.disks.model import Guest, Vm
 from zoorik.errors import CommandFailed, CommandTimedOut, UnexpectedResponse
 from zoorik.format import SECONDS_PER_MINUTE, count
@@ -200,7 +201,7 @@ def listing(vms: Sequence[Vm], kind: str, group_of: Callable[[Vm], str]) -> List
     """List the VMs' names under each group, LISTED_NAMES at most, then how many more there are."""
     names: Dict[str, List[str]] = {}
     for vm in vms:
-        names.setdefault(group_of(vm), []).append(vm.name)
+        names.setdefault(printable(group_of(vm)), []).append(printable(vm.name))
     lines: List[str] = []
     left, rest, rest_groups = LISTED_NAMES, 0, 0
     for group in sorted(names):

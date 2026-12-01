@@ -68,6 +68,12 @@ class ConsoleTest(unittest.TestCase):
             out.write("y\n")
         self.assertEqual(out.getvalue(), QUESTION + "y\nRead cluster one.\n")
 
+    def test_a_names_control_characters_are_written_as_spaces(self) -> None:
+        """A name can't clear the screen, go back over its line or start one: ESC, CR, LF, CSI and DEL are spaces."""
+        out = io.StringIO()
+        Console(out, terminal=True).line("vm \x1b[2Ja\rb\nc\x9b1md\x7f \u6771\xe9")
+        self.assertEqual(out.getvalue(), "vm  [2Ja b c 1md  \u6771\xe9\n")
+
     def test_a_stop_note_goes_out_at_once_while_a_question_holds_the_lines(self) -> None:
         """A stop's note reaches the terminal's file descriptor at once, on a line of its own, past the held lines."""
         with tempfile.TemporaryDirectory() as folder:

@@ -141,6 +141,11 @@ class QuestionTest(unittest.TestCase):
         many = [vm(f"vm-{index:02}", f"group-{index:02}") for index in range(22)]
         self.assertEqual(listing(many, "region", lambda item: item.account)[-1], "    and 2 more in 2 other regions")
 
+    def test_a_names_control_characters_are_spaces_in_the_question(self) -> None:
+        """A Name tag may hold any character, and none may hide the command the question shows or ask another one."""
+        lines = listing([vm("a\x1b[1Ab\nRead? [y/N]", "one\rtwo")], "region", lambda item: item.account)
+        self.assertEqual(lines, ["    one two: a [1Ab Read? [y/N]"])
+
     def test_the_estimate_is_45_seconds_for_each_8_vms(self) -> None:
         """Up to 8 VMs take about a minute; 100 take 13 rounds of 45 s, about 10 minutes."""
         self.assertEqual((minutes(8), minutes(100)), (1, 10))
