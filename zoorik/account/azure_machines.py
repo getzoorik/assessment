@@ -167,7 +167,7 @@ def core_of(sku: ComputeSku, name: SizeName, unknown: float) -> float:
     compared = CORES.get((name.series, name.version, AMD in name.letters))
     if compared is not None and ARM_LETTER not in name.letters:
         return compared
-    return unknown if sku.threads_per_core is None else NEWER / sku.threads_per_core
+    return NEWER / sku.threads_per_core if sku.threads_per_core else unknown
 
 
 def generation_of(name: SizeName) -> float:

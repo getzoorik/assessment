@@ -113,6 +113,12 @@ class AzureTypeTest(unittest.TestCase):
             with self.subTest(sure):
                 self.assertEqual([getattr(gives, name) for name in names], [figure] * len(names))
 
+    def test_a_size_that_lists_no_threads_to_a_core(self) -> None:
+        """How fast its vCPU is isn't known."""
+        for sure, core in ((True, 0.0), (False, math.inf)):
+            with self.subTest(sure):
+                self.assertEqual(made("Standard_D4s_v6", sure, vCPUsPerCore="0").gives.core, core)
+
     def test_a_size_that_lists_no_vcpus_or_no_memory_is_none(self) -> None:
         """Nothing can be held against it."""
         self.assertIsNone(vm_type(sku(vCPUsAvailable=""), sure=True))

@@ -99,6 +99,13 @@ class AwsTypeTest(unittest.TestCase):
             with self.subTest(sure):
                 self.assertEqual([getattr(gives, name) for name in names], [figure] * len(names))
 
+    def test_a_type_that_lists_its_clock_or_threads_as_none(self) -> None:
+        """How fast its core is isn't known."""
+        for changes in ({"threads": 0}, {"threads": None}, {"clock_ghz": 0.0}, {"clock_ghz": None}):
+            for sure, core in ((True, 0.0), (False, math.inf)):
+                with self.subTest(changes, sure=sure):
+                    self.assertEqual(made(sure=sure, **changes).gives.core, core)
+
     def test_a_type_with_no_burst_gives_what_it_gives_all_day(self) -> None:
         """Its largest sizes list a baseline alone."""
         found = made(network_burst_gbps=0.0, burst_iops=None, burst_mbps=None).gives

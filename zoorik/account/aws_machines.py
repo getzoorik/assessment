@@ -84,7 +84,7 @@ def vm_type(kind: InstanceType, zones: Tuple[str, ...], sure: bool) -> VmType:
         slots=attachments(kind),
         nics=kind.max_interfaces,
         addresses=kind.ipv4_per_interface,
-        core=unknown if facts.clock_ghz is None or facts.threads is None else facts.clock_ghz / facts.threads,
+        core=facts.clock_ghz / facts.threads if facts.clock_ghz and facts.threads else unknown,
         generation=generation_of(kind.name),
     )
     architecture = next((ours for theirs, ours in ARCHITECTURES.items() if theirs in kind.architectures), "")
