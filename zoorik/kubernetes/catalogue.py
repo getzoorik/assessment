@@ -10,7 +10,7 @@ whether it has instance store and what the VPC CNI's max pods follow.
 from dataclasses import dataclass
 from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Protocol, Sequence, Set
 
-from zoorik.cloud.aws import NITRO_ATTACHMENTS, AwsCli, InstanceType
+from zoorik.cloud.aws import XEN_ATTACHMENTS, AwsCli, InstanceType
 from zoorik.cloud.azure import AzureCli, ComputeSku
 from zoorik.format import MIB_PER_GIB
 from zoorik.kubectl.objects import PersistentVolume
@@ -31,11 +31,6 @@ AWS_ARCHITECTURES = {"x86_64": "amd64", "arm64": "arm64"}
 DATA_DISKS = "data disks"
 SHARED = "shared with network interfaces"
 OWN = "its own"
-# The EBS CSI driver's slots on an older (Xen) type, whatever limit AWS lists for it.
-XEN_SLOTS = 39
-# EBS volumes are NVMe devices on Nitro types only.
-NVME_REQUIRED = "required"
-UNSUPPORTED = "unsupported"
 DEDICATED = "dedicated"
 # Prefix delegation gives each address slot of an interface 16 addresses.
 PREFIX_ADDRESSES = 16
@@ -290,14 +285,10 @@ def aws_lacks(kind: InstanceType) -> FrozenSet[str]:
 def ebs_slots(kind: InstanceType) -> Slots:
     """Give the EBS CSI driver's slots on an instance type, before what each node holds back.
 
-    A Xen type has 39 of its own. A Nitro type has the limit AWS lists for it, which already leaves out its first
-    network interface, its NVMe instance-store disks and its GPUs; one that lists none has 28 less that interface and
-    those disks. Unless the limit is dedicated, its other interfaces share it, and a node holds those back.
+    A Xen type has 39 of its own, whatever limit AWS lists for it. Unless a Nitro type's limit is dedicated, its network
+    interfaces after the first share it, and a node holds those back.
     """
-    if kind.ebs_nvme != NVME_REQUIRED:
-        return Slots(OWN, XEN_SLOTS)
-    if kind.max_attachments is None:
-        store = 0 if kind.store_nvme in (None, UNSUPPORTED) else kind.store_disks
-        return Slots(SHARED, NITRO_ATTACHMENTS - 1 - store)
+    if not kind.nitro:
+        return Slots(OWN, XEN_ATTACHMENTS)
     dedicated = kind.attachment_limit is not None and kind.attachment_limit.lower() == DEDICATED
-    return Slots(OWN if dedicated else SHARED, kind.max_attachments)
+    return Slots(OWN if dedicated else SHARED, kind.attachments)

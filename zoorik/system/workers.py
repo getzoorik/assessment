@@ -43,6 +43,15 @@ def parallel(
     return [results[index] for index in range(total)]
 
 
+def spread(items: Sequence[Item]) -> List[Item]:
+    """Give the items in an order that takes one from each of at most WORKERS stretches of them in turn.
+
+    Neighbours read in one batch would keep every worker waiting for it; so each worker starts on a batch of its own.
+    """
+    stretch = -(-len(items) // WORKERS)
+    return [item for start in range(stretch) for item in items[start::stretch]]
+
+
 def _guarded(work: Callable[[Item], Result], item: Item) -> Union[Result, AssessmentError]:
     """Run work on one item, giving a typed failure back as the item's result."""
     try:

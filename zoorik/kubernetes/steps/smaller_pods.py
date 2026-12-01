@@ -11,10 +11,11 @@ from dataclasses import replace
 from fractions import Fraction
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import ADDON_MODE, LimitItem, LimitRange
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubectl.usage import MEBIBYTE, ContainerKey, Peak
+from zoorik.kubectl.usage import ContainerKey, Peak
 from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Pod, Resources, Workload
 from zoorik.kubernetes.placement import (
     added,
@@ -26,7 +27,8 @@ from zoorik.kubernetes.placement import (
     pod_total,
     requests_of,
 )
-from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW
+from zoorik.savings import DIRECT
 
 HEADROOM = Fraction(11, 10)
 # Today's floors: 0.010 cores, in millicores, and 32 MiB, in bytes.

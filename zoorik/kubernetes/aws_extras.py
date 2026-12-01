@@ -5,8 +5,7 @@ as the machine of the pool whose own volumes cost most, since EKS makes a pool's
 leave out the machines that a service of AWS's manages, such as EKS Auto Mode's, so those are read by their ids.
 
 A gp2 volume may become a gp3 one with the IOPS and the throughput that gp2 gives its size, its burst included, as if
-that never ended. gp2 gives 3 IOPS a GiB, at least 3,000 with its burst and at most 16,000, and 128 MiB/s up to 170 GiB
-and 250 above.
+that never ended.
 
 EKS Auto Mode charges for each machine it runs, by its type, on spot too. A pool with one such machine is run by it, and
 so would a new machine of the pool be.
@@ -21,15 +20,13 @@ from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, instance_id
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable, together, vcpus_of
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
+from zoorik.pricing.disk_limits import gp2_most
 from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.pricing.fees import AwsFees
 
 # A magnetic volume also costs something for each request, which no read gives, so what it costs isn't known.
 MAGNETIC = "standard"
 GP2, GP3 = "gp2", "gp3"
-GP2_IOPS_PER_GIB, GP2_BURST_IOPS, GP2_MOST_IOPS = 3, 3000, 16000
-# The largest gp2 volume with the smaller throughput, and both in MiB/s.
-SMALL_GP2_GIB, SMALL_GP2_MBPS, LARGE_GP2_MBPS = 170, 128, 250
 
 Item = TypeVar("Item", Ec2Instance, EbsVolume)
 
@@ -237,8 +234,7 @@ def added(costs: Sequence[Months]) -> Months:
 
 def as_gp3(size_gib: int) -> DiskSpec:
     """Give the gp3 volume that does all that a gp2 volume of a size does."""
-    iops = max(GP2_BURST_IOPS, min(GP2_MOST_IOPS, GP2_IOPS_PER_GIB * size_gib))
-    return DiskSpec(GP3, size_gib, "", iops, SMALL_GP2_MBPS if size_gib <= SMALL_GP2_GIB else LARGE_GP2_MBPS)
+    return DiskSpec(GP3, size_gib, "", *gp2_most(size_gib))
 
 
 def spec(volume: EbsVolume) -> DiskSpec:

@@ -7,9 +7,10 @@ $0.20 an hour, $146 a month, unless a test says otherwise, and every machine and
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import Container, NodeSelectorTerm, OwnerRef, PersistentVolume, Requirement, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubectl.usage import MEBIBYTE, ContainerKey, Peak
+from zoorik.kubectl.usage import ContainerKey, Peak
 from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType, disk_needs
 from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.model import ClusterState, Machine, Pod, Pool, Rate, Workload

@@ -11,10 +11,10 @@ from typing import AbstractSet, Optional, Sequence
 from zoorik.kubernetes.collect import NO_CONTROLLER
 from zoorik.kubernetes.model import ClusterState
 from zoorik.kubernetes.steps import Pipeline, Step
+from zoorik.savings import INDIRECT
 
 ROW = "pods that nothing recreates"
-ASSUMPTION = "the pods that nothing recreates are created again on other machines"
-TODO = "Indirect: create these pods again once; their machines then go."
+ASSUMPTION = "you create these pods again once, and they then run on other machines"
 
 
 class BarePods:
@@ -23,7 +23,7 @@ class BarePods:
     name = "Pods that nothing recreates"
     row = ROW
     assumption = ASSUMPTION
-    todo = TODO
+    todo = INDIRECT
 
     def __init__(self, again: Sequence[Step]) -> None:
         """Run again's steps on the cluster whose bare pods may move."""

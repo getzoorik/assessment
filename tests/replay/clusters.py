@@ -16,9 +16,10 @@ from typing import Dict, List, Mapping, Optional, Sequence, Union
 from tests.replay.recording import Call
 from tests.replay.redact import narrow_pod_items
 from tests.replay.scenarios import FACTS, az_call, call
-from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster
+from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster, AksSku
 from zoorik.cloud.cli import utc_text
 from zoorik.cloud.fields import Record
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.api import PAGE_SIZE, Scaling, Schedules, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
 from zoorik.kubectl.objects import (
@@ -35,7 +36,7 @@ from zoorik.kubectl.objects import (
     read_autoscaler,
     slim,
 )
-from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, MEBIBYTE, SampleWindow, Usage, peaks, top_table
+from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow, Usage, peaks, top_table
 
 # When the kinds of a made-up cluster had been listed: no list takes any time of the run's clock.
 READ_AT = FACTS.started.replace(tzinfo=None)
@@ -54,7 +55,14 @@ AKS = AksCluster(
     power="Running",
     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=None),
     entra_id=False,
-    automatic=False,
+    tags={},
+    sku=AksSku("Base", "Free"),
+    support_plan="KubernetesOfficial",
+    machines=1,
+    states=("Succeeded", "Succeeded"),
+    node_group="nodes-one",
+    stopping_pools=frozenset(),
+    spot_pools=frozenset(),
 )
 # The API server adds these to every pod that doesn't tolerate the two taints itself.
 DEFAULT_TOLERATIONS = [

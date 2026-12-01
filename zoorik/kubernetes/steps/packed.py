@@ -14,7 +14,8 @@ from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Phase, Pod, Resources
 from zoorik.kubernetes.packing import Job, pack
 from zoorik.kubernetes.placement import Placed, demand_of, empty_room, overheads
-from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, fleet_month, grows
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, fleet_month, grows
+from zoorik.savings import DIRECT
 
 # Cheapest first: a machine's month per share of the pods' demand, or, for a machine with no room for that demand, last.
 Rank = Tuple[int, Fraction, str]

@@ -14,8 +14,9 @@ from zoorik.kubectl.objects import InitContainer, LimitItem, LimitRange
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.model import ClusterState, Pod, Resources
 from zoorik.kubernetes.placement import added
-from zoorik.kubernetes.steps import DIRECT, Pipeline, Step
+from zoorik.kubernetes.steps import Pipeline, Step
 from zoorik.kubernetes.steps.smaller_pods import CONTAINER_LIMITS, SIZED, bounded, limits_by_namespace, resized, running
+from zoorik.savings import DIRECT
 
 ROW = "start-up containers"
 ASSUMPTION = "a start-up step needs no more reserved than its app's running containers do; its limit stays"

@@ -9,11 +9,12 @@ also charge for each I/O request isn't counted.
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set
 
-from zoorik.cloud.aws import EC2_PRICES, AwsCli, PriceProduct
+from zoorik.cloud.aws import EC2_PRICES, AwsCli, PriceDimension, PriceProduct
 from zoorik.errors import PriceNotFound
 from zoorik.format import MIB_PER_GIB, cents
+from zoorik.pricing.billed import one_price
 from zoorik.pricing.disks import DiskSpec
 from zoorik.system.memo import Memo
 
@@ -139,26 +140,42 @@ def ebs_monthly(rate: EbsRate, disk: DiskSpec) -> float:
     return cents(usd)
 
 
+@dataclass(frozen=True)
+class RegionEbsPrices:
+    """One region's EBS prices: each volume type's rate, and the price of each usage type of a volume."""
+
+    rates: Mapping[str, EbsRate]
+    usage: Mapping[str, PriceDimension]
+
+
 class AwsEbsPrices:
     """AWS's EBS prices."""
 
     def __init__(self, aws: AwsCli) -> None:
         """Read each region's prices through aws, once."""
         self._aws = aws
-        self._regions: Memo[str, Dict[str, EbsRate]] = Memo(self._read)
+        self._regions: Memo[str, RegionEbsPrices] = Memo(self._read)
 
     def monthly(self, region: str, disk: DiskSpec) -> float:
         """Give the volume's list price per month from its type, size, IOPS and MB/s."""
-        rate = self._regions.get(region).get(disk.sku.lower())
+        rate = self._regions.get(region).rates.get(disk.sku.lower())
         if rate is None:
             raise PriceNotFound(f"no {disk.sku or 'unknown'} list price in {region}")
         return ebs_monthly(rate, disk)
 
-    def _read(self, region: str) -> Dict[str, EbsRate]:
-        """Read the rate of every volume type the region's price list prices in full."""
+    def usage(self, region: str) -> Mapping[str, PriceDimension]:
+        """Give the price of each usage type of the region's volumes, as a bill names it."""
+        return self._regions.get(region).usage
+
+    def _read(self, region: str) -> RegionEbsPrices:
+        """Read the rate of every volume type the region's price list prices in full, and every usage type's price."""
         served: Dict[str, Served] = {}
+        usage: Dict[str, Set[PriceDimension]] = {}
         for family in EBS_PRICE_FAMILIES:
             for product in self._aws.price_products(EC2_PRICES, (("regionCode", region), ("productFamily", family))):
                 add_product(served, family, product)
+                if "volumeApiName" in product.attributes:
+                    usage.setdefault(product.attributes.get("usagetype", ""), set()).update(product.on_demand)
         rates = {kind: ebs_rate(served.get(kind), charges) for kind, charges in EBS_CHARGES.items()}
-        return {kind: rate for kind, rate in rates.items() if rate is not None}
+        priced = {kind: rate for kind, rate in rates.items() if rate is not None}
+        return RegionEbsPrices(priced, one_price(usage))

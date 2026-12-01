@@ -791,8 +791,7 @@ def _present(record: Optional[Record], *keys: str) -> bool:
 
 def _records(record: Optional[Record], key: str) -> List[Record]:
     """Read a list of objects."""
-    found = None if record is None else record.optional_records(key)
-    return [] if found is None else found
+    return [] if record is None else record.any_records(key)
 
 
 def _strings(record: Record, key: str) -> Tuple[str, ...]:

@@ -52,7 +52,7 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
-from zoorik.savings import Kind
+from zoorik.savings import DIRECT, INDIRECT, Kind
 from zoorik.system.process import Completed
 
 PART = "Kubernetes"
@@ -326,31 +326,26 @@ class PartOneTest(unittest.TestCase):
                 result = run(scenario).result
                 self.assertEqual(sum(row.month for row in part_one(result)), result.saving)
 
-    def test_a_row_says_what_it_assumes_and_what_the_customer_does(self) -> None:
+    def test_a_row_says_what_it_assumes_and_how_it_is_saved(self) -> None:
         """The quiet-hours cluster saves 332 + 166 on its machines, 83 and 83 at quiet times, and 117 on spot."""
         rows = part_one(result_of("aks-quiet-hours"))
         any_pool = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
         started = "a start-up step needs no more reserved than its app's running containers do; its limit stays"
-        again = "the pods that nothing recreates are created again on other machines"
+        again = "you create these pods again once, and they then run on other machines"
         copies = "2 copies hold each app for 12 hours a day"
         minimum = "a minimum of 2 holds each app for 12 hours a day"
         spot = "20% of the machines, rounded up, run on spot: the ones where it saves the most"
         self.assertEqual(
             [(row.row, row.assumption, row.todo, row.month) for row in rows],
             [
-                ("smaller pods, spare machines and one big pool", any_pool, "Direct.", 498),
-                ("cheaper machine types", "", "Direct.", 0),
-                ("start-up containers", started, "Direct.", 0),
-                (
-                    "pods that nothing recreates",
-                    again,
-                    "Indirect: create these pods again once; their machines then go.",
-                    0,
-                ),
-                ("fewer copies at quiet times", copies, "Direct.", 83),
-                ("autoscalers at quiet times", minimum, "Direct.", 83),
-                ("machine disks on gp3", "", "Direct.", 0),
-                ("spot", spot, "Direct.", 117),
+                ("smaller pods, spare machines and one big pool", any_pool, DIRECT, 498),
+                ("cheaper machine types", "", DIRECT, 0),
+                ("start-up containers", started, DIRECT, 0),
+                ("pods that nothing recreates", again, INDIRECT, 0),
+                ("fewer copies at quiet times", copies, DIRECT, 83),
+                ("autoscalers at quiet times", minimum, DIRECT, 83),
+                ("machine disks on gp3", "", INDIRECT, 0),
+                ("spot", spot, DIRECT, 117),
             ],
         )
 

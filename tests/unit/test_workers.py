@@ -6,7 +6,7 @@ import unittest
 from typing import Dict, List, Tuple, Union
 
 from zoorik.errors import AccessDenied, AssessmentError
-from zoorik.system.workers import WORKERS, parallel
+from zoorik.system.workers import WORKERS, parallel, spread
 
 
 def no_progress(done: int, total: int) -> None:
@@ -81,3 +81,17 @@ class ParallelTest(unittest.TestCase):
         parallel(track, list(range(WORKERS * 3)), no_progress)
         self.assertLessEqual(most[0], WORKERS)
         self.assertGreater(most[0], 1)
+
+
+class SpreadTest(unittest.TestCase):
+    """spread."""
+
+    def test_each_worker_starts_in_a_stretch_of_its_own(self) -> None:
+        """20 items are 7 stretches of 3 (the last of 2): one of each first, then the second of each, then the third."""
+        order = [0, 3, 6, 9, 12, 15, 18, 1, 4, 7, 10, 13, 16, 19, 2, 5, 8, 11, 14, 17]
+        self.assertEqual(spread(list(range(20))), order)
+
+    def test_no_items_and_few_items_keep_their_order(self) -> None:
+        """Up to a worker's share of one item each, the order stays."""
+        self.assertEqual(spread(list(range(WORKERS))), list(range(WORKERS)))
+        self.assertEqual(spread([]), [])

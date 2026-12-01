@@ -48,7 +48,7 @@ from zoorik.kubernetes.steps.broken_apps import CRASHING
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
 from zoorik.pricing.machines import Capacity
-from zoorik.savings import Item, Kind, Place, Saving
+from zoorik.savings import DIRECT, INDIRECT, Item, Kind, Place, Saving
 
 REGION = "westeurope"
 CLUSTER = ClusterId(AZURE, "sub-one", REGION, "cluster-one")
@@ -408,17 +408,17 @@ class PartOneTest(unittest.TestCase):
         """
         one = cluster_result(
             ClusterId(AZURE, "sub-one", "westeurope", "cluster-one"),
-            StepResult("Spare machines", "packing", "any pool", "Direct.", 100, 70),
-            StepResult("Cheaper machine types", "types", "", "Direct.", 70, 70),
-            StepResult("One big pool", "packing", "any pool", "Direct.", 70, 50),
-            StepResult("Spot", "spot", "12 hours", "Indirect.", 50, 45),
+            StepResult("Spare machines", "packing", "any pool", DIRECT, 100, 70),
+            StepResult("Cheaper machine types", "types", "", DIRECT, 70, 70),
+            StepResult("One big pool", "packing", "any pool", DIRECT, 70, 50),
+            StepResult("Spot", "spot", "12 hours", INDIRECT, 50, 45),
         )
         two = cluster_result(
             ClusterId(AWS, "acct-two", "eu-west-1", "cluster-two"),
-            StepResult("Spare machines", "packing", "any pool", "Direct.", 200, 120),
-            StepResult("Cheaper machine types", "types", "", "Direct.", 120, 120),
-            StepResult("One big pool", "packing", "any pool", "Direct.", 120, 120),
-            StepResult("Spot", "spot", "12 hours", "Indirect.", 120, 120),
+            StepResult("Spare machines", "packing", "any pool", DIRECT, 200, 120),
+            StepResult("Cheaper machine types", "types", "", DIRECT, 120, 120),
+            StepResult("One big pool", "packing", "any pool", DIRECT, 120, 120),
+            StepResult("Spot", "spot", "12 hours", INDIRECT, 120, 120),
         )
         first = Place(AZURE, "sub-one", "westeurope")
         second = Place(AWS, "acct-two", "eu-west-1")
@@ -429,14 +429,14 @@ class PartOneTest(unittest.TestCase):
                 Saving(
                     "packing",
                     "any pool",
-                    "Direct.",
+                    DIRECT,
                     (
                         Item(Kind.CLUSTER, "cluster-two", second, "", 80),
                         Item(Kind.CLUSTER, "cluster-one", first, "", 50),
                     ),
                 ),
-                Saving("types", "", "Direct.", ()),
-                Saving("spot", "12 hours", "Indirect.", (Item(Kind.CLUSTER, "cluster-one", first, "", 5),)),
+                Saving("types", "", DIRECT, ()),
+                Saving("spot", "12 hours", INDIRECT, (Item(Kind.CLUSTER, "cluster-one", first, "", 5),)),
             ),
         )
         self.assertEqual(sum(each.month for each in savings), 135)

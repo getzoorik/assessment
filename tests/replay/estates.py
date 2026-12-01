@@ -12,6 +12,7 @@ from typing import List, Optional, Sequence, Tuple
 from tests.replay.disks import (
     AWS_KERNEL,
     D8S,
+    LINUX_VM,
     NITRO_TYPE,
     XEN_TYPE,
     azure_inventory,
@@ -25,6 +26,7 @@ from tests.replay.disks import (
     ssm_online,
     ssm_read,
     types_call,
+    vms_read,
     volume,
 )
 from tests.replay.kubernetes import (
@@ -125,7 +127,7 @@ def disk_instance_reads() -> List[Call]:
         types_call(),
         ssm_online(["i-07"]),
         *ssm_read("i-07", printed),
-        *cloudwatch("vol-07", (6000, 6000, 600e6, 300e6)),
+        cloudwatch({"vol-07": (6000, 6000, 600e6, 300e6), **{f"vol-root-{number:02}": () for number in range(1, 8)}}),
         *ebs_prices(),
     ]
 
@@ -154,8 +156,8 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     then $33: $1,239 to $277, a saving of $707 from smaller pods, spare machines and one big pool, $66 from cheaper
     machine types, $144 from fewer copies at quiet times, $1 from machine disks on gp3 and $44 from spot. Disks: the
     Azure VM's $200 to $24 and the instance's $50 to $9, so $250 to $33, a saving of $217. Page 1: $1,489 to $310, a
-    saving of $1,179, 79% of the cost today. Both parts read the region's VM sizes, volumes, instance types and disk
-    prices once.
+    saving of $1,179, 79% of the cost today. Both parts read the VMs, and the region's VM sizes, volumes, instance types
+    and disk prices, once.
     """
     clusters_azure = aks_public(FIVE_MINUTES)
     clusters_aws = eks_node_kinds(FIVE_MINUTES, [DISK_INSTANCE])
@@ -169,7 +171,8 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
         *disk_instance_reads(),
     ]
     types = [skus(*VM_TYPES, D8S), instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE)]
-    calls = answered_once(reads, [*types, region_volumes(*DISK_INSTANCE_VOLUMES), *ebs_prices()])
+    shared = [*types, vms_read([LINUX_VM]), region_volumes(*DISK_INSTANCE_VOLUMES), *ebs_prices()]
+    calls = answered_once(reads, shared)
     run = scenario(name, calls, clusters_azure.fetches, (True, True), ("az", "aws", "kubectl"))
     return Estate(run, options)
 
@@ -177,7 +180,7 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
 def clusters_only() -> Estate:
     """Make the public AKS cluster in Azure Cloud Shell, one sample: no VM with data disks, so no Disks pages."""
     clusters = aks_public()
-    calls = (*azure_signed_in(), *clusters.calls, *azure_inventory([], []))
+    calls = answered_once((*azure_signed_in(), *clusters.calls), azure_inventory([], []))
     run = replace(scenario("clusters-only", calls, clusters.fetches, installed=("az", "kubectl")), facts=CLOUD_SHELL)
     return Estate(run, ONE_SAMPLE)
 
@@ -211,7 +214,7 @@ def signed_out() -> Estate:
 def no_invoke() -> Estate:
     """Make the public AKS cluster beside a private one under --no-invoke: the private one is named, not read."""
     clusters = aks_public(others=[aks_record("cluster-private", apiServerAccessProfile=PRIVATE)])
-    calls = [*azure_signed_in(), *clusters.calls, *azure_inventory([], [])]
+    calls = answered_once([*azure_signed_in(), *clusters.calls], azure_inventory([], []))
     return Estate(
         scenario("no-invoke", calls, clusters.fetches, installed=("az", "kubectl")), ("--no-invoke", *ONE_SAMPLE)
     )
@@ -225,7 +228,7 @@ def existing_report() -> Estate:
 def invoked_cluster() -> Estate:
     """Make a private AKS cluster, read through command invoke over one sample, and no VM."""
     clusters = aks_private()
-    calls = [*azure_signed_in(), *clusters.calls, *azure_inventory([], [])]
+    calls = answered_once([*azure_signed_in(), *clusters.calls], azure_inventory([], []))
     return Estate(scenario("invoked-cluster", calls, clusters.fetches), ONE_SAMPLE)
 
 

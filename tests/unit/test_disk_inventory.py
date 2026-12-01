@@ -36,12 +36,12 @@ from tests.replay.scenarios import (
 from tests.unit.clis import CloudTestCase, WatchingRunner
 from zoorik.cloud import azure as azure_cloud
 from zoorik.cloud.aws import AwsCli
-from zoorik.cloud.azure import AzureCli
+from zoorik.cloud.azure import NO_GRAPH, NO_SIZE, AzureCli
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.disks.assessment import screen
 from zoorik.disks.aws_inventory import NO_SSM, NO_VOLUME, AwsInventory
-from zoorik.disks.azure_inventory import NO_NAME, NO_RECORD, NO_SIZE, NOT_READABLE, UNMANAGED, AzureInventory
+from zoorik.disks.azure_inventory import NO_NAME, NO_RECORD, UNMANAGED, AzureInventory
 from zoorik.disks.model import Inventory, NotAssessed, ScopeRead, Unread
 
 LEFT_TO_UNKNOWN = "run by another Azure service (unknown): it is left to that service"
@@ -66,7 +66,7 @@ class AzureInventoryTest(CloudTestCase):
         """A subscription missing from Resource Graph's answer has no Reader access there."""
         refused = az_call(graph_args(azure_cloud.SUBSCRIPTIONS_QUERY), {"data": []})
         inventory, runner = self.read([refused])
-        self.assertEqual(inventory.unread, (Unread(AZURE, "subscription-one", NOT_READABLE),))
+        self.assertEqual(inventory.unread, (Unread(AZURE, "subscription-one", NO_GRAPH),))
         self.assertEqual((inventory.vms, inventory.read, len(runner.runs)), ((), (), 1))
 
     def test_a_failed_query_names_the_subscriptions_it_covers(self) -> None:

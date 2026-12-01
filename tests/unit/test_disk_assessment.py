@@ -33,12 +33,11 @@ from zoorik.disks.model import (
     AzureLimits,
     DataDisk,
     Disk,
+    DisksResult,
     EbsLimits,
     Guest,
-    Hourly,
     Inside,
     Inventory,
-    Load,
     NotAssessed,
     Price,
     ScopeRead,
@@ -47,7 +46,8 @@ from zoorik.disks.model import (
     VmResult,
 )
 from zoorik.disks.pools import TOO_BUSY
-from zoorik.errors import AccessDenied, PriceListUnreachable
+from zoorik.errors import AccessDenied, NotMeasured, PriceListUnreachable
+from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey
 from zoorik.pricing.disks import DiskSpec
 
 GIB = 2**30
@@ -243,7 +243,8 @@ class GroupsTest(unittest.TestCase):
         machine = vm("vm-one", *(attached(lun, disk(f"data-{lun}")) for lun in range(3)))
         found = guest({0: ("/a",), 1: ("/b",), 2: ("/c",)}, {"/a": 100, "/b": 100})
         prices = figures({"data-0": 130.0, "data-1": None, "data-2": 130.0}, {}).prices
-        self.assertEqual([item.id for item in measured_disks(machine, Inside(found, ""), prices)], ["data-0"])
+        asked = measured_disks(machine, Inside(found, ""), prices)
+        self.assertEqual([(one.disk.id, one.vm.id, one.lun) for one in asked], [("data-0", machine.id, 0)])
         self.assertEqual(measured_disks(machine, Inside(None, "declined at the prompt"), prices), [])
 
 
@@ -468,6 +469,24 @@ class AssessTest(unittest.TestCase):
         """An empty answer is 14 days with no data point."""
         self.assertEqual(activity_of({}), Activity(None, "no metric data in the last 14 days"))
 
+    def test_a_disk_whose_metrics_dont_say_what_it_did_keeps_the_reason_as_it_is(self) -> None:
+        """Its metrics could be read, so nothing says they couldn't."""
+        self.assertEqual(activity_of(NotMeasured("its disk moved")), Activity(None, "its disk moved"))
+
+
+class TakenTest(unittest.TestCase):
+    """DisksResult.taken and DisksResult.pooled_vms."""
+
+    def test_the_disks_that_a_pool_replaces_are_taken(self) -> None:
+        """/busy's disk stays beside /quiet's pool, as does the disk of a VM with no saving."""
+        pooled = vm("vm-one", attached(0, disk("busy")), attached(1, disk("quiet")))
+        found = guest({0: ("/busy",), 1: ("/quiet",)}, {"/busy": 100, "/quiet": 100})
+        prices = figures({"busy": 500.0, "quiet": 500.0}, {"busy": busy(5000), "quiet": busy(100)})
+        none = vm("vm-two", attached(0, disk("alone")))
+        results = (assess(pooled, Inside(found, ""), prices), assess(none, None, figures({"alone": 500.0}, {})))
+        whole = DisksResult(results, (), (), {}, 0)
+        self.assertEqual((whole.taken, whole.pooled_vms), ({"quiet"}, {pooled.id}))
+
 
 class Listed:
     """An inventory that gives the same VMs at each read."""
@@ -492,9 +511,13 @@ class NotRead:
         """Fail: no VM here may be read inside."""
         raise AssertionError(f"read inside {vm.name}")
 
-    def hourly(self, disk: Disk, window: Window) -> Hourly:
+    def machine(self, vm: MetricKey, window: Window) -> MachineUse:
+        """Fail: no VM here may be measured."""
+        raise AssertionError(f"measured {vm.id}")
+
+    def disk(self, disk: str, vm: MetricKey, lun: int, window: Window) -> Hourly:
         """Fail: no disk here may be measured."""
-        raise AssertionError(f"measured {disk.id}")
+        raise AssertionError(f"measured {disk}")
 
 
 class Unreachable:

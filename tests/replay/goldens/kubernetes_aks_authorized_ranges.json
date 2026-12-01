@@ -72,7 +72,7 @@
       "before": 312,
       "name": "Smaller pods",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -80,7 +80,7 @@
       "before": 312,
       "name": "Spare machines",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -88,7 +88,7 @@
       "before": 312,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -96,7 +96,7 @@
       "before": 312,
       "name": "Cheaper machine types",
       "row": "cheaper machine types",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -104,7 +104,7 @@
       "before": 312,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -112,15 +112,15 @@
       "before": 312,
       "name": "Start-up containers",
       "row": "start-up containers",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 290,
-      "assumption": "the pods that nothing recreates are created again on other machines",
+      "assumption": "you create these pods again once, and they then run on other machines",
       "before": 312,
       "name": "Pods that nothing recreates",
       "row": "pods that nothing recreates",
-      "todo": "Indirect: create these pods again once; their machines then go."
+      "todo": "indirect"
      },
      {
       "after": 290,
@@ -128,7 +128,7 @@
       "before": 290,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 290,
@@ -136,7 +136,7 @@
       "before": 290,
       "name": "Autoscalers at quiet times",
       "row": "autoscalers at quiet times",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 290,
@@ -144,7 +144,7 @@
       "before": 290,
       "name": "Machine disks on gp3",
       "row": "machine disks on gp3",
-      "todo": "Direct."
+      "todo": "indirect"
      },
      {
       "after": 203,
@@ -152,7 +152,7 @@
       "before": 290,
       "name": "Spot",
       "row": "spot",
-      "todo": "Direct."
+      "todo": "direct"
      }
     ],
     "usage": null,

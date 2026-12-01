@@ -3,7 +3,7 @@
 import unittest
 from typing import Callable, List, Tuple
 
-from zoorik.cloud.fields import Listed, Record, listed, parse_json, records_of, texts_of
+from zoorik.cloud.fields import Listed, Record, decimal, listed, numbers_of, parse_json, records_of, texts_of
 from zoorik.errors import AccessDenied, UnexpectedResponse
 
 ANSWER = {
@@ -13,10 +13,14 @@ ANSWER = {
     "private": True,
     "zones": ["1", "2"],
     "labels": {"team": "one"},
+    "sizes": [1, 2.5],
+    "tags": {"env": "dev", "empty": "", "odd": None, "nested": {}},
     "profile": {"mode": "System"},
     "pools": [{"name": "system"}, {"name": "user"}],
     "terms": {"term-one": {"unit": "Hrs"}},
+    "flags": [1, True],
     "nothing": None,
+    "most": "1.5",
 }
 
 
@@ -47,7 +51,10 @@ class ParseTest(unittest.TestCase):
             records_of([{"name": "a"}, "b"], "az aks list")
         with self.assertRaisesRegex(UnexpectedResponse, r"regions is not a list of texts$"):
             texts_of(["eu-west-1", 2], "regions")
+        with self.assertRaisesRegex(UnexpectedResponse, r"values is not a list of numbers$"):
+            numbers_of([1, True], "values")
         self.assertEqual(texts_of(["eu-west-1"], "regions"), ["eu-west-1"])
+        self.assertEqual(numbers_of([1, 0.5], "values"), [1.0, 0.5])
 
 
 class ListedTest(unittest.TestCase):
@@ -82,6 +89,31 @@ class ListedTest(unittest.TestCase):
             listed(records_of([{}], "az aks list"), denied)
 
 
+class TableTest(unittest.TestCase):
+    """Record.table."""
+
+    def test_each_row_is_read_by_its_columns_names(self) -> None:
+        """The columns say what each value of a row is, in their order; a short row lacks the columns it ends before."""
+        table = {"columns": [{"name": "cost"}, {"name": "meter"}], "rows": [[1.5, "m-one"], [2, None], [3.0]]}
+        first, second, short = Record(table, "answer").table("columns", "rows")
+        self.assertEqual((first.number("cost"), first.text("meter")), (1.5, "m-one"))
+        self.assertEqual((second.number("cost"), second.optional_text("meter")), (2.0, None))
+        with self.assertRaisesRegex(UnexpectedResponse, r"^unexpected answer: answer\.rows\[2\]\.meter is missing$"):
+            short.text("meter")
+
+    def test_a_table_of_another_shape_is_unexpected(self) -> None:
+        """Its columns, its rows or one of them aren't what the API documents."""
+        columns = [{"name": "cost"}]
+        for table, message in (
+            ({"rows": []}, r"answer\.columns is missing$"),
+            ({"columns": [{}], "rows": []}, r"answer\.columns\[0\]\.name is missing$"),
+            ({"columns": columns}, r"answer\.rows is not a list$"),
+            ({"columns": columns, "rows": [[1.0], {"cost": 1.0}]}, r"answer\.rows\[1\] is not a list$"),
+        ):
+            with self.assertRaisesRegex(UnexpectedResponse, message):
+                Record(table, "answer").table("columns", "rows")
+
+
 class RecordTest(unittest.TestCase):
     """Record."""
 
@@ -96,9 +128,11 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(record.integer("count"), 3)
         self.assertEqual(record.number("price"), 0.5)
         self.assertEqual(record.number("count"), 3.0)
+        self.assertEqual(record.decimal("most"), 1.5)
         self.assertIs(record.flag("private"), True)
         self.assertEqual(record.texts("zones"), ["1", "2"])
         self.assertEqual(record.text_map("labels"), {"team": "one"})
+        self.assertEqual(record.numbers("sizes"), [1.0, 2.5])
         self.assertEqual(record.record("profile").text("mode"), "System")
         self.assertEqual([pool.text("name") for pool in record.records("pools")], ["system", "user"])
         self.assertEqual([term.text("unit") for term in record.keyed_records("terms")], ["Hrs"])
@@ -131,20 +165,73 @@ class RecordTest(unittest.TestCase):
             (lambda: record.integer("private"), r"answer\.private is not a whole number"),
             (lambda: record.integer("price"), r"answer\.price is not a whole number"),
             (lambda: record.number("private"), r"answer\.private is not a number"),
+            (lambda: record.decimal("name"), r"answer\.name is not a number"),
+            (lambda: record.decimal("price"), r"answer\.price is not a text"),
+            (lambda: record.decimal("nothing"), r"answer\.nothing is missing"),
             (lambda: record.flag("name"), r"answer\.name is not true or false"),
             (lambda: record.record("name"), r"answer\.name is not an object"),
             (lambda: record.records("profile"), r"answer\.profile is not a list"),
             (lambda: record.keyed_records("zones"), r"answer\.zones is not an object"),
             (lambda: record.text_map("terms"), r"answer\.terms is not an object of texts"),
+            (lambda: record.numbers("zones"), r"answer\.zones is not a list of numbers"),
+            (lambda: record.numbers("labels"), r"answer\.labels is not a list"),
+            (lambda: record.numbers("flags"), r"answer\.flags is not a list of numbers"),
+            (lambda: record.numbers("nothing"), r"answer\.nothing is missing"),
         ]
         for read, message in cases:
             with self.assertRaisesRegex(UnexpectedResponse, message):
                 read()
 
+    def test_a_number_that_is_no_number_or_past_64_bits_is_unexpected(self) -> None:
+        """JSON may hold either, and no API gives one: a figure worked out of it would be none."""
+        whole, number = r"answer\.count is not a whole number$", r"answer\.count is not a number$"
+        for written in ("NaN", "Infinity", "-Infinity", "1e400", "9223372036854775809", "-" + "9" * 400, "9" * 400):
+            record = Record(parse_json(f'{{"count": {written}, "counts": [1, {written}]}}', "az"), "answer")
+            with self.subTest(written[:20]):
+                with self.assertRaisesRegex(UnexpectedResponse, whole):
+                    record.integer("count")
+                with self.assertRaisesRegex(UnexpectedResponse, number):
+                    record.number("count")
+                with self.assertRaisesRegex(UnexpectedResponse, r"answer\.counts is not a list of numbers$"):
+                    record.numbers("counts")
+        for count in (2**63, -(2**63)):
+            record = Record({"count": count, "counts": [count]}, "answer")
+            with self.subTest(count):
+                self.assertEqual((record.integer("count"), record.number("count")), (count, float(count)))
+                self.assertEqual(record.numbers("counts"), [float(count)])
+
+    def test_a_text_that_is_no_number_or_one_past_64_bits_is_none(self) -> None:
+        """Python reads "nan", "inf" and 1e400 as numbers, and a figure worked out of them would be none."""
+        unread = ("nan", "inf", "-Infinity", "1e400", "1e19", "-" + "9" * 400, "9" * 5000, "", " ", "many", "1,5")
+        for text in unread:
+            with self.subTest(text[:20]):
+                self.assertIsNone(decimal(text))
+        read = (("0.0880000000", 0.088), ("-1.5", -1.5), ("100", 100.0), ("9E-7", 0.0000009), ("1e18", 10.0**18))
+        for text, number in read:
+            with self.subTest(text):
+                self.assertEqual(decimal(text), number)
+
     def test_a_record_that_cant_be_read_is_named_by_the_texts_it_gives(self) -> None:
         """A text names the record; a field that is missing, null or of another type gives an empty name."""
         names = [self.record.known_text(key) for key in ("name", "absent", "nothing", "count")]
         self.assertEqual(names, ["cluster-one", "", "", ""])
+
+    def test_a_known_field_is_read_whatever_the_record_holds(self) -> None:
+        """A number, an object or a list that is missing, null or of another type is empty; true is not a number."""
+        numbers = [self.record.known_integer(key) for key in ("count", "absent", "nothing", "private", "price", "name")]
+        self.assertEqual(numbers, [3, 0, 0, 0, 0, 0])
+        self.assertEqual(self.record.known_record("profile").text("mode"), "System")
+        for key in ("absent", "nothing", "pools", "name"):
+            self.assertEqual(self.record.known_record(key).known_text("mode"), "")
+        self.assertEqual([pool.text("name") for pool in self.record.known_records("pools")], ["system", "user"])
+        for key in ("absent", "nothing", "profile", "zones"):
+            self.assertEqual(self.record.known_records(key), [])
+
+    def test_the_texts_an_object_holds_are_read_whatever_else_it_holds(self) -> None:
+        """A tag that isn't a text leaves out only itself; an object that is missing, null or not one holds none."""
+        self.assertEqual(self.record.known_texts("tags"), {"env": "dev", "empty": ""})
+        for key in ("absent", "nothing", "name", "zones"):
+            self.assertEqual(self.record.known_texts(key), {})
 
     def test_a_record_must_be_an_object(self) -> None:
         """A value that is not an object can't be read as a record."""

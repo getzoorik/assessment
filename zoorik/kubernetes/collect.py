@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from zoorik.cloud.aws import Ec2Instance
+from zoorik.cloud.aws import GROUP_TAG, Ec2Instance
 from zoorik.cloud.azure import node_subscription
 from zoorik.cloud.keys import AWS
 from zoorik.kubectl.api import Snapshot
@@ -62,8 +62,6 @@ AUTO_MODE = "auto"
 NOT_MACHINES = ((COMPUTE_TYPE_LABEL, "fargate"), ("type", "virtual-kubelet"))
 # Every pod takes some of each, so a node that gives none of one holds no pod.
 NEEDED = (CPU, MEMORY, PODS)
-# EC2 tags an Auto Scaling group's instances with its name.
-GROUP_TAG = "aws:autoscaling:groupName"
 LINUX = "linux"
 SYSTEM_MODE = "system"
 SPOT_PRIORITY = "spot"

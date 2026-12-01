@@ -11,8 +11,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from tests.unit.fleet import GIB, TYPE, Costs, api_pod, machine, placed, pool, state
 from zoorik.cloud.azure import ComputeSku
 from zoorik.cloud.keys import AZURE
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import Node
-from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.allocatable import ClusterNodes, TypeRoom
 from zoorik.kubernetes.assessment import Price, PriceKey, candidate_keys, offers_of
 from zoorik.kubernetes.catalogue import (

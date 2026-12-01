@@ -6,8 +6,9 @@ from fractions import Fraction
 from typing import Any, Dict, Mapping, Sequence
 
 from tests.unit.fleet import api_pod, machine, peaks, placed, pool, state
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import ADDON_MODE, Container, InitContainer, LimitItem, LimitRange, OwnerRef
-from zoorik.kubectl.usage import MEBIBYTE, ContainerKey, Peak
+from zoorik.kubectl.usage import ContainerKey, Peak
 from zoorik.kubernetes.model import ClusterState, Pod, Workload
 from zoorik.kubernetes.steps import Pipeline
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods

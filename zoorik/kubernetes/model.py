@@ -213,7 +213,7 @@ class StepResult:
     row: str
     # The assumption its figure rests on, stated beside it; "" for none.
     assumption: str
-    # What the customer does for its saving.
+    # How it is saved, DIRECT or INDIRECT.
     todo: str
     before: int
     after: int

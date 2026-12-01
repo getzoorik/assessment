@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 from unittest import mock
 
 from tests.unit.fleet import GIB, TYPE, api_pod, disk, local_volume, machine, peaks, placed, pool, state, taint
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import (
     AffinityTerm,
     LabelSelector,
@@ -16,7 +17,6 @@ from zoorik.kubectl.objects import (
     Toleration,
     with_kept_labels,
 )
-from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes import packing
 from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM
@@ -24,10 +24,11 @@ from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONT
 from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, Rate, StepResult, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.pricing.machines import Capacity
+from zoorik.savings import DIRECT
 
 A = Workload("Deployment", "shop", "a")
 B = Workload("Deployment", "shop", "b")
