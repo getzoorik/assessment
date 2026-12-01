@@ -3,7 +3,7 @@
 Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a machine that
 may have a price are read once, the candidates of each part of a cluster are planned, and what its machines cost besides
 their price is read. Machines and candidates are priced at list prices, at spot for a part on spot today, and at spot
-too for the quiet hours of step 7; then each cluster becomes one big pool, and the steps run on it in order. A cluster
+too for the quiet hours of step 8; then each cluster becomes one big pool, and the steps run on it in order. A cluster
 that can't be read, a machine that can't be priced, and a cluster whose usage, volumes or machine disks can't be read or
 whose cheaper machine types or fewer copies can't be counted are named with the reason.
 """
@@ -42,7 +42,7 @@ from zoorik.kubernetes.model import (
 )
 from zoorik.kubernetes.one_pool import one_pool
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, line_months
+from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, Step, line_months
 from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Planned, plans
 from zoorik.kubernetes.steps.fewer_copies import FewerCopies
@@ -50,6 +50,7 @@ from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot
+from zoorik.kubernetes.steps.startup import StartUp
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import Capacity, MachinePrices
@@ -221,7 +222,7 @@ class KubernetesAssessment:
     def _prices(self, assessed: Sequence[Reading], planned: Mapping[ClusterId, Planned]) -> Dict[PriceKey, Price]:
         """Price each machine type, and each candidate, once per region and capacity, a few at a time.
 
-        A type bought at the regular price is priced at spot too, for step 7. Each region's price list is read first,
+        A type bought at the regular price is priced at spot too, for step 8. Each region's price list is read first,
         once. A price list that can't be read is named once for each cloud.
         """
         found: Set[PriceKey] = set()
@@ -462,14 +463,15 @@ def assess(
     today = one_pool(rated(reading.cluster, equipped(reading.collected.state, types), prices, extras), types)
     one_big_pool = OneBigPool(today.machines)
     cheaper_types = CheaperTypes(today, offers_of(reading.cluster, today, planned, prices, extras))
+    again: List[Step] = [one_big_pool, cheaper_types, one_big_pool]
+    smaller_pods = SmallerPods(snapshot.usage.peaks, snapshot.limit_ranges)
     pipeline = Pipeline(
         [
-            SmallerPods(snapshot.usage.peaks, snapshot.limit_ranges),
+            smaller_pods,
             SpareMachines(),
-            one_big_pool,
-            cheaper_types,
-            one_big_pool,
-            BarePods([one_big_pool, cheaper_types, one_big_pool]),
+            *again,
+            StartUp(snapshot.limit_ranges, again),
+            BarePods([StartUp(snapshot.limit_ranges, []), *again]),
             FewerCopies(snapshot.scaling),
             Spot(),
         ]
@@ -481,7 +483,7 @@ def assess(
         cluster=reading.cluster,
         lines=line_results(today, after, spot_prices(reading.cluster, prices)),
         steps=steps,
-        workloads=workload_results(today, after, shared),
+        workloads=workload_results(today, smaller_pods.apply(today), shared),
         apps=app_results(after),
         gpu_machines=sum(1 for machine in today.machines if machine.rate is not None and not machine.open),
         not_machines=reading.collected.not_machines,

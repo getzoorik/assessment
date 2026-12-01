@@ -78,6 +78,7 @@ def placed(
         os="linux",
         arch="amd64",
         stays=None,
+        sized=False,
         raised=False,
         held=False,
     )

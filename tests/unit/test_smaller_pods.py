@@ -127,6 +127,15 @@ class LimitRangeTest(unittest.TestCase):
         after = resized([with_containers("web-1", capped)], peak("web-1", "app", 100, 40 * MEBIBYTE), ranges)
         self.assertEqual(requests(after)["web-1"]["cpu"], 500)
 
+    def test_every_limit_range_of_the_namespace_holds_and_no_other(self) -> None:
+        """A 50m peak asks 55m, but one LimitRange's min is 200m; 10 MiB asks 32, but another's min is 64."""
+        mins = (("shop", {"cpu": 200}), ("shop", {"memory": 64 * MEBIBYTE}), ("billing", {"cpu": 1000}))
+        ranges = [LimitRange(namespace, (LimitItem("Container", least, {}, {}),)) for namespace, least in mins]
+        after = resized(
+            [with_containers("web-1", Container("app", {}, {}, ()))], peak("web-1", "app", 50, 10 * MEBIBYTE), ranges
+        )
+        self.assertEqual(requests(after)["web-1"], {"cpu": 200, "memory": 64 * MEBIBYTE, "pods": 1})
+
     def test_a_pod_limit_range_the_new_total_would_break_keeps_todays_requests(self) -> None:
         """The pod's new total, 110m, is below the Pod LimitRange's 500m min, so it keeps today's 1000m."""
         ranges = [LimitRange("shop", (LimitItem("Pod", {"cpu": 500}, {}, {}),))]
@@ -185,6 +194,15 @@ class PodShapesTest(unittest.TestCase):
         found = {**peak("web-1", "app", 100, 100 * MEBIBYTE), **peak("web-1", "shipper", 100, 100 * MEBIBYTE)}
         after = resized([pod], found)
         self.assertEqual(after.pods[0].request, {"cpu": 2000, "memory": 220 * MEBIBYTE, "pods": 1})
+
+    def test_a_pod_is_sized_when_each_of_its_running_containers_has_what_it_uses(self) -> None:
+        """App and the sidecar both need a reading, of any replica; setup, which has ended, needs none."""
+        app = Container("app", {"cpu": 1000}, {}, ())
+        init = (InitContainer("setup", {"cpu": 2000}, {}, (), False), InitContainer("shipper", {}, {}, (), True))
+        pods = [with_containers(name, app, init_containers=init) for name in ("web-1", "web-2")]
+        one = peak("web-1", "app", 100, MEBIBYTE)
+        for found, sized in (({}, False), (one, False), ({**one, **peak("web-2", "shipper", 10, MEBIBYTE)}, True)):
+            self.assertEqual([pod.sized for pod in resized(pods, found).pods], [sized] * 2)
 
     def test_static_and_reconciled_pods_keep_their_requests(self) -> None:
         """The API refuses changes to a static pod's mirror, and the platform puts back a pod it reconciles."""

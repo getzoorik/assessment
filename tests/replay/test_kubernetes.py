@@ -137,8 +137,9 @@ class WorkedFigureTest(unittest.TestCase):
         """Step 1 saves $0, step 2 $332 split $161 and $171, and step 4 $66: the System pool's three on F4s v2.
 
         Step 3 saves $0, since the pods are on as few of the cluster's machines as hold them already, and so do step 3
-        again and step 5: every pod has a controller. Step 6 saves $144: A's 8 copies and B's 4 drop to 2 each at quiet
-        times, on one F4s v2. Step 7 saves $0: System machines stay regular.
+        again, step 5, as no pod has a start-up container, and step 6: every pod has a controller. Step 7 saves $144:
+        A's 8 copies and B's 4 drop to 2 each at quiet times, on one F4s v2. Step 8 saves $0: System machines stay
+        regular.
         """
         cluster = only_cluster("aks-public")
         figures = [(step.name, step.before, step.after, step.saving) for step in cluster.steps]
@@ -150,6 +151,7 @@ class WorkedFigureTest(unittest.TestCase):
                 ("One big pool", 498, 498, 0),
                 ("Cheaper machine types", 498, 432, 66),
                 ("One big pool", 432, 432, 0),
+                ("Start-up containers", 432, 432, 0),
                 ("Pods that nothing recreates", 432, 432, 0),
                 ("Fewer copies at quiet times", 432, 288, 144),
                 ("Spot", 288, 288, 0),
@@ -162,7 +164,7 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual(cluster.cheaper_types, ())
 
     def test_the_pods_nothing_recreates_move_to_a_cheaper_machine(self) -> None:
-        """node-one's two bare pods keep it, $166, until step 5 moves all its pods to an F4s v2, $144: $312 to $290.
+        """node-one's two bare pods keep it, $166, until step 6 moves all its pods to an F4s v2, $144: $312 to $290.
 
         node-two keeps its D4s v5, $146 as its disk isn't known, for db-0, whose required affinity no pod in its
         namespace meets. Each pod of node-one asks little, so the F4s v2 holds them. It has 4 vCPUs as the D4s v5 does,
@@ -190,7 +192,7 @@ class WorkedFigureTest(unittest.TestCase):
 
 
 class QuietHoursTest(unittest.TestCase):
-    """Steps 6 and 7 on a cluster read with kubectl, with its autoscalers."""
+    """Steps 7 and 8 on a cluster read with kubectl, with its autoscalers."""
 
     def test_one_big_pool_fewer_copies_and_spot_take_830_to_664_to_581_then_to_464(self) -> None:
         """The System machine takes three pods, so apps needs three machines; api keeps its autoscaler's 4 copies.
@@ -208,6 +210,7 @@ class QuietHoursTest(unittest.TestCase):
                 ("One big pool", 830, 664, 166),
                 ("Cheaper machine types", 664, 664, 0),
                 ("One big pool", 664, 664, 0),
+                ("Start-up containers", 664, 664, 0),
                 ("Pods that nothing recreates", 664, 664, 0),
                 ("Fewer copies at quiet times", 664, 581, 83),
                 ("Spot", 581, 464, 117),
@@ -223,7 +226,7 @@ class QuietHoursTest(unittest.TestCase):
     def test_unread_autoscalers_and_no_spot_price_count_neither_step_and_say_why(self) -> None:
         """With its autoscalers refused, no app runs fewer copies; with no spot price, machines stay regular."""
         cluster = only_cluster("aks-quiet-hours-not-counted")
-        self.assertEqual([(step.name, step.saving) for step in cluster.steps[6:]], [(FEWER, 0), ("Spot", 0)])
+        self.assertEqual([(step.name, step.saving) for step in cluster.steps[7:]], [(FEWER, 0), ("Spot", 0)])
         self.assertEqual(cluster.fewer_copies, f"cannot list horizontalpodautoscalers.autoscaling: {ACCESS_DENIED}")
         self.assertEqual(cluster.apps, ())
         refused = ("machine disks not readable: access denied", "Defender for Containers fee not known: access denied")
@@ -249,6 +252,7 @@ class PartOneTest(unittest.TestCase):
         """The quiet-hours cluster saves 332 + 166 on its machines, 83 with fewer copies and 117 on spot."""
         rows = part_one(result_of("aks-quiet-hours"))
         any_pool = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
+        started = "a start-up step needs no more reserved than its app's running containers do; its limit stays"
         again = "the pods that nothing recreates are created again on other machines"
         copies = "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day"
         spot = "the machines running at quiet times, 12 h a day, on spot"
@@ -257,6 +261,7 @@ class PartOneTest(unittest.TestCase):
             [
                 ("smaller pods, spare machines and one big pool", any_pool, "Direct.", 498),
                 ("cheaper machine types", "", "Direct.", 0),
+                ("start-up containers", started, "Direct.", 0),
                 (
                     "pods that nothing recreates",
                     again,
@@ -413,11 +418,16 @@ class AutoModeTest(unittest.TestCase):
     """A cluster whose machines EKS Auto Mode runs, which EC2's lists leave out."""
 
     def test_its_machines_cost_its_fee_too_on_spot_too_and_go_from_331_to_166_to_85_to_63(self) -> None:
-        """An m6i.xlarge is $165.60 with its fee and its root volume, and an m6i.large $85.30, on spot $41.50."""
+        """An m6i.xlarge is $165.60 with its fee and its root volume, and an m6i.large $85.30, on spot $41.50.
+
+        An m6i.large holds both pods once they reserve no more than they run with. The workload table goes by step 1,
+        which frees nothing of the CPU they reserve to start.
+        """
         cluster = only_cluster("eks-auto-mode")
         figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
-        expected = [("Spare machines", 331, 166), ("Cheaper machine types", 166, 85), ("Spot", 85, 63)]
+        expected = [("Spare machines", 331, 166), ("Start-up containers", 166, 85), ("Spot", 85, 63)]
         self.assertEqual(figures, expected)
+        self.assertEqual([(each.name, each.cpu, each.share) for each in cluster.workloads], [("web", 0, 165)])
         self.assertEqual(cluster.cost_notes, ())
 
 
@@ -428,7 +438,7 @@ class NodeKindsTest(unittest.TestCase):
         """Spot lines take the zones' average spot price; each node group drops a machine, and then every pod fits one.
 
         It is a spot machine, the cheapest per share: the other machines go, and neither spot pool gains one. At spot
-        prices no other type costs less. No app has 3 copies, and the machine left runs spot already, so steps 4 to 7
+        prices no other type costs less. No app has 3 copies, and the machine left runs spot already, so steps 4 to 8
         save nothing. Smaller pods, spare machines and one big pool save 409 - 34 = 375, split 218 and 157.
         """
         cluster = only_cluster("eks-node-kinds")
@@ -452,6 +462,7 @@ class NodeKindsTest(unittest.TestCase):
                 ("One big pool", 297, 34),
                 ("Cheaper machine types", 34, 34),
                 ("One big pool", 34, 34),
+                ("Start-up containers", 34, 34),
                 ("Pods that nothing recreates", 34, 34),
                 (FEWER, 34, 34),
                 ("Spot", 34, 34),

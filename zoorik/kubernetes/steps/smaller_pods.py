@@ -42,6 +42,16 @@ POD_LIMITS = "Pod"
 
 # A request for each running container with a reading, by container name.
 Sizes = Dict[str, Dict[str, int]]
+# The LimitRanges' items of each namespace that has any.
+Limits = Dict[str, List[LimitItem]]
+
+
+def limits_by_namespace(limit_ranges: Sequence[LimitRange]) -> Limits:
+    """Give each namespace's LimitRanges' items."""
+    items: Limits = {}
+    for limit_range in limit_ranges:
+        items.setdefault(limit_range.namespace, []).extend(limit_range.limits)
+    return items
 
 
 def sized(peak: Peak) -> Dict[str, int]:
@@ -184,9 +194,7 @@ class SmallerPods:
     def __init__(self, peaks: Mapping[ContainerKey, Peak], limit_ranges: Sequence[LimitRange]) -> None:
         """Size from peaks, within limit_ranges."""
         self._peaks = peaks
-        self._ranges: Dict[str, List[LimitItem]] = {}
-        for limit_range in limit_ranges:
-            self._ranges.setdefault(limit_range.namespace, []).extend(limit_range.limits)
+        self._limits = limits_by_namespace(limit_ranges)
 
     def apply(self, state: ClusterState) -> ClusterState:
         """Give each pod its workload's requests; static pods, pods the platform puts back and held pods keep theirs."""
@@ -223,5 +231,6 @@ class SmallerPods:
         source = pod.source
         if source.static or source.labels.get(ADDON_MODE) == RECONCILE:
             return pod
-        items = self._ranges.get(source.namespace, [])
-        return resized(pod, container_requests(source, sizes, items), pod_level_requests(source, total), items)
+        items = self._limits.get(source.namespace, [])
+        new = resized(pod, container_requests(source, sizes, items), pod_level_requests(source, total), items)
+        return new if new is pod else replace(new, sized=all(name in sizes for name in running(source)))

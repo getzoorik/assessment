@@ -1,7 +1,8 @@
-"""Step 5, pods that nothing recreates: pods with no controller move too, so their machines can go.
+"""Step 6, pods that nothing recreates: pods with no controller move too, so their machines can go.
 
-They are created again once, wherever the packing and the search put them, and stay there from then on: nothing makes
-them leave a machine at quiet times. A pod that something else keeps on its machine, such as a local volume, stays.
+They are created again once, with their start-up containers lowered, wherever the packing and the search put them, and
+stay there from then on: nothing makes them leave a machine at quiet times. A pod that something else keeps on its
+machine, such as a local volume, stays.
 """
 
 from dataclasses import replace

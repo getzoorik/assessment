@@ -76,7 +76,7 @@
       "todo": "Direct."
      },
      {
-      "after": 85,
+      "after": 166,
       "assumption": "",
       "before": 166,
       "name": "Cheaper machine types",
@@ -84,11 +84,19 @@
       "todo": "Direct."
      },
      {
-      "after": 85,
+      "after": 166,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 85,
+      "before": 166,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
+      "todo": "Direct."
+     },
+     {
+      "after": 85,
+      "assumption": "a start-up step needs no more reserved than its app's running containers do; its limit stays",
+      "before": 166,
+      "name": "Start-up containers",
+      "row": "start-up containers",
       "todo": "Direct."
      },
      {
@@ -120,7 +128,7 @@
     "volumes": null,
     "workloads": [
      {
-      "cpu": 10,
+      "cpu": 0,
       "held": false,
       "kind": "Deployment",
       "memory": 71303168,

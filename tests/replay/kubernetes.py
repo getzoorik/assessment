@@ -439,8 +439,8 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     1100 MiB after step 1, so five fit a machine and the twelve need three; the System pool keeps three of its five
     machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share of the $332 is $161 and B's $171. Step
     3 saves nothing more. Step 4: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve need three F4s
-    v2: $432, a saving of $66. Step 6: at quiet times A and B run 2 copies each, and the four fit one F4s v2: (0.5 x 3 +
-    0.5 x 1) x 144.10 is $288, a saving of $144. Step 7 saves nothing, as a System pool stays regular. The
+    v2: $432, a saving of $66. Step 7: at quiet times A and B run 2 copies each, and the four fit one F4s v2: (0.5 x 3 +
+    0.5 x 1) x 144.10 is $288, a saving of $144. Step 8 saves nothing, as a System pool stays regular. The
     subscription's other clusters are others.
     """
     name = "cluster-public"
@@ -847,7 +847,10 @@ def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -
 
 
 def auto_mode() -> Cluster:
-    """Make a NodePool of two m6i.xlarge machines that EKS Auto Mode runs, with a web pod of 500m and 1 GiB on each."""
+    """Make a NodePool of two m6i.xlarge machines that EKS Auto Mode runs, with a web pod of 500m and 1 GiB on each.
+
+    Its start-up container asks for 1 CPU.
+    """
     labels = {
         TYPE_LABEL: "m6i.xlarge",
         "eks.amazonaws.com/compute-type": "auto",
@@ -861,7 +864,14 @@ def auto_mode() -> Cluster:
             eks_node(name, "eu-west-1a", f"aws:///eu-west-1a/i-0{number}", labels) for number, name in machines.items()
         ],
         "pods": [
-            app_pod("shop", f"web-{number}", name, ("500m", "1Gi"), ("ReplicaSet", replica_set))
+            pod(
+                "shop",
+                f"web-{number}",
+                name,
+                [container("app", {"cpu": "500m", "memory": "1Gi"})],
+                owners=[owner("ReplicaSet", replica_set)],
+                spec={"initContainers": [container("migrate", {"cpu": "1"})]},
+            )
             for number, name in machines.items()
         ],
         "replicasets": [owned("shop", replica_set, [owner("Deployment", "web")])],
@@ -879,10 +889,11 @@ def eks_auto_mode() -> KubernetesScenario:
     """Read a cluster whose machines EKS Auto Mode runs: $331 a month to $166, $85, then $63 with spot.
 
     Its fee is $0.02 an hour on an m6i.xlarge and $0.01 on an m6i.large, so one is 730 x 0.22 + 5 = $165.60 with its
-    root volume, and the other 730 x 0.11 + 5 = $85.30. Each pod asks 495m and 990 MiB after step 1, so one machine
-    holds both: 331.20 to 165.60. Step 4: so does an m6i.large, which gives 1930m. Step 7: at quiet times it runs spot,
-    730 x (0.04 + 0.01) + 5 = $41.50, as the fee stays: 0.5 x 85.30 + 0.5 x 41.50 is $63. EC2's lists leave both
-    machines and their volumes out, so they are read by their ids.
+    root volume, and the other 730 x 0.11 + 5 = $85.30. Each pod asks 495m and 990 MiB after step 1, but reserves the 1
+    CPU it starts with, so one machine holds both, 331.20 to 165.60, and an m6i.large, which gives 1930m, doesn't. Step
+    5: at 495m each it does. Step 8: at quiet times it runs spot, 730 x (0.04 + 0.01) + 5 = $41.50, as the fee stays:
+    0.5 x 85.30 + 0.5 x 41.50 is $63. EC2's lists leave both machines and their volumes out, so they are read by their
+    ids.
     """
     name = "cluster-auto"
     machines = [instance(number, "m6i.xlarge", []) for number in (1, 2)]

@@ -146,6 +146,8 @@ class Pod:
     arch: Optional[str]
     # Why it stays on its node, such as a pod nothing would recreate; None for a pod that may move.
     stays: Optional[str]
+    # Smaller pods gave each of its running containers a request for what it uses.
+    sized: bool
     # Smaller pods raised one of its containers above today's request.
     raised: bool
     # Smaller pods would raise its workload, but a machine has no room for that, so it keeps today's requests.

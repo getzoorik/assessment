@@ -65,10 +65,11 @@ STEPS = (
     "  2. spare machines: each pool's pods on as few of its machines as hold them\n"
     "  3. one big pool: each app on any of the cluster's machines, again after 4\n"
     "  4. cheaper machine types: the cheapest mix of types that holds every app\n"
-    "  5. pods that nothing recreates: moved too, so their machines can go\n"
-    "  6. fewer copies at quiet times: each app with 3 or more copies and no\n"
+    "  5. start-up containers: no more reserved than the app needs once it runs\n"
+    "  6. pods that nothing recreates: moved too, so their machines can go\n"
+    "  7. fewer copies at quiet times: each app with 3 or more copies and no\n"
     "     autoscaler of its own runs at 2 copies for 12 hours a day\n"
-    "  7. spot: the machines running at quiet times, 12 h a day, on spot"
+    "  8. spot: the machines running at quiet times, 12 h a day, on spot"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78

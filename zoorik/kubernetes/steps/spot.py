@@ -1,4 +1,4 @@
-"""Step 7, spot: the machines that run at quiet times are counted on spot for those 12 hours.
+"""Step 8, spot: the machines that run at quiet times are counted on spot for those 12 hours.
 
 Every cluster is counted the same way. Each machine of the quiet times runs at its machine type's spot price then, and
 the machines of the other 12 hours stay at the regular price. A machine of an AKS system pool stays regular, one already

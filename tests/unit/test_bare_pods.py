@@ -1,4 +1,4 @@
-"""Step 5, pods that nothing recreates: the figures worked out by hand, the pods that stay, and where they end."""
+"""Step 6, pods that nothing recreates: the figures worked out by hand, the pods that stay, and where they end."""
 
 import unittest
 from typing import List

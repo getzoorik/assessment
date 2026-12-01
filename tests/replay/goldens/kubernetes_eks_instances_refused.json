@@ -125,6 +125,14 @@
      },
      {
       "after": 29,
+      "assumption": "a start-up step needs no more reserved than its app's running containers do; its limit stays",
+      "before": 29,
+      "name": "Start-up containers",
+      "row": "start-up containers",
+      "todo": "Direct."
+     },
+     {
+      "after": 29,
       "assumption": "the pods that nothing recreates are created again on other machines",
       "before": 29,
       "name": "Pods that nothing recreates",

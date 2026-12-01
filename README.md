@@ -71,8 +71,8 @@ In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, Persist
 
 A cluster whose nodes, pods, ReplicaSets or Jobs can't be read is named as not assessed. It is assessed without the other kinds, and the report gives the reason:
 - without its volume claims, its volumes or its CSINodes, every pod with a volume claim stays on its machine;
-- without its LimitRanges, its pods keep today's requests (no step 1);
-- without its HorizontalPodAutoscalers, no app runs fewer copies at quiet times (no step 6).
+- without its LimitRanges, its pods keep today's requests (no steps 1 and 5);
+- without its HorizontalPodAutoscalers, no app runs fewer copies at quiet times (no step 7).
 
 It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, annotations or pod IPs.
 
@@ -210,7 +210,7 @@ npx zoorik assess --anonymize
 | `--no-invoke` | Never use `az aks command invoke`. The AKS clusters only it can read are named as not assessed. |
 | `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs and mount points) behind short hashes, salted for this run. Machine types, disk types and regions stay. The terminal still shows the real names. |
 
-`zoorik assess --help` lists them, with the Kubernetes steps and the assumptions of steps 6 and 7, and `zoorik --version` prints the version.
+`zoorik assess --help` lists them, with the Kubernetes steps and the assumptions of steps 7 and 8, and `zoorik --version` prints the version.
 
 ## Access it needs
 
@@ -269,7 +269,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - A raise has to fit the machines the pods run on today. Where the raised requests on a machine, with its DaemonSets', come to more than its allocatable, the workloads raised there keep today's requests. The workload table shows them as no room, and Not in the saving yet counts them.
 - A request stays within the container's limit and its namespace's Container LimitRanges (min, max and maxLimitRequestRatio). A pod whose new total would break a Pod LimitRange keeps today's requests.
 - Pod-level requests follow the pod's summed peaks, within its pod-level limits, and never go below what its containers then ask in all, which Kubernetes refuses. A pod whose containers would come to more than its pod-level limit keeps today's requests.
-- Sidecars (init containers with `restartPolicy: Always`) are sized like the other containers. Other init containers keep their requests.
+- Sidecars (init containers with `restartPolicy: Always`) are sized like the other containers. Other init containers, the start-up containers, are step 5's.
 - A container with no usage reading keeps its request, and so do static pods and pods the platform puts back as they were (`addonmanager.kubernetes.io/mode: Reconcile`).
 - The machines don't change in this step, so it saves nothing on its own: its saving shows in step 2.
 
@@ -292,18 +292,25 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - In an AKS cluster with System node pools, a new regular machine may be the System machine that stays.
 - The run doesn't read your vCPU quotas and the subnets' free addresses: a cheaper type may need a quota increase first.
 
-**Step 5, pods that nothing recreates.** A pod with no controller keeps its machine in the steps before, since nothing would recreate it. Here it moves too, once: you create it again, and the machines are packed, searched and packed again (steps 3 and 4). A pod that something else keeps on its machine, such as a volume bound to its node, stays. The report states the assumption beside the figure: the pods that nothing recreates are created again on other machines.
+**Step 5, start-up containers.** A pod reserves the larger of what it starts with and what it runs with, for as long as it runs. So a start-up container (an init container that isn't a sidecar) asks for no more CPU and memory than the pod's containers and sidecars do in all, less the sidecars that run beside it already. The machines are then packed, searched and packed again (steps 3 and 4).
+- Its limit stays. Its request never goes up, and it stays within its namespace's Container LimitRanges. A pod whose new total would break a Pod LimitRange stays as it is.
+- The start-up containers of DaemonSets come down too, so a machine has more room for the other pods.
+- A pod that step 1 didn't size stays as it is, since it may use as much as its start-up containers ask for: one with a container that has no usage reading, one whose raise has no room, one whose new size Kubernetes would refuse, a static pod, and one the platform puts back.
+- It is done when a pod is created anyway, so nothing restarts for it. A pod that nothing recreates keeps its start-up containers' requests until step 6 has it created again.
+- The report states the assumption beside the figure: a start-up step needs no more reserved than its app's running containers do; its limit stays.
 
-**Step 6, fewer copies at quiet times.** Apps with copies to spare run fewer of them for half of the hours, 12 a day, and today's count for the other half.
+**Step 6, pods that nothing recreates.** A pod with no controller keeps its machine in the steps before, since nothing would recreate it. Here it moves too, once: you create it again, its start-up containers come down (step 5), and the machines are packed, searched and packed again (steps 3 and 4). A pod that something else keeps on its machine, such as a volume bound to its node, stays. The report states the assumption beside the figure: the pods that nothing recreates are created again on other machines.
+
+**Step 7, fewer copies at quiet times.** Apps with copies to spare run fewer of them for half of the hours, 12 a day, and today's count for the other half.
 - An app is a Deployment or an Argo Rollout, and its copies are its pods the run read. StatefulSets, DaemonSets and Jobs stay as they are.
 - An app with 3 or more copies and no HorizontalPodAutoscaler of its own (one whose scale target is the app, such as those KEDA creates) runs at 2 copies at quiet times. The copies kept are its first by name.
 - An app the platform puts back as it was (`addonmanager.kubernetes.io/mode: Reconcile`) stays as it is.
-- At quiet times the pods are packed onto as few of step 5's machines as hold them, by step 2's rules.
-- The saving is half of step 5's monthly cost less half of the quiet hours' monthly cost, at regular prices.
-- A cluster whose HorizontalPodAutoscalers couldn't be read gets no step 6, and the report says why.
+- At quiet times the pods are packed onto as few of step 6's machines as hold them, by step 2's rules.
+- The saving is half of step 6's monthly cost less half of the quiet hours' monthly cost, at regular prices.
+- A cluster whose HorizontalPodAutoscalers couldn't be read gets no step 7, and the report says why.
 - The report states the assumption beside the figure: each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day.
 
-**Step 7, spot.** The machines running at quiet times are counted on spot for those 12 hours a day, and step 5's machines at their regular price for the other 12. One formula holds for every cluster: a line's month costs 730 × (0.5 × its machines after step 5 × the regular price + 0.5 × its machines at quiet times × the spot price).
+**Step 8, spot.** The machines running at quiet times are counted on spot for those 12 hours a day, and step 6's machines at their regular price for the other 12. One formula holds for every cluster: a line's month costs 730 × (0.5 × its machines after step 6 × the regular price + 0.5 × its machines at quiet times × the spot price).
 - An AKS system pool stays on regular machines, and so do a line on spot today and a machine left as it is.
 - A line whose machine type has no spot price keeps its regular price in both halves, and the report names it with the reason.
 - The report states the assumption beside the figure: the machines running at quiet times, 12 h a day, on spot.
@@ -316,13 +323,13 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
   - A disk that the run can't read, or that has no list price, counts $0, and so do the volumes of a machine with a magnetic one, which also costs something for each request. Where none of a pool's disks is known, a new machine of AKS has the disk AKS makes by default, and no step leaves a cluster with more machines whose disk isn't known.
   - The fees on AKS: Microsoft Defender for Containers, where the subscription's plan is on and its trial is over: its price for each of the machine's vCPUs. AKS Automatic's fee on a machine isn't counted, so no step leaves its clusters with more vCPUs; nor does one where the plan of Defender can't be read, or where its price can't.
   - The fee on EKS: EKS Auto Mode's for the machine's type, on spot too. A type with no fee is no candidate where one of the part's pools is run by EKS Auto Mode. A machine whose fee the run can't read counts without it, and no step leaves a cluster with more vCPUs of such machines.
-- A line (a pool's machines of one type, regular or spot) costs what its machines do, rounded to whole dollars. From step 6, half of those hours are the quiet hours, with the line's machines then, which step 7 prices at spot. A line with no list price counts in no total, and the report names it with the reason.
+- A line (a pool's machines of one type, regular or spot) costs what its machines do, rounded to whole dollars. From step 7, half of those hours are the quiet hours, with the line's machines then, which step 8 prices at spot. A line with no list price counts in no total, and the report names it with the reason.
 - A step that would cost more than the state before it is not applied. So no step is negative, and the steps add up exactly to the cost today less the cost after.
-- The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1 to 3), by the CPU and memory each workload frees. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
+- The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1 to 3), by the CPU and memory each workload frees in step 1. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
 
 **Prices** are USD list prices:
-- **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 7. An item of the list that can't be read prices nothing;
-- **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 7, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none.
+- **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 8. An item of the list that can't be read prices nothing;
+- **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 8, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none.
 
 Only Linux machines are priced. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
 
@@ -409,7 +416,7 @@ Every figure in the report is one of these:
 - read from the public price lists;
 - computed from those by the method above.
 
-One big pool and steps 5 to 7 also rest on an assumption each, which the report states beside their figures: that an app may run in any pool, that the pods nothing recreates are created again, how many hours a day apps run fewer copies, and that the machines of those hours run spot.
+One big pool and steps 5 to 8 also rest on an assumption each, which the report states beside their figures: that an app may run in any pool, that a start-up step needs no more reserved than its app, that the pods nothing recreates are created again, how many hours a day apps run fewer copies, and that the machines of those hours run spot.
 
 When a figure can't be known, the report gives the reason instead of a number: a node pool with no list price shows Not priced and why, and a cluster or VM with no estimate is listed under Not in the saving yet, with the reason. Nothing is guessed or filled in.
 

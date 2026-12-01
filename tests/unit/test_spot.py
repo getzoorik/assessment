@@ -1,4 +1,4 @@
-"""Step 7, spot: the figures worked out by hand, the machines that stay regular, and all the steps in order."""
+"""Step 8, spot: the figures worked out by hand, the machines that stay regular, and all the steps in order."""
 
 import unittest
 from dataclasses import replace
@@ -18,6 +18,7 @@ from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import ASSUMPTION, ROW, Spot
+from zoorik.kubernetes.steps.startup import StartUp
 from zoorik.pricing.machines import Capacity
 
 NO_SPOT_PRICE = f"no spot price for {TYPE} in westeurope"
@@ -63,15 +64,16 @@ def with_spot(before: ClusterState, spot: float) -> ClusterState:
 def all_steps(today: ClusterState, smaller: SmallerPods, offers: Sequence[Offer]) -> List[Step]:
     """Give the steps in their order, with smaller as the first and offers to move to."""
     big_pool, types = OneBigPool(today.machines), cheaper(today, offers)
-    again = BarePods([big_pool, types, big_pool])
-    return [smaller, SpareMachines(), big_pool, types, big_pool, again, FewerCopies(NOTHING), Spot()]
+    again: List[Step] = [big_pool, types, big_pool]
+    bare_pods = BarePods([StartUp((), []), *again])
+    return [smaller, SpareMachines(), *again, StartUp((), again), bare_pods, FewerCopies(NOTHING), Spot()]
 
 
 class WorkedFigureTest(unittest.TestCase):
     """The figures worked out by hand."""
 
     def test_the_machine_left_at_quiet_times_runs_spot_then(self) -> None:
-        """After step 6's $219, the one machine of the quiet hours at $0.08: 730 x (0.5 x 2 x 0.2 + 0.5 x 1 x 0.08).
+        """After step 7's $219, the one machine of the quiet hours at $0.08: 730 x (0.5 x 2 x 0.2 + 0.5 x 1 x 0.08).
 
         That is $175, a saving of $44.
         """
@@ -129,7 +131,7 @@ class AllStepsTest(unittest.TestCase):
     def test_all_the_steps_go_from_1168_to_153(self) -> None:
         """Steps 2 and 3 pack the 8 pods onto two A machines, $292: q3, which its bare pod keeps, and one of p.
 
-        Step 4 moves the 4 pods of p's to one of D, 146 + 131 = $277, and step 5 the 4 of q3's to another, $263. The 7
+        Step 4 moves the 4 pods of p's to one of D, 146 + 131 = $277, and step 6 the 4 of q3's to another, $263. The 7
         copies drop to 2 at quiet times, which the bare pod's machine holds: 730 x (0.5 x 2 + 0.5) x 0.18, $197. It
         costs $0.06 an hour on spot, 730 x (0.5 x 2 x 0.18 + 0.5 x 0.06), $153. The steps add up to $1,015, the cost
         today less the cost after.
@@ -150,6 +152,7 @@ class AllStepsTest(unittest.TestCase):
                 ("One big pool", 438, 292, 146),
                 ("Cheaper machine types", 292, 277, 15),
                 ("One big pool", 277, 277, 0),
+                ("Start-up containers", 277, 277, 0),
                 ("Pods that nothing recreates", 277, 263, 14),
                 ("Fewer copies at quiet times", 263, 197, 66),
                 ("Spot", 197, 153, 44),
@@ -170,6 +173,6 @@ class AllStepsTest(unittest.TestCase):
         for step in steps:
             after, _ = Pipeline([step]).run(states[-1])
             states.append(after)
-        self.assertEqual([over_full(each) for each in states], [[]] * 9)
+        self.assertEqual([over_full(each) for each in states], [[]] * 10)
         self.assertTrue(all(pod.held for pod in states[-1].pods))
-        self.assertEqual([month(each) for each in states], [292] * 7 + [219, 175])
+        self.assertEqual([month(each) for each in states], [292] * 8 + [219, 175])

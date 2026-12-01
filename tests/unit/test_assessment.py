@@ -2,7 +2,8 @@
 
 import unittest
 from dataclasses import replace
-from typing import Dict, List, Optional, Tuple
+from fractions import Fraction
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, pool, state
 from tests.unit.test_cheaper_types import kind
@@ -10,7 +11,9 @@ from tests.unit.test_collect import TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Storage
-from zoorik.kubectl.objects import CsiNode, PersistentVolumeClaim
+from zoorik.kubectl.objects import ADDON_MODE, CsiNode, InitContainer, LimitItem, LimitRange, PersistentVolumeClaim
+from zoorik.kubectl.objects import Pod as ApiPod
+from zoorik.kubectl.usage import ContainerKey, Peak, Usage
 from zoorik.kubernetes.allocatable import TypeRoom
 from zoorik.kubernetes.assessment import (
     Price,
@@ -47,6 +50,17 @@ def prices(regular: Price, spot: Price) -> Dict[PriceKey, Price]:
         (AZURE, REGION, TYPE, Capacity.SPOT): spot,
         (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR): NO_PRICE,
         (AZURE, REGION, OTHER_TYPE, Capacity.SPOT): NO_PRICE,
+    }
+
+
+def using(pods: Sequence[ApiPod]) -> Mapping[ContainerKey, Peak]:
+    """Give each pod's app the peak that its request holds: the request / 1.1, rounded down."""
+    return {
+        ContainerKey(pod.namespace, pod.name, app.name): Peak(
+            app.requests["cpu"] * 10 // 11, app.requests["memory"] * 10 // 11
+        )
+        for pod in pods
+        for app in pod.containers
     }
 
 
@@ -197,8 +211,71 @@ class AssessTest(unittest.TestCase):
         large = [("Cheaper machine types", 219, 190), ("One big pool", 190, 44)]
         self.assertEqual(self.regular_and_spot(3900, ("L", 7800, 0.06)), large)
 
+    def test_start_up_containers_are_lowered_and_the_machines_packed_searched_and_packed_again(self) -> None:
+        """The same two clusters with a start-up container of 16 GiB in each pod, which neither S nor L has.
+
+        Each pod keeps a machine to itself until step 5, where it reserves the 128 MiB of its app, which it uses, and
+        which saves the same at once.
+        """
+        setup = InitContainer("setup", {"memory": 16 * 2**30}, {}, (), False)
+        lowered = "Start-up containers"
+        for candidate, cpu, after in ((("S", 1200, 0.036), 1000, 53), (("L", 7800, 0.06), 3900, 44)):
+            found = self.regular_and_spot(cpu, candidate, init_containers=(setup,))
+            self.assertEqual(found, [(lowered, 219, after)])
+            # A bare pod's start-up container can change only when the pod is created again.
+            found = self.regular_and_spot(cpu, candidate, init_containers=(setup,), controller=None)
+            self.assertEqual(found, [("Pods that nothing recreates", 219, after)])
+
+    def test_the_limits_of_a_namespace_hold_its_start_up_containers(self) -> None:
+        """The same cluster where a request may be no less than its limit, which is 16 GiB on the start-up container.
+
+        So both machines stay, 146 + 73, and the regular one runs spot at quiet times: 0.5 x 146 + 0.5 x 73 is $110.
+        """
+        memory = {"memory": 16 * 2**30}
+        ratio = LimitRange("shop", (LimitItem("Container", {}, {}, {"memory": Fraction(1)}),))
+        setup = InitContainer("setup", memory, memory, (), False)
+        for changes in ({}, {"controller": None}):
+            found = self.regular_and_spot(1000, ("S", 1200, 0.036), (ratio,), init_containers=(setup,), **changes)
+            self.assertEqual(found, [("Spot", 219, 183)])
+
+    def test_pods_that_step_1_leaves_as_they_are_keep_their_start_up_containers(self) -> None:
+        """X and y use 1 core each and reserve the 3 they start with, so one machine holds both once that is 1: $146.
+
+        Without a reading nothing says that 1 will do, and the platform puts back a pod it reconciles: $292.
+        """
+        nodes = [node(name, {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for name in ("m1", "m2")]
+        setup = InitContainer("setup", {"cpu": 3000}, {}, (), False)
+        pods = [api_pod(name, 1000, node=on, init_containers=(setup,)) for name, on in (("x", "m1"), ("y", "m2"))]
+        put_back = [replace(each, labels={ADDON_MODE: "Reconcile"}) for each in pods]
+        read = Usage(using(pods), None)
+        sources = [
+            aks_read(nodes, pods, usage=read),
+            aks_read(nodes, pods, usage=Usage({}, "metrics-server is not installed")),
+            aks_read(nodes, put_back, usage=read),
+        ]
+        readings = [Reading(CLUSTER, source, collect(CLUSTER, source)) for source in sources]
+        hourly = prices(0.2, NO_SPOT_PRICE)
+        found = [assess(each, {}, hourly, Planned({}, ()), Costs()) for each in readings]
+        self.assertEqual([(each.today, each.after) for each in found], [(292, 146), (292, 292), (292, 292)])
+
+    def test_the_workload_table_goes_by_what_step_1_frees(self) -> None:
+        """X and y use 1 core; y asks for 2, and x for 1 and 3 to start with. They end on one machine: $292 to $146.
+
+        Step 1 frees a core of y's and nothing of x's, which reserves its 3 until step 5. So y has the whole share.
+        """
+        nodes = [node(name, {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for name in ("m1", "m2")]
+        setup = InitContainer("setup", {"cpu": 3000}, {}, (), False)
+        x = api_pod("x", 1000, controller=("ReplicaSet", "x"), node="m1", init_containers=(setup,))
+        y = api_pod("y", 2000, controller=("ReplicaSet", "y"), node="m2")
+        source = aks_read(nodes, [x, y], usage=Usage(using([x, replace(y, containers=x.containers)]), None))
+        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        result = assess(reading, {}, prices(0.2, NO_SPOT_PRICE), Planned({}, ()), Costs())
+        self.assertEqual((result.today, result.after), (292, 146))
+        found = [(each.name, each.cpu, each.memory, each.share) for each in result.workloads]
+        self.assertEqual(found, [("x", 0, 0, 0), ("y", 1000, 0, 146)])
+
     def test_bare_pods_are_packed_searched_and_packed_again(self) -> None:
-        """The same two clusters with bare pods: they keep their machines until step 5, which saves the same at once."""
+        """The same two clusters with bare pods: they keep their machines until step 6, which saves the same at once."""
         bare = "Pods that nothing recreates"
         self.assertEqual(self.regular_and_spot(1000, ("S", 1200, 0.036), controller=None), [(bare, 219, 53)])
         self.assertEqual(self.regular_and_spot(3900, ("L", 7800, 0.06), controller=None), [(bare, 219, 44)])
@@ -207,23 +284,25 @@ class AssessTest(unittest.TestCase):
         self,
         cpu: int,
         candidate: Tuple[str, int, float],
-        controller: Optional[Tuple[str, str]] = ("ReplicaSet", "web-5d8f"),
+        limit_ranges: Sequence[LimitRange] = (),
+        **changes: Any,
     ) -> List[Tuple[str, int, int]]:
         """Give what each step saves on a pod of 1 core on a regular machine and one of cpu on a spot machine.
 
-        The spot machine may move to candidate: its name, its CPU and its price.
+        Both use what they ask for, and have changes. The spot machine may move to candidate: its name, its CPU and its
+        price.
         """
         name, cores, price = candidate
         agent_pool = "kubernetes.azure.com/agentpool"
         spot = {agent_pool: "spot", "kubernetes.azure.com/scalesetpriority": "spot"}
         nodes = [node("r1", {TYPE_LABEL: TYPE, agent_pool: "apps"}), node("s1", {TYPE_LABEL: TYPE, **spot})]
         pods = [
-            api_pod("x", 1000, node="r1", controller=controller),
-            api_pod("y", cpu, node="s1", controller=controller),
+            api_pod("x", 1000, node="r1", **changes),
+            api_pod("y", cpu, node="s1", **changes),
         ]
-        source = aks_read(nodes, pods)
+        source = aks_read(nodes, pods, usage=Usage(using(pods), None), limit_ranges=limit_ranges)
         listed = {**prices(0.2, 0.1), (AZURE, REGION, name, Capacity.SPOT): price}
-        room = TypeRoom({"cpu": cores, "memory": 16 * 2**30, "pods": 110}, {})
+        room = TypeRoom({"cpu": cores, "memory": 15 * 2**30, "pods": 110}, {})
         planned = {Part(Capacity.SPOT, "amd64"): (Candidate(kind(name), room, {"zone-1": frozenset()}),)}
         reading = Reading(CLUSTER, source, collect(CLUSTER, source))
         result = assess(reading, {}, listed, Planned(planned, ()), Costs())

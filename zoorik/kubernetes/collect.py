@@ -377,6 +377,7 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
                 os=machine.labels.get(OS_LABEL),
                 arch=machine.labels.get(ARCH_LABEL),
                 stays=stays(source, bound),
+                sized=False,
                 raised=False,
                 held=False,
             )

@@ -9,7 +9,7 @@ from tests.replay.test_kubernetes import result_of as clusters_of
 from zoorik.cloud.keys import AZURE
 from zoorik.kubernetes.discovery import NO_NAME
 from zoorik.kubernetes.model import KubernetesResult, WorkloadResult
-from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, bare_pods, fewer_copies, spot
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, bare_pods, fewer_copies, spot, startup
 from zoorik.report.blocks import Cell
 from zoorik.report.closing import LeftOut, cluster_issues, left_out
 from zoorik.report.figures import saving_cell
@@ -50,13 +50,14 @@ class PageOneTest(unittest.TestCase):
         self.assertEqual(figures.rows, (Row(DISKS_ROW, 176, ""),))
 
     def test_the_rows_that_rest_on_an_assumption_state_it(self) -> None:
-        """One big pool and steps 5 to 7 rest on an assumption each, which their rows carry; the others on none."""
+        """One big pool and steps 5 to 8 rest on an assumption each, which their rows carry; the others on none."""
         figures = summary(clusters_of("aks-quiet-hours"), disks_of("linux-vm"))
         self.assertEqual(
             figures.rows,
             (
                 Row(SHARED_ROW, 498, SHARED_ASSUMPTION),
                 Row("cheaper machine types", 0, ""),
+                Row(startup.ROW, 0, startup.ASSUMPTION),
                 Row(bare_pods.ROW, 0, bare_pods.ASSUMPTION),
                 Row(fewer_copies.ROW, 83, fewer_copies.ASSUMPTION),
                 Row(spot.ROW, 117, spot.ASSUMPTION),
@@ -71,7 +72,7 @@ class PageOneTest(unittest.TestCase):
     def test_the_headline_names_only_the_rows_that_saved_something(self) -> None:
         """A private cluster saves on its bare pods alone, beside a VM that saves; the public one saves in three rows.
 
-        The quiet-hours cluster saves in every row but cheaper machine types.
+        The quiet-hours cluster saves in every row but cheaper machine types and start-up containers.
         """
         private = saved_by(summary(clusters_of("aks-private"), disks_of("linux-vm")).rows)
         self.assertEqual(private, "pods that nothing recreates, and disks")
