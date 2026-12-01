@@ -8,7 +8,7 @@ from zoorik.cloud.cli import Window
 from zoorik.console import Progress
 from zoorik.metrics.model import MetricKey
 from zoorik.pricing.disks import DiskSpec
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import Capacity, System
 from zoorik.savings import Place
 
 
@@ -124,7 +124,12 @@ class Feature(Enum):
     LEGACY_BIOS = "legacy-bios"
     UEFI = "uefi"
     TPM = "NitroTPM"
+    XEN = "Xen"
+    NITRO = "Nitro"
+    ACCELERATED_NETWORK = "accelerated networking"
     WRITE_ACCELERATOR = "Write Accelerator"
+    TEMP_DISK = "a temporary disk"
+    NO_TEMP_DISK = "no temporary disk"
 
 
 @dataclass(frozen=True)
@@ -172,6 +177,11 @@ class Machine:
     def key(self) -> MetricKey:
         """Give the VM as its metrics are read."""
         return MetricKey(self.id, self.place.account, self.place.region)
+
+    @property
+    def system(self) -> System:
+        """Give the operating system in its price."""
+        return System.WINDOWS if self.windows else System.LINUX
 
 
 @dataclass(frozen=True)

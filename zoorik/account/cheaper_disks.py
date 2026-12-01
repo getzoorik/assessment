@@ -4,17 +4,17 @@ The first takes a type as good as today's. The second is what a type that keeps 
 """
 
 import math
-from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Dict, Iterable, List, Mapping, Sequence, Tuple, Union
 
 from zoorik.account.disk_types import DiskTypes, Offer, Speed
 from zoorik.account.disks import Cost, no_price, priced, to_change
 from zoorik.account.model import AccountDisk, DiskState
+from zoorik.account.reading import Left, said
 from zoorik.cloud.cli import Window
 from zoorik.console import ConsolePart
 from zoorik.errors import AssessmentError, NotMeasured
-from zoorik.format import CARRY, cents, count
+from zoorik.format import CARRY, cents
 from zoorik.metrics.model import DEMAND_FACTOR, MEGABYTE, METRIC_DAYS, Hourly, MetricKey, UseMetrics, peak_of
 from zoorik.pricing.disks import DiskPrices
 from zoorik.savings import Item, Kind, Saving, counted
@@ -39,9 +39,6 @@ NOT_COUNTED = "not counted"
 NOT_SLOWER = f"{NOT_COUNTED} with a 99% speed promise"
 NOT_MEASURED = "not measured"
 CACHE = f"host caching is on, and without {METRIC_DAYS} days of metrics what it answers is not known"
-
-# What isn't counted of a disk, or not in full, and why.
-Left = Tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -98,8 +95,8 @@ class CheaperDisks:
             for good, choice in zip(as_good, slower)
             for item in choice.items
         ]
-        unread = (*unsure, *unpriced, *said([*left, *(each for choice in as_good for each in choice.left)]))
-        slower_unread = said([each for choice in slower for each in choice.left])
+        unread = (*unsure, *unpriced, *said(WHAT, [*left, *(each for choice in as_good for each in choice.left)]))
+        slower_unread = said(WHAT, [each for choice in slower for each in choice.left])
         return (
             Saving(ROW, ASSUMPTION, TODO, counted(items), unread),
             Saving(SLOWER_ROW, SLOWER_ASSUMPTION, SLOWER_TODO, counted(more), slower_unread),
@@ -181,8 +178,3 @@ def need(disk: AccountDisk, most: Speed, hourly: Hourly) -> Speed:
     peak = peak_of([hourly], MEGABYTE[disk.place.cloud])
     busy = Speed(math.ceil(peak.iops * DEMAND_FACTOR - CARRY), math.ceil(peak.throughput * DEMAND_FACTOR - CARRY))
     return busy if disk.cached else Speed(min(busy.iops, most.iops), min(busy.mbps, most.mbps))
-
-
-def said(left: Iterable[Left]) -> Tuple[str, ...]:
-    """Say what isn't counted, or not in full, with how many disks each reason has."""
-    return tuple(f"{count(n, WHAT)} {what}: {why}" for (what, why), n in sorted(Counter(left).items()))

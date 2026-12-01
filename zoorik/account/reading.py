@@ -8,6 +8,8 @@ from zoorik.errors import AssessmentError
 from zoorik.format import count
 
 Value = TypeVar("Value")
+# What isn't counted of a thing, or not in full, and why.
+Left = Tuple[str, str]
 # What is in a key of the tags that the tools of Kubernetes and Amazon ECS give the VMs they schedule on.
 SCHEDULER_TAGS = ("kubernetes.io", "k8s.io", "AmazonECSManaged")
 
@@ -39,6 +41,11 @@ def left_out_each(what: str, reasons: Iterable[str], where: str = "") -> Tuple[s
     """Say how many things aren't counted, by the reason; reasons has one for each thing."""
     found = sorted(Counter(reasons).items())
     return tuple(text for reason, n in found for text in left_out(what, n, reason, where))
+
+
+def said(what: str, left: Iterable[Left]) -> Tuple[str, ...]:
+    """Say what isn't counted, or not in full, with how many things, called what, each reason has."""
+    return tuple(f"{count(n, what)} {kept}: {why}" for (kept, why), n in sorted(Counter(left).items()))
 
 
 def unreadable(what: str, rows: Iterable[Unreadable], where: str = "") -> Tuple[str, ...]:

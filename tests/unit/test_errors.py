@@ -24,6 +24,7 @@ class ErrorsTest(unittest.TestCase):
                 "ReportNotWritable",
                 "Throttled",
                 "ToolNotInstalled",
+                "TypeNotListed",
                 "UnexpectedResponse",
             ],
         )
