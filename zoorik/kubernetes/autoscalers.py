@@ -54,6 +54,8 @@ def managed(autoscaler: Autoscaler) -> bool:
 
     One told never to scale down counts too: a lower minimum leaves its copies, until whoever told it so lets it.
     """
+    if any(metric not in POD_METRICS for metric in autoscaler.metrics) or not autoscaler.scales_down:
+        return True
     if autoscaler.managed_by == OURS:
         return False
     writers = [each for each in autoscaler.writers if each.name != CONTROL_PLANE]
@@ -63,8 +65,6 @@ def managed(autoscaler: Autoscaler) -> bool:
         or autoscaler.marked
         or not all(by_hand(each) for each in writers)
         or not any(each.minimum for each in writers)
-        or any(metric not in POD_METRICS for metric in autoscaler.metrics)
-        or not autoscaler.scales_down
     )
 
 

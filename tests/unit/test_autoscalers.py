@@ -147,6 +147,13 @@ class ManagedTest(unittest.TestCase):
             with self.subTest(behavior=behavior):
                 self.assertFalse(managed(kept_autoscaler(raw)))
 
+    def test_one_of_zooriks_waits_for_whoever_gives_it_a_metric_or_stops_its_scale_down(self) -> None:
+        """With 4 copies at its minimum of 4, all 4 run on at a minimum of 2: nothing scales them down."""
+        ours = made(labels={MANAGED_BY: "zoorik"})
+        self.assertFalse(managed(ours))
+        self.assertTrue(managed(replace(ours, scales_down=False)))
+        self.assertTrue(managed(replace(ours, metrics=("Resource", "External"))))
+
 
 class AutoscaledTest(unittest.TestCase):
     """autoscaled: each app's autoscalers as one."""

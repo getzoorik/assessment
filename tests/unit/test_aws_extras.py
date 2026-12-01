@@ -272,8 +272,8 @@ class HiddenTest(unittest.TestCase):
         cli.volumes_by_id.assert_called_once_with(REGION, ["vol-2"])
 
     def test_nothing_is_asked_for_by_id_when_the_lists_have_it_all(self) -> None:
-        """The volume of an app isn't asked for either."""
-        cli = made_cli([instance(1, "vol-1", "vol-app")], ROOTS)
+        """The volume of an app isn't asked for either, nor is one of a machine outside the cluster."""
+        cli = made_cli([instance(1, "vol-1", "vol-app"), instance(9, "vol-9")], ROOTS)
         read(cli, nodes(1), claimed("vol-app"))
         cli.instances_by_id.assert_not_called()
         cli.volumes_by_id.assert_not_called()
@@ -451,6 +451,12 @@ class AutoModeTest(unittest.TestCase):
         self.assertEqual(today(found, self.nodes()), [Extra(10.0), Extra(10.0, 0.02568)])
         self.assertEqual((found.new(APPS, NEW), found.new(BURST, NEW)), (Extra(10.0), Extra(10.0, 0.02304)))
         self.assertEqual(found.notes, ())
+
+    def test_a_machine_of_its_pool_that_it_does_not_run_pays_no_fee(self) -> None:
+        """Only the node's own label says who runs it."""
+        (_, run), found = self.nodes(), self.read(AUTO_FEES)
+        other = replace(run, labels=karpenter("burst", "on-demand"))
+        self.assertEqual(today(found, [run, other]), [Extra(10.0, 0.02568), Extra(10.0)])
 
     def test_a_type_it_has_no_fee_for_is_not_one_it_runs(self) -> None:
         """So none is made in its pool, and the node group may have one."""
