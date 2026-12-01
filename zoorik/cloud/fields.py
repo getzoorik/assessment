@@ -1,6 +1,7 @@
 """Typed reads of JSON answers: each field as its API documents it, and UnexpectedResponse for any other shape."""
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Callable, Dict, Generic, Iterable, List, Mapping, Optional, Tuple, TypeVar
 
@@ -10,12 +11,17 @@ Value = TypeVar("Value")
 
 # No API gives a number past 64 bits.
 MOST = 2**63
+# How JSON may write half of a character outside the first 65,536: a name cut inside one holds a half alone.
+HALF = re.compile(r"\\u[dD][89a-fA-F]")
 
 
 def parse_json(text: str, source: str) -> object:
-    """Parse a whole answer from source; an empty or malformed answer is unexpected."""
+    """Parse a whole answer from source, with ? for half a character; an empty or malformed answer is unexpected."""
     try:
         value: object = json.loads(text)
+        if HALF.search(text):
+            # Nothing can write a half alone, so a name that held one would stop the run.
+            value = json.loads(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace"))
     except ValueError:
         raise UnexpectedResponse(f"unexpected answer: {source} gave no JSON") from None
     return value

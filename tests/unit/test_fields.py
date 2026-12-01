@@ -31,6 +31,11 @@ class ParseTest(unittest.TestCase):
         """A whole JSON answer is parsed."""
         self.assertEqual(parse_json('{"a": [1, 2]}', "az"), {"a": [1, 2]})
 
+    def test_half_a_character_is_a_question_mark(self) -> None:
+        """A name cut inside a character holds half of it, which nothing can write; a whole one stays as it is."""
+        self.assertEqual(parse_json('{"a": "cut \\ud83d", "b": "\\uDE00\\ud83d"}', "az"), {"a": "cut ?", "b": "??"})
+        self.assertEqual(parse_json('{"a": "\\ud83d\\ude00", "b": 0.1}', "az"), {"a": "\U0001f600", "b": 0.1})
+
     def test_an_empty_or_malformed_answer_is_unexpected(self) -> None:
         """An answer that is not JSON names its source."""
         for text in ("", "not json", '{"a": '):
