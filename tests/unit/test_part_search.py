@@ -454,6 +454,26 @@ class UnsureLabelTest(unittest.TestCase):
                 machines = [machine(f"m{rack}", labels={"example.test/rack": str(rack)}) for rack in (1, 2)]
                 self.assertEqual(month(moved_to(state([pool()], machines, pods), offer("S", 0.05, 2))), expected)
 
+    def test_a_pod_joins_no_rack_when_one_it_keeps_off_is_on_a_machine_whose_rack_is_not_known(self) -> None:
+        """V is on a new machine, which may be on rack 1, and w keeps off v's rack: from m3, on none, it can't join u.
+
+        U stays on m1, on rack 1. Without the term w goes there, $438 to 146 + 36.5 = $183; with it m3 stays, $329.
+        """
+        away = AffinityTerm(LabelSelector({"app": "v"}, ()), (), None, "example.test/rack", (), ())
+        for terms, expected in (((away,), 329), ((), 183)):
+            with self.subTest(terms):
+                pods = [
+                    placed(api_pod("u", 1000, controller=None), "m1", stays=NO_CONTROLLER),
+                    placed(api_pod("v", 3500, labels={"app": "v"}), "m2"),
+                    placed(api_pod("w", 2000, anti_affinity=terms), "m3"),
+                ]
+                racks = {"m1": {"example.test/rack": "1"}, "m2": {"example.test/rack": "2"}, "m3": {}}
+                machines = [machine(name, labels=labels) for name, labels in racks.items()]
+                machines[2] = replace(machines[2], allocatable={"cpu": 3000, "memory": 16 * GIB, "pods": 110})
+                before = one_pool(state([pool()], machines, pods), {})
+                after = OneBigPool([]).apply(cheaper(before, [offer("S", 0.05, 4)]).apply(before))
+                self.assertEqual((month(before), month(after)), (438, expected))
+
     def test_a_new_machine_has_the_labels_all_of_its_part_carry_and_its_zones(self) -> None:
         """It is unsure of the others: a hand-set label, a pool's, a rack, a type's that its machines or pods name.
 

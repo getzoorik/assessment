@@ -450,6 +450,13 @@ class Placed:
     sure: bool = True
 
 
+def domain(machine: Machine, key: str) -> Tuple[Optional[str], ...]:
+    """Give the value of a topology key on a machine, None where it may be any; nothing where the key isn't on it."""
+    if key in machine.unsure:
+        return (None,)
+    return (machine.labels[key],) if key in machine.labels else ()
+
+
 # A key the board keeps counts under: one label a selector names by its value, or None for a selector that names none.
 Mark = Optional[Tuple[str, str]]
 
@@ -577,16 +584,18 @@ class Rules:
 
     spreads: Tuple[Spread, ...]
     affinity: Optional[Affinity]
-    # The domains the pod may not join: by topology key, the values its anti-affinity or a placed pod's rules out.
-    forbidden: Mapping[str, AbstractSet[str]]
+    # The domains the pod may not join: by topology key, the values its anti-affinity or a placed pod's rules out, and
+    # None where that may be any of them.
+    forbidden: Mapping[str, AbstractSet[Optional[str]]]
 
     def allow(self, machine: Machine) -> bool:
         """Tell whether these rules allow the machine."""
         labels = machine.labels
-        if any(
-            labels.get(key) in values or (values and key in machine.unsure) for key, values in self.forbidden.items()
-        ):
-            return False
+        for key, values in self.forbidden.items():
+            if values and key in machine.unsure:
+                return False
+            if key in labels and (labels[key] in values or None in values):
+                return False
         if self.affinity is not None and not self.affinity.allows(labels):
             return False
         return all(spread.allows(labels) for spread in self.spreads)
@@ -619,9 +628,9 @@ class Board:
         self._eligible: Dict[Tuple[object, ...], Eligible] = {}
         self._spreads: Dict[Mark, Dict[SpreadKey, Count]] = {}
         self._affinities: Dict[Mark, Dict[Tuple[Term, ...], Set[Tuple[str, str]]]] = {}
-        self._anti: Dict[Mark, Dict[Term, Set[str]]] = {}
+        self._anti: Dict[Mark, Dict[Term, Set[Optional[str]]]] = {}
         # The placed pods' own anti-affinity: each term, and the domains of the pods that have it.
-        self._holders: Dict[Mark, Dict[Term, Set[str]]] = {}
+        self._holders: Dict[Mark, Dict[Term, Set[Optional[str]]]] = {}
         self.where: Dict[str, str] = {}
 
     def open(self, machine: Machine) -> None:
@@ -655,7 +664,8 @@ class Board:
         self._started.add(machine.name)
         found = daemons.on(machine)
         if found and machine.name not in self._universe:
-            own = replace(machine, labels={key: value for key, value in machine.labels.items() if key == HOSTNAME})
+            name = {key: value for key, value in machine.labels.items() if key == HOSTNAME}
+            own = replace(machine, labels=name, unsure=frozenset())
             found = [replace(placed, machine=own) for placed in found]
         for placed in found:
             self._put(placed)
@@ -702,14 +712,13 @@ class Board:
 
     def _put(self, placed: Placed) -> None:
         """Keep a pod and its own anti-affinity under their marks, and add it to every count it matches."""
-        source, labels = placed.pod.source, placed.machine.labels
+        source = placed.pod.source
         for mark in marks(source):
             self._placed.setdefault(mark, []).append(placed)
         self._count(placed)
         for term in (term_of(item, source) for item in source.anti_affinity):
-            if term.key in labels:
-                holders = self._holders.setdefault(mark_of(term.selector), {})
-                holders.setdefault(term, set()).add(labels[term.key])
+            holders = self._holders.setdefault(mark_of(term.selector), {})
+            holders.setdefault(term, set()).update(domain(placed.machine, term.key))
 
     def _count(self, placed: Placed) -> None:
         """Add a placed pod to every kept count it matches."""
@@ -723,8 +732,8 @@ class Board:
                 if placed.sure and all(term.covers(source) for term in terms):
                     pairs.update((term.key, labels[term.key]) for term in terms if term.key in labels)
             for term, values in self._anti.get(mark, {}).items():
-                if term.key in labels and term.covers(source):
-                    values.add(labels[term.key])
+                if term.covers(source):
+                    values.update(domain(placed.machine, term.key))
 
     def _eligible_machines(
         self, pod: ApiPod, constraint: SpreadConstraint, keys: Tuple[str, ...]
@@ -800,21 +809,22 @@ class Board:
         first = not pairs and all(term.covers(pod) for term in terms)
         return Affinity(tuple(term.key for term in terms), pairs, first)
 
-    def _forbidden(self, pod: ApiPod) -> Dict[str, Set[str]]:
+    def _forbidden(self, pod: ApiPod) -> Dict[str, Set[Optional[str]]]:
         """Give the domains pod may not join, by topology key.
 
         Those are the domains of the pods its own anti-affinity selects, and of the placed pods whose anti-affinity
         selects it.
         """
-        forbidden: Dict[str, Set[str]] = {}
+        forbidden: Dict[str, Set[Optional[str]]] = {}
         for term in (term_of(item, pod) for item in pod.anti_affinity):
             mark = mark_of(term.selector)
             kept = self._anti.setdefault(mark, {})
             if term not in kept:
                 kept[term] = {
-                    placed.machine.labels[term.key]
+                    value
                     for placed in self._placed.get(mark, ())
-                    if term.key in placed.machine.labels and term.covers(placed.pod.source)
+                    if term.covers(placed.pod.source)
+                    for value in domain(placed.machine, term.key)
                 }
             forbidden.setdefault(term.key, set()).update(kept[term])
         for mark in marks(pod):
