@@ -4,12 +4,11 @@ A price is the lowest positive one its list gives. Azure lists its load balancer
 regions, and once for its US Government regions.
 """
 
-import re
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Protocol, Tuple, TypeVar
+from typing import Callable, Dict, Protocol, Tuple, TypeVar
 
-from zoorik.cloud.aws import AwsCli
 from zoorik.errors import PriceNotFound
+from zoorik.pricing.price_list import PriceList, hourly_prices, lowest
 from zoorik.pricing.retail import HourlyItem, hourly_items
 from zoorik.system.http import HttpClient
 from zoorik.system.memo import Memo
@@ -38,12 +37,8 @@ OTHER_CLOUDS = ("china",)
 REGULAR = "Consumption"
 DEV_TEST = "DevTestConsumption"
 LINUX_ENDING = " - Linux"
-# The services of the AWS list, besides EC2.
-ELB_PRICES = "AWSELB"
+# The service of the AWS list that charges for addresses.
 VPC_PRICES = "AmazonVPC"
-# A usage type opens with its region, such as EU- or APS3-, or with nothing in us-east-1. Outposts-, for a load balancer
-# on the customer's own premises, and TS-, for a trust store, are other prices.
-USAGE_REGION = r"(?:EU-|[A-Z]{3}\d+-)?"
 
 
 class UnusedPrices(Protocol[AskedMeter_contra]):
@@ -132,24 +127,13 @@ class AzureUnusedPrices:
 class AwsUnusedPrices:
     """AWS's hourly list prices, in the Price List."""
 
-    def __init__(self, aws: AwsCli) -> None:
-        """Read prices through aws."""
-        self._aws = aws
-        self._prices: Memo[Tuple[str, AwsMeter], Optional[float]] = Memo(self._read)
+    def __init__(self, listed: PriceList) -> None:
+        """Take the prices from listed."""
+        self._listed = listed
 
     def hourly(self, region: str, meter: AwsMeter) -> float:
         """Give the meter's hourly list price in a region; PriceNotFound when the list has none."""
-        price = self._prices.get((region, meter))
+        price = lowest(hourly_prices(self._listed.prices(meter.service, region, meter.terms, meter.usage)))
         if price is None:
             raise PriceNotFound(f"no {meter.usage} list price in {region}")
         return price
-
-    def _read(self, key: Tuple[str, AwsMeter]) -> Optional[float]:
-        """Read the lowest positive price an hour of one usage type in a region; None when the list has none."""
-        region, meter = key
-        usage = re.compile(USAGE_REGION + re.escape(meter.usage))
-        prices: List[float] = []
-        for product in self._aws.price_products(meter.service, (("regionCode", region), *meter.terms)):
-            if usage.fullmatch(product.attributes.get("usagetype", "")):
-                prices += [price.usd for price in product.on_demand if price.unit == "Hrs" and price.usd > 0]
-        return min(prices, default=None)

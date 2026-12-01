@@ -7,12 +7,13 @@ region's zones, of each zone's latest price. What a 1-year commitment lowers a p
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Set, Tuple
+from typing import Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple
 
 from zoorik.cloud.aws import EC2_PRICES, AwsCli, PriceDimension
 from zoorik.cloud.fields import Record, listed
 from zoorik.errors import PriceNotFound
 from zoorik.pricing.billed import one_price
+from zoorik.pricing.price_list import hourly_prices, lowest
 from zoorik.pricing.retail import retail_items, savings_plan_items
 from zoorik.system.clock import Clock
 from zoorik.system.http import HttpClient
@@ -293,16 +294,6 @@ class AwsMachines:
 
     types: Mapping[str, AwsMachine]
     usage: Mapping[str, PriceDimension]
-
-
-def hourly_prices(prices: Iterable[PriceDimension]) -> List[PriceDimension]:
-    """Give the positive prices per hour."""
-    return [price for price in prices if price.unit == "Hrs" and price.usd > 0]
-
-
-def lowest(prices: Iterable[PriceDimension]) -> Optional[float]:
-    """Give the lowest price; None when there is none."""
-    return min((price.usd for price in prices), default=None)
 
 
 class AwsMachinePrices:

@@ -5,10 +5,11 @@ Mode for each machine it runs, by its type. A fee is the lowest positive price a
 """
 
 from enum import Enum
-from typing import Dict, List, Mapping
+from typing import Dict, List, Mapping, Sequence
 
-from zoorik.cloud.aws import EKS_PRICES, AwsCli, PriceProduct
+from zoorik.cloud.aws import EKS_PRICES, AwsCli, PriceDimension, PriceProduct
 from zoorik.errors import PriceNotFound
+from zoorik.pricing.price_list import hourly_prices, lowest
 from zoorik.pricing.retail import hourly_items
 from zoorik.system.http import HttpClient
 from zoorik.system.memo import Memo
@@ -16,8 +17,6 @@ from zoorik.system.memo import Memo
 # The product and the meter that charge a vCPU that Defender for Containers covers.
 DEFENDER = "Microsoft Defender for Containers"
 DEFENDER_VCPU = "Standard vCore vCore Pack"
-# The units of a price per hour, as the Price List writes them.
-PER_HOUR = ("Hours", "hours")
 # The Price List's operation that charges for a machine that EKS Auto Mode runs.
 AUTO_MODE_USAGE = "EKSAutoUsage"
 # Its operations that charge for an EKS cluster: the cluster, its extended support, a provisioned tier.
@@ -113,19 +112,20 @@ class AwsFees:
 
     def _read_clusters(self, region: str) -> Dict[str, float]:
         """Read the price of each fee a cluster may pay in the region."""
-        found: Dict[str, List[float]] = {}
+        found: Dict[str, List[PriceDimension]] = {}
         for operation in EKS_OPERATIONS:
             for product in self._products(region, operation):
                 name = product.attributes.get("usagetype", "").partition(EKS_HOURS)[2]
-                found.setdefault(name, []).extend(_hourly_prices(product))
-        return {name: min(prices) for name, prices in found.items() if name and prices}
+                found.setdefault(name, []).extend(hourly_prices(product.on_demand))
+        return _lowest(found)
 
     def _read_auto_mode(self, region: str) -> Dict[str, float]:
         """Read the fee of each machine type in the region."""
-        found: Dict[str, List[float]] = {}
+        found: Dict[str, List[PriceDimension]] = {}
         for product in self._products(region, AUTO_MODE_USAGE):
-            found.setdefault(product.attributes.get("instancetype", ""), []).extend(_hourly_prices(product))
-        fees = {kind: min(prices) for kind, prices in found.items() if kind and prices}
+            machine_type = product.attributes.get("instancetype", "")
+            found.setdefault(machine_type, []).extend(hourly_prices(product.on_demand))
+        fees = _lowest(found)
         if not fees:
             raise PriceNotFound(f"no list price in {region}")
         return fees
@@ -135,6 +135,7 @@ class AwsFees:
         return self._aws.price_products(EKS_PRICES, (("regionCode", region), ("operation", operation)))
 
 
-def _hourly_prices(product: PriceProduct) -> List[float]:
-    """Give a product's positive on-demand prices an hour."""
-    return [price.usd for price in product.on_demand if price.unit in PER_HOUR and price.usd > 0]
+def _lowest(found: Mapping[str, Sequence[PriceDimension]]) -> Dict[str, float]:
+    """Give the lowest price of everything that has a name and a price."""
+    prices = {name: lowest(each) for name, each in found.items() if name}
+    return {name: price for name, price in prices.items() if price is not None}

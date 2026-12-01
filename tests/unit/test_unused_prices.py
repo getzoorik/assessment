@@ -10,12 +10,12 @@ from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, faili
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
+from zoorik.pricing.price_list import ELB_PRICES, PriceList
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 from zoorik.pricing.unused_prices import (
     ADDRESSES,
     APP_SERVICE,
     BALANCERS,
-    ELB_PRICES,
     FIREWALLS,
     FUNCTIONS,
     MACHINES,
@@ -198,7 +198,7 @@ class AwsUnusedPricesTest(CloudTestCase):
     def prices(self, call: Call) -> AwsUnusedPrices:
         """Give the prices that call answers with."""
         host, _ = self.host([call])
-        return AwsUnusedPrices(AwsCli(host, StartedCommands()))
+        return AwsUnusedPrices(PriceList(AwsCli(host, StartedCommands())))
 
     def of(self, products: Sequence[str]) -> float:
         """Give a load balancer's price where its list has products."""

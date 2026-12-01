@@ -1,20 +1,13 @@
-"""Application Load Balancer list prices per hour, from the AWS Price List, read once per region."""
+"""Application Load Balancer list prices per hour, from the AWS Price List."""
 
 from dataclasses import dataclass
-from typing import List
 
-from zoorik.cloud.aws import AwsCli
 from zoorik.errors import PriceNotFound
-from zoorik.system.memo import Memo
+from zoorik.pricing.price_list import BALANCER_HOURS, ELB_PRICES, PriceList, hourly_prices, lowest
 
-# The Price List's code for Elastic Load Balancing, and what it calls an Application Load Balancer's charges.
-BALANCER_PRICES = "AWSELB"
-OPERATION = "LoadBalancing:Application"
-HOUR_USAGE = "LoadBalancerUsage"
-UNIT_USAGE = "LCUUsage"
-# A usage type may start with its region's short name, such as EU-LoadBalancerUsage; with one of these it is a trust
-# store's or a load balancer's on the customer's own hardware.
-OTHER_USAGE = frozenset(("TS", "Outposts"))
+# The operation that charges for an Application Load Balancer, and what its usage types call a capacity unit's hour.
+APP_BALANCERS = (("operation", "LoadBalancing:Application"),)
+UNIT_HOURS = "LCUUsage"
 
 
 @dataclass(frozen=True)
@@ -28,28 +21,20 @@ class BalancerRate:
 class BalancerPrices:
     """AWS's Application Load Balancer prices."""
 
-    def __init__(self, aws: AwsCli) -> None:
-        """Read each region's prices through aws, once."""
-        self._aws = aws
-        self._regions: Memo[str, BalancerRate] = Memo(self._read)
+    def __init__(self, listed: PriceList) -> None:
+        """Take the prices from listed."""
+        self._listed = listed
 
     def rate(self, region: str) -> BalancerRate:
-        """Give the region's prices; PriceNotFound when its price list doesn't have both."""
-        return self._regions.get(region)
+        """Give the region's prices; PriceNotFound when its price list doesn't have both.
 
-    def _read(self, region: str) -> BalancerRate:
-        """Read the region's prices: of an hour the lowest one above 0, and of a unit, which is a cost, the highest."""
-        hours: List[float] = []
-        units: List[float] = []
-        for product in self._aws.price_products(BALANCER_PRICES, (("regionCode", region), ("operation", OPERATION))):
-            *before, usage = product.attributes.get("usagetype", "").split("-")
-            if OTHER_USAGE.intersection(before):
-                continue
-            prices = [dimension.usd for dimension in product.on_demand if dimension.usd > 0]
-            if usage == HOUR_USAGE:
-                hours += prices
-            elif usage == UNIT_USAGE:
-                units += prices
-        if not hours or not units:
+        Of an hour that is the lowest one above 0, and of a unit, which is a cost, the highest.
+        """
+        hours, units = (
+            self._listed.prices(ELB_PRICES, region, APP_BALANCERS, usage) for usage in (BALANCER_HOURS, UNIT_HOURS)
+        )
+        hour = lowest(hourly_prices(hours))
+        unit = max((price.usd for price in units), default=0.0)
+        if hour is None or unit <= 0:
             raise PriceNotFound(f"no Application Load Balancer list price in {region}")
-        return BalancerRate(min(hours), max(units))
+        return BalancerRate(hour, unit)

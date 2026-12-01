@@ -194,7 +194,7 @@ class AutoModeTest(CloudTestCase):
                 fee("m5.large", "0.0128400000"),
                 fee("c6gn.large", "0.0117100000"),
                 fee("m5.xlarge", "0.0000000000"),
-                fee("m6i.large", "0.0128400000", "Hrs"),
+                fee("m6i.large", "0.0128400000", "Quantity"),
                 no_type,
             ]
         )

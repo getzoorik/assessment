@@ -18,7 +18,8 @@ from zoorik.console import Progress
 from zoorik.errors import AssessmentError, UnexpectedResponse
 from zoorik.format import count
 from zoorik.pricing.machines import HOURS_PER_MONTH
-from zoorik.pricing.unused_prices import ELB_PRICES, VPC_PRICES, AwsMeter, UnusedPrices
+from zoorik.pricing.price_list import BALANCER_HOURS, ELB_PRICES
+from zoorik.pricing.unused_prices import VPC_PRICES, AwsMeter, UnusedPrices
 from zoorik.savings import Place
 from zoorik.system.workers import parallel
 
@@ -34,7 +35,6 @@ BALANCERS = {
 }
 # The type that is charged for each zone it is in.
 BY_ZONE = "gateway"
-BALANCER_HOURS = "LoadBalancerUsage"
 OUTPOST_BALANCER_HOURS = "Outposts-LoadBalancerUsage"
 CLASSIC = AwsMeter(ELB_PRICES, (("operation", "LoadBalancing"),), BALANCER_HOURS)
 # A regional NAT gateway is charged for each zone it is in.
