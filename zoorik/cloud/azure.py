@@ -211,9 +211,27 @@ TEMPORARY = "ResourceDisk"
 # The largest OS disk Azure makes there.
 LARGEST_LOCAL_GB = 2040
 RESOURCE_GROUP_TYPE = "microsoft.resources/subscriptions/resourcegroups"
+# A cluster's powerState.code when it is stopped.
+STOPPED = "Stopped"
+# A pool with one of these settings keeps machines it doesn't run, stopped, instead of deleting them.
+STOP_SETTINGS = ("scaleDownMode", "scaleSetEvictionPolicy")
+STOPS = "Deallocate"
+# The priority of a pool, or of a VM, on spot.
+SPOT = "Spot"
 CONTAINERS_QUERY = f"""resourcecontainers
 | where type in~ ('microsoft.resources/subscriptions', '{RESOURCE_GROUP_TYPE}')
 | project id, type, subscriptionId, name, tags, offer = tostring(properties.subscriptionPolicies.quotaId)
+| order by id asc"""
+# AKS tags each VM of its pools with the pool's name, and node auto-provisioning with its NodePool's too.
+POOL_VMS_QUERY = """computeresources
+| where type =~ 'microsoft.compute/virtualmachinescalesets/virtualmachines'
+| union (resources | where type =~ 'microsoft.compute/virtualmachines')
+| where resourceGroup =~ {group} and isnotempty(tags['aks-managed-poolName'])
+| project id, size = tostring(properties.hardwareProfile.vmSize),
+    power = tostring(properties.extended.instanceView.powerState.code),
+    state = tostring(properties.provisioningState), created = tostring(properties.timeCreated),
+    priority = tostring(properties.priority),
+    pool = tostring(tags['aks-managed-poolName']), nodePool = tostring(tags['karpenter.sh_nodepool'])
 | order by id asc"""
 # The id of a Uniform scale set's VM holds its set's, with this; a Flexible set's VM is a VM of its own.
 UNIFORM_SET = "/virtualmachinescalesets/"
@@ -270,8 +288,16 @@ class AccessProfile:
 
 
 @dataclass(frozen=True)
+class AksSku:
+    """What a cluster is sold as: its name, Base or Automatic, and its pricing tier, such as Free; "" when not given."""
+
+    name: str
+    tier: str
+
+
+@dataclass(frozen=True)
 class AksCluster:
-    """One AKS cluster's record: what says how it is read. Its pools come from its machines."""
+    """One AKS cluster's record: what says how it is read, and what it pays. Its pools come from its machines."""
 
     subscription: str
     name: str
@@ -283,8 +309,26 @@ class AksCluster:
     access: Optional[AccessProfile]
     # aadProfile is set, so users sign in through Entra ID.
     entra_id: bool
-    # It is sold as AKS Automatic, which charges for each vCPU of its machines too.
-    automatic: bool
+    tags: Mapping[str, str]
+    sku: AksSku
+    # Such as KubernetesOfficial or AKSLongTermSupport; "" when not given.
+    support_plan: str
+    # How many machines its pools have, without those of node auto-provisioning, which its record doesn't count.
+    machines: int
+    # Its provisioningState and each of its pools', such as Succeeded; "" for one that isn't given.
+    states: Tuple[str, ...]
+    # The resource group its machines are in; "" when not given.
+    node_group: str
+    # Its pools that keep stopped machines, which they may start again: those they don't need (scaleDownMode), or those
+    # on spot that Azure took back (scaleSetEvictionPolicy).
+    stopping_pools: FrozenSet[str]
+    # Its pools on spot. Azure gives a scale set's priority, but not its instances'.
+    spot_pools: FrozenSet[str]
+
+    @property
+    def automatic(self) -> bool:
+        """Tell whether it is sold as AKS Automatic, which charges for each vCPU of its machines too."""
+        return self.sku.name == AUTOMATIC
 
 
 @dataclass(frozen=True)
@@ -459,6 +503,24 @@ class Changes:
     changed: FrozenSet[str]
     # The disks among them that a VM let go.
     detached: FrozenSet[str]
+
+
+@dataclass(frozen=True)
+class PoolVm:
+    """A VM of an AKS cluster's pools: an instance of a scale set, or a VM of its own."""
+
+    id: str
+    size: str
+    # Such as PowerState/running; "" when Azure doesn't report it.
+    power: str
+    # Its provisioningState, such as Succeeded or Deleting.
+    state: str
+    # When it was created, in UTC.
+    created: str
+    # Spot for a VM of its own on spot; "" for a scale set's instance, whose pool says whether it is on spot.
+    priority: str
+    # Its pool, or the NodePool of node auto-provisioning it was made for.
+    pool: str
 
 
 @dataclass(frozen=True)
@@ -727,6 +789,7 @@ class AzureCli:
         self._set_vms: Memo[Tuple[str, ...], Listed[VmRecord]] = Memo(self._read_set_vms)
         self._disks: Memo[Tuple[str, ...], Listed[DiskRecord]] = Memo(self._read_disks)
         self._groups: Memo[Tuple[str, ...], List[ManagedGroup]] = Memo(self._read_groups)
+        self._containers: Memo[Tuple[str, ...], List[Container]] = Memo(self._read_containers)
         self._changes: Memo[Tuple[str, ...], Changes] = Memo(self._read_changes)
         self._skus: Memo[Tuple[str, str], RegionSkus] = Memo(self._read_skus)
         self._os_disks: Memo[Tuple[str, ...], Mapping[str, OsDisk]] = Memo(self._read_os_disks)
@@ -859,10 +922,6 @@ class AzureCli:
         """Read the resource groups of the subscriptions that another Azure resource manages; read once per run."""
         return self._groups.get(tuple(subscriptions))
 
-    def containers(self, subscriptions: Sequence[str]) -> List[Container]:
-        """Read the subscriptions and their resource groups, with their tags; one that can't be read is left out."""
-        return list(listed(self._graph(CONTAINERS_QUERY, subscriptions), _container).read)
-
     def os_disks(self, subscriptions: Tuple[str, ...]) -> Mapping[str, OsDisk]:
         """Read the own disk of each machine of the subscriptions, by the machine's id in lowercase; read once per run.
 
@@ -887,6 +946,18 @@ class AzureCli:
             return False
         plan = Record(answer, "Microsoft.Security/pricings").record("properties")
         return plan.text("pricingTier") == PLAN_ON and plan.text("freeTrialRemainingTime") == NO_TRIAL
+
+    def containers(self, subscriptions: Sequence[str]) -> List[Container]:
+        """Read the subscriptions and their resource groups, with their tags; read once per run.
+
+        One that can't be read is left out.
+        """
+        return self._containers.get(tuple(subscriptions))
+
+    def pool_vms(self, subscription: str, group: str) -> List[PoolVm]:
+        """Read the VMs of an AKS cluster's pools, in its node resource group; one that can't be read is left out."""
+        query = POOL_VMS_QUERY.format(group=json.dumps(group))
+        return list(listed(self._graph(query, [subscription]), _pool_vm).read)
 
     def run_shell_script(self, vm: str, script: str) -> str:
         """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""
@@ -971,6 +1042,10 @@ class AzureCli:
         """Read the managed resource groups of the subscriptions."""
         rows = self._graph(MANAGED_GROUPS_QUERY, subscriptions)
         return [ManagedGroup(row.text("subscriptionId"), row.text("name"), row.text("managedBy")) for row in rows]
+
+    def _read_containers(self, subscriptions: Tuple[str, ...]) -> List[Container]:
+        """Read the subscriptions and their resource groups, each row apart."""
+        return list(listed(self._graph(CONTAINERS_QUERY, subscriptions), _container).read)
 
     def _read_changes(self, subscriptions: Tuple[str, ...]) -> Changes:
         """Read what changed in the subscriptions: a disk with an earlier owner was detached from it."""
@@ -1111,7 +1186,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
     """Read one record of az aks list."""
     access = record.optional_record("apiServerAccessProfile")
     state = record.optional_record("powerState")
-    sku = record.optional_record("sku")
+    pools = record.known_records("agentPoolProfiles")
     return AksCluster(
         subscription=subscription,
         name=record.text("name"),
@@ -1120,7 +1195,37 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         power=None if state is None else state.optional_text("code"),
         access=None if access is None else _access(access),
         entra_id=record.optional_record("aadProfile") is not None,
-        automatic=sku is not None and sku.optional_text("name") == AUTOMATIC,
+        tags=record.known_texts("tags"),
+        sku=_aks_sku(record.known_record("sku")),
+        support_plan=record.known_text("supportPlan"),
+        machines=sum(pool.known_integer("count") for pool in pools),
+        states=tuple(each.known_text("provisioningState") for each in (record, *pools)),
+        node_group=record.known_text("nodeResourceGroup"),
+        stopping_pools=frozenset(pool.known_text("name") for pool in pools if _keeps_stopped(pool)),
+        spot_pools=frozenset(pool.known_text("name") for pool in pools if pool.known_text("scaleSetPriority") == SPOT),
+    )
+
+
+def _aks_sku(record: Record) -> AksSku:
+    """Read a cluster's SKU."""
+    return AksSku(record.known_text("name"), record.known_text("tier"))
+
+
+def _keeps_stopped(pool: Record) -> bool:
+    """Tell whether an AKS pool keeps machines it doesn't run, stopped."""
+    return any(pool.known_text(setting) == STOPS for setting in STOP_SETTINGS)
+
+
+def _pool_vm(row: Record) -> PoolVm:
+    """Read one VM row of an AKS cluster's pools."""
+    return PoolVm(
+        id=row.text("id"),
+        size=row.text("size"),
+        power=row.text("power"),
+        state=row.text("state"),
+        created=row.text("created"),
+        priority=row.text("priority"),
+        pool=row.text("nodePool") or row.text("pool"),
     )
 
 

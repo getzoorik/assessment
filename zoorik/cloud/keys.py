@@ -48,3 +48,22 @@ SPOT_LABELS = {
 HELD_TAINTS = frozenset({"ToBeDeletedByClusterAutoscaler", "DeletionCandidateOfClusterAutoscaler"})
 # What has a bill of its own on each cloud.
 BILLED = {AZURE: "subscription", AWS: "AWS account"}
+# The namespaces that Kubernetes and the clouds' own add-ons run in, on either cloud.
+PLATFORM_NAMESPACES = frozenset(
+    {
+        "kube-system",
+        "kube-public",
+        "kube-node-lease",
+        "gatekeeper-system",
+        "calico-system",
+        "calico-apiserver",
+        "tigera-operator",
+        "app-routing-system",
+        "aks-command",
+        "aks-istio-system",
+        "aks-istio-ingress",
+        "aks-istio-egress",
+        "amazon-guardduty",
+        "amazon-cloudwatch",
+    }
+)

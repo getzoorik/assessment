@@ -56,8 +56,9 @@ zoorik/
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
-                   Prices API), machines.py, fees.py (the fees a machine pays), disks.py, azure_disks.py, aws_ebs.py,
-                   disk_limits.py and billed.py (prices by the name a bill gives what it charges for)
+                   Prices API), machines.py, fees.py (the fees a machine pays), cluster_fees.py (those a cluster pays),
+                   disks.py, azure_disks.py, aws_ebs.py, disk_limits.py and billed.py (prices by the name a bill gives
+                   what it charges for)
   kubernetes/      the Kubernetes part: discovery.py (which clusters, and how each is read), collect.py (pools,
                    machines and pods), one_pool.py (the cluster as one big pool), placement.py (where a pod may run),
                    packing.py, catalogue.py (the machine types a region offers), allocatable.py (what a type a pool
@@ -65,7 +66,9 @@ zoorik/
                    extras.py, azure_extras.py and aws_extras.py (what a machine costs besides its price),
                    autoscalers.py (who sets an autoscaler's minimum), shares.py, model.py, assessment.py and steps/
                    (the saving steps, in order, and part_search.py, the search for the cheapest mix of machine
-                   types)
+                   types); facts.py, azure_facts.py and aws_facts.py (what a cluster pays for itself), fees.py (the
+                   fees it could do without), and unjoined.py, azure_unjoined.py and aws_unjoined.py (machines with no
+                   node, clusters with no apps)
   metrics/         what VMs and their disks did in the last 14 days: model.py, azure.py and aws.py
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
                    pools.py, model.py and assessment.py
@@ -150,6 +153,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `MachinePrices`: a machine type's hourly list price, and what a 1-year commitment lowers it to | `zoorik/pricing/machines.py` |
 | `MachineCatalogue`: the machine types a region offers | `zoorik/kubernetes/catalogue.py` |
 | `ExtraReader`: what a machine costs besides its price | `zoorik/kubernetes/extras.py` |
+| `PoolMachines`: a cluster's machines with no node | `zoorik/kubernetes/unjoined.py` |
 | `VmInventory`: the VMs and their data disks | `zoorik/disks/assessment.py` |
 | `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |
 | `AccountInventory`: the account's disks and VMs | `zoorik/account/model.py` |

@@ -90,8 +90,9 @@ class Record:
     """One JSON object of an answer, read field by field.
 
     A required field that is missing or null, or any field of another type, raises UnexpectedResponse naming its path.
-    A number past 64 bits is of another type.
-    An optional field, one the API documents as left out or sent as null when it doesn't apply, reads as None.
+    A number past 64 bits is of another type. An optional field, one the API documents as left out or sent as null when
+    it doesn't apply, reads as None. A known field, one the record is read without, reads as empty when it is missing,
+    null or of another type.
     """
 
     def __init__(self, value: object, path: str) -> None:
@@ -113,7 +114,7 @@ class Record:
         raise self._wrong(key, "a text")
 
     def known_text(self, key: str) -> str:
-        """Read a text that names a record that can't be read; "" when it gives none."""
+        """Read a known text; "" when the record gives none."""
         value = self._fields.get(key)
         return value if isinstance(value, str) else ""
 
@@ -182,6 +183,22 @@ class Record:
     def numbers(self, key: str) -> List[float]:
         """Read a required list of numbers."""
         return numbers_of(self._present(key, self._fields.get(key)), f"{self.path}.{key}")
+
+    def known_integer(self, key: str) -> int:
+        """Read a known whole number; 0 when the record gives none."""
+        value = self._fields.get(key)
+        return value if isinstance(value, int) and _is_number(value) else 0
+
+    def known_record(self, key: str) -> "Record":
+        """Read a known object; an empty one when the record gives none."""
+        value = self._fields.get(key)
+        return Record(value if isinstance(value, dict) else {}, f"{self.path}.{key}")
+
+    def known_records(self, key: str) -> List["Record"]:
+        """Read the objects of a known list, leaving out anything else; none when the record gives no list."""
+        value = self._fields.get(key)
+        items = value if isinstance(value, list) else []
+        return [Record(item, f"{self.path}.{key}") for item in items if isinstance(item, dict)]
 
     def keyed_records(self, key: str) -> List["Record"]:
         """Read a required object whose values are objects under ids, as the AWS Price List's terms are."""

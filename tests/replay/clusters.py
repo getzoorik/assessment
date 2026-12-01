@@ -15,7 +15,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Union
 from tests.replay.recording import Call
 from tests.replay.redact import narrow_pod_items
 from tests.replay.scenarios import az_call, call
-from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster
+from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster, AksSku
 from zoorik.cloud.fields import Record
 from zoorik.kubectl.api import PAGE_SIZE, Scaling, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
@@ -45,7 +45,14 @@ AKS = AksCluster(
     power="Running",
     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=None),
     entra_id=False,
-    automatic=False,
+    tags={},
+    sku=AksSku("Base", "Free"),
+    support_plan="KubernetesOfficial",
+    machines=1,
+    states=("Succeeded", "Succeeded"),
+    node_group="nodes-one",
+    stopping_pools=frozenset(),
+    spot_pools=frozenset(),
 )
 # The API server adds these to every pod that doesn't tolerate the two taints itself.
 DEFAULT_TOLERATIONS = [

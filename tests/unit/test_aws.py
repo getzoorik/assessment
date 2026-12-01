@@ -7,10 +7,12 @@ from datetime import datetime, timezone
 from typing import Dict, List, Sequence
 from unittest import mock
 
+from tests.replay.recording import Call
 from tests.unit.bills import COMPUTE, DAYS, cost_and_usage, cost_month
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from tests.unit.ec2 import NO_FACTS, NO_TYPE_FACTS
 from zoorik.cloud.aws import (
+    DATABASE_SIZE,
     EC2_PRICES,
     INSTANCE_TYPES_TIMEOUT,
     PRICE_LIST_TIMEOUT,
@@ -36,6 +38,7 @@ from zoorik.cloud.fields import Listed
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, CommandFailed, NotSignedIn, UnexpectedResponse
 
+EU = "eu-west-1"
 SIGNED_OUT = 'Unable to locate credentials. You can configure credentials by running "aws configure".'
 IDENTITY = aws("sts", "get-caller-identity", "--region", "us-east-1")
 REGIONS = aws("ec2", "describe-regions", "--query", "Regions[].RegionName", "--region", "us-east-1")
@@ -79,6 +82,18 @@ def instance(instance_id: str, **changes: object) -> Dict[str, object]:
     }
     record.update(changes)
     return record
+
+
+def database_figures(dimensions: Sequence[str], *results: Dict[str, object]) -> Call:
+    """Make the read of the hourly sizes of cluster-one's database, over a day, from its series by these dimensions."""
+    queries = ",".join(
+        f'{{"Id":"m{index}","MetricStat":{{"Metric":{{"Namespace":"AWS/EKS","MetricName":"{DATABASE_SIZE}",'
+        f'"Dimensions":[{{"Name":"{name}","Value":"cluster-one"}}]}},"Period":3600,"Stat":"Maximum"}}}}'
+        for index, name in enumerate(dimensions)
+    )
+    argv = ["cloudwatch", "get-metric-data", "--start-time", "2026-01-04T09:00:00Z"]
+    argv += ["--end-time", "2026-01-05T09:00:00Z", "--metric-data-queries", f"[{queries}]", "--region", EU]
+    return answer(aws(*argv), {"MetricDataResults": list(results)})
 
 
 def instance_type(name: str) -> Dict[str, object]:
@@ -152,27 +167,103 @@ class EksTest(CloudTestCase):
         self.assertEqual(len(runner.runs), 1)
 
     def test_a_cluster_record_is_read(self) -> None:
-        """The cluster's status and whether its API server answers from the internet come from its record."""
+        """Its status, whether its API server answers from the internet, and what it pays come from its record."""
         record: Dict[str, object] = {
             "name": "cluster-one",
             "status": "ACTIVE",
-            "version": "1.31",
+            "version": "1.33",
             "resourcesVpcConfig": {"endpointPublicAccess": False, "endpointPrivateAccess": True},
+            "upgradePolicy": {"supportType": "EXTENDED"},
+            "controlPlaneScalingConfig": {"tier": "tier-2xl"},
+            "tags": {"env": "dev"},
         }
-        self.assertEqual(self.cluster(record), EksCluster("eu-west-1", "cluster-one", "ACTIVE", public_endpoint=False))
+        self.assertEqual(
+            self.cluster(record),
+            EksCluster(
+                region="eu-west-1",
+                name="cluster-one",
+                status="ACTIVE",
+                public_endpoint=False,
+                version="1.33",
+                support="EXTENDED",
+                tier="tier-2xl",
+                tags={"env": "dev"},
+            ),
+        )
 
-    def test_a_cluster_whose_record_says_nothing_of_its_endpoint_is_read(self) -> None:
-        """Nothing, or network settings that leave it out, say neither public nor private."""
-        records: Sequence[Dict[str, object]] = ({}, {"resourcesVpcConfig": {}})
-        for network in records:
-            with self.subTest(network):
-                found = self.cluster({"status": "ACTIVE", **network})
-                self.assertEqual(found, EksCluster("eu-west-1", "cluster-one", "ACTIVE", public_endpoint=None))
+    def test_a_cluster_whose_record_gives_only_its_status_is_read(self) -> None:
+        """It says neither public nor private, and nothing of its support; its control plane is the standard one.
+
+        A field of what it pays that is of another type says nothing either.
+        """
+        records: Sequence[Dict[str, object]] = (
+            {},
+            {"resourcesVpcConfig": {}, "upgradePolicy": {}, "controlPlaneScalingConfig": {}, "tags": None},
+            {"version": 1.33, "upgradePolicy": [], "controlPlaneScalingConfig": "tier-xl", "tags": []},
+            {"upgradePolicy": {"supportType": 1}, "controlPlaneScalingConfig": {"tier": ["tier-xl"]}},
+        )
+        for record in records:
+            with self.subTest(record):
+                found = self.cluster({"status": "ACTIVE", **record})
+                self.assertEqual(found, EksCluster("eu-west-1", "cluster-one", "ACTIVE", None, "", "", "standard", {}))
 
     def test_a_cluster_record_without_its_status_is_unexpected(self) -> None:
         """The run can't tell whether the cluster can be read."""
         with self.assertRaisesRegex(UnexpectedResponse, r"cluster\.status is missing"):
             self.cluster({"name": "cluster-one", "version": "1.31"})
+
+    def test_the_support_of_each_version_is_read_once_per_region(self) -> None:
+        """A region's versions are listed once; one that can't be read leaves out only itself."""
+        argv = aws("eks", "describe-cluster-versions", "--region", "eu-west-1")
+        versions = [
+            {"clusterVersion": "1.35", "status": "standard-support", "versionStatus": "STANDARD_SUPPORT"},
+            {"clusterVersion": "1.34", "status": "standard-support"},
+            {"clusterVersion": "1.33", "status": "extended-support", "versionStatus": "EXTENDED_SUPPORT"},
+        ]
+        host, runner = self.host([answer(argv, {"clusterVersions": versions})])
+        cli = AwsCli(host, StartedCommands())
+        for _ in range(2):
+            found = cli.cluster_versions("eu-west-1")
+            self.assertEqual(found, {"1.35": "STANDARD_SUPPORT", "1.33": "EXTENDED_SUPPORT"})
+        self.assertEqual(len(runner.runs), 1)
+
+    def database_sizes(self, series: List[object], *calls: Call) -> List[float]:
+        """Read the hourly sizes of cluster-one's database, whose metric is kept as series, over a day."""
+        argv = aws(
+            "cloudwatch", "list-metrics", "--namespace", "AWS/EKS", "--metric-name", DATABASE_SIZE, "--region", EU
+        )
+        named = {"Namespace": "AWS/EKS", "MetricName": DATABASE_SIZE}
+        host, _ = self.host([answer(argv, {"Metrics": [{**named, "Dimensions": each} for each in series]}), *calls])
+        window = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
+        return AwsCli(host, StartedCommands()).database_sizes(EU, "cluster-one", window)
+
+    def test_the_database_size_is_read_from_the_clusters_own_series(self) -> None:
+        """Its series are those whose only dimension holds the cluster's name, whatever that dimension is called."""
+        series: List[object] = [
+            [{"Name": "ClusterName", "Value": "cluster-two"}],
+            [{"Name": "ClusterName", "Value": "cluster-one"}],
+            [{"Name": "ClusterName", "Value": "cluster-one"}, {"Name": "Member", "Value": "a"}],
+            [],
+            [{"Name": "Cluster", "Value": "cluster-one"}],
+        ]
+        sizes = database_figures(
+            ("ClusterName", "Cluster"),
+            {"Id": "m0", "Timestamps": ["t1", "t2"], "Values": [7e9, 6_500_000_000], "StatusCode": "Complete"},
+            {"Id": "m1", "Timestamps": [], "Values": [], "StatusCode": "Complete"},
+        )
+        self.assertEqual(self.database_sizes(series, sizes), [7_000_000_000.0, 6_500_000_000.0])
+
+    def test_a_database_size_that_cannot_be_read_is_none(self) -> None:
+        """It isn't taken for a database that holds nothing."""
+        failed = database_figures(
+            ("Cluster",), {"Id": "m0", "Timestamps": [], "Values": [], "StatusCode": "InternalError"}
+        )
+        with self.assertRaisesRegex(CommandFailed, r"^CloudWatch gave no figures \(InternalError\)$"):
+            self.database_sizes([[{"Name": "Cluster", "Value": "cluster-one"}]], failed)
+
+    def test_a_cluster_with_no_series_has_no_database_size(self) -> None:
+        """Nothing more is asked for it."""
+        self.assertEqual(self.database_sizes([[{"Name": "ClusterName", "Value": "cluster-two"}]]), [])
 
     def test_the_kubeconfig_goes_to_the_clusters_own_file(self) -> None:
         """update-kubeconfig writes the cluster's kubeconfig in the temporary folder."""
@@ -378,6 +469,48 @@ class Ec2Test(CloudTestCase):
             AwsCli(host, StartedCommands()).auto_scaling_groups("eu-west-1"),
             {"web": web, "jobs": replace(web, name="jobs", mixed=True)},
         )
+
+    def test_the_running_instances_of_pools_are_read(self) -> None:
+        """Only they are asked for, by the tags of what started them; a record that can't be read is left out."""
+        argv = aws(
+            "ec2",
+            "describe-instances",
+            "--filters",
+            "Name=instance-state-name,Values=running",
+            "Name=tag-key,Values=eks:nodegroup-name,karpenter.sh/nodepool,eks:kubernetes-node-pool-name,"
+            "aws:autoscaling:groupName",
+            "--region",
+            EU,
+        )
+        tags = [{"Key": "eks:nodegroup-name", "Value": "apps"}, {"Key": "team"}]
+        launched = "2026-01-05T08:00:00+00:00"
+        records = [
+            instance("i-one", Tags=tags, LaunchTime=launched, InstanceLifecycle="spot"),
+            instance("i-two", Tags=tags, InstanceType=None),
+            instance("i-three", Tags=tags, LaunchTime=launched, InstanceType="m5.xlarge"),
+        ]
+        reservations = [{"Instances": records[:2]}, {"OwnerId": "none"}, {"Instances": records[2:]}]
+        host, _ = self.host([answer(argv, {"Reservations": reservations})])
+        found = AwsCli(host, StartedCommands()).pool_instances(EU)
+        self.assertEqual([each.id for each in found], ["i-one", "i-three"])
+        for each in found:
+            self.assertEqual(each.tags, {"eks:nodegroup-name": "apps", "team": ""})
+            self.assertEqual(each.facts.launched, launched)
+
+    def test_the_instances_auto_scaling_groups_have_in_service_are_named(self) -> None:
+        """Those in a warm pool, starting, set aside or leaving aren't in service; a record that can't be read isn't."""
+        states = ("InService", "Warmed:Running", "Pending:Wait", "Standby", "Terminating:Wait")
+        members: List[Dict[str, object]] = [
+            {"InstanceId": f"i-{index}", "LifecycleState": state} for index, state in enumerate(states)
+        ]
+        groups = [
+            {"AutoScalingGroupName": "asg-one", "Instances": [*members, {"InstanceId": "i-odd"}]},
+            {"AutoScalingGroupName": "asg-two"},
+            {"AutoScalingGroupName": "asg-three", "Instances": [{"InstanceId": "i-9", "LifecycleState": "InService"}]},
+        ]
+        argv = aws("autoscaling", "describe-auto-scaling-groups", "--region", EU)
+        host, _ = self.host([answer(argv, {"AutoScalingGroups": groups})])
+        self.assertEqual(AwsCli(host, StartedCommands()).in_service(EU), {"i-0", "i-9"})
 
     def test_instances_are_read_once_per_region(self) -> None:
         """Both parts ask for a region's instances, and the region is read once."""

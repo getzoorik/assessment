@@ -20,6 +20,7 @@ from zoorik.cloud.azure import (
     INSTANCE,
     MANAGED_GROUPS_QUERY,
     OS_DISK_QUERY,
+    POOL_VMS_QUERY,
     RUN_COMMAND_TIMEOUT,
     SCALE_SET_QUERY,
     SET_VM_QUERY,
@@ -28,6 +29,7 @@ from zoorik.cloud.azure import (
     VM_QUERY,
     AccessProfile,
     AksCluster,
+    AksSku,
     AzureCli,
     AzureCost,
     Changes,
@@ -41,6 +43,7 @@ from zoorik.cloud.azure import (
     MetricSeries,
     OsDisk,
     OtherDirectory,
+    PoolVm,
     ResourceMetrics,
     ScaleSet,
     Subscription,
@@ -156,7 +159,7 @@ def disk_row(disk: str, **changes: object) -> Dict[str, object]:
 
 # The pools of a cluster with node auto-provisioning, as az aks list gives them: two of scale sets, one of them empty,
 # and the one AKS keeps for the machines it provisions, which has no count, size or max pods.
-NAP_POOLS = [
+NAP_POOLS: List[Dict[str, object]] = [
     {
         "name": "system",
         "type": "VirtualMachineScaleSets",
@@ -205,6 +208,11 @@ def cluster(**changes: object) -> Dict[str, object]:
         "apiServerAccessProfile": {"enablePrivateCluster": True, "disableRunCommand": False},
         "aadProfile": {"managed": True},
         "agentPoolProfiles": NAP_POOLS[:2],
+        "provisioningState": "Succeeded",
+        "nodeResourceGroup": "nodes-one",
+        "sku": {"name": "Base", "tier": "Standard"},
+        "supportPlan": "KubernetesOfficial",
+        "tags": {"env": "dev"},
     }
     record.update(changes)
     return record
@@ -363,10 +371,75 @@ class ClusterTest(CloudTestCase):
                     power="Running",
                     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=False),
                     entra_id=True,
-                    automatic=False,
+                    tags={"env": "dev"},
+                    sku=AksSku("Base", "Standard"),
+                    support_plan="KubernetesOfficial",
+                    machines=1,
+                    states=("Succeeded", "Succeeded", "Succeeded"),
+                    node_group="nodes-one",
+                    stopping_pools=frozenset(),
+                    spot_pools=frozenset(),
                 )
             ],
         )
+
+    def test_what_a_cluster_pays_for_may_be_left_out(self) -> None:
+        """Every field of it is optional: without it the record still reads, and says nothing of what it pays."""
+        bare = cluster(sku=None, supportPlan=None, tags=None, provisioningState=None, agentPoolProfiles=None)
+        empty = cluster(sku={}, agentPoolProfiles=[{"name": "odd"}], tags={"env": None, "team": "one"})
+        found = self.read(bare, without(empty, "provisioningState"))
+        self.assertEqual([each.sku for each in found], [AksSku("", "")] * 2)
+        self.assertEqual([each.support_plan for each in found], ["", "KubernetesOfficial"])
+        self.assertEqual([each.machines for each in found], [0, 0])
+        self.assertEqual([each.states for each in found], [("",), ("", "")])
+        self.assertEqual([each.tags for each in found], [{}, {"team": "one"}])
+        self.assertEqual([each.node_group for each in found], ["nodes-one"] * 2)
+        (unnamed,) = self.read(without(cluster(), "nodeResourceGroup"))
+        self.assertEqual(unnamed.node_group, "")
+
+    def test_what_a_cluster_pays_for_never_hides_the_cluster(self) -> None:
+        """A field of it of another type says nothing, and so does a pool that isn't one; the cluster still reads."""
+        for odd in (True, 3, "odd", ["odd"], {"name": ["odd"], "tier": 1}):
+            fields = ("sku", "provisioningState", "nodeResourceGroup", "supportPlan", "agentPoolProfiles", "tags")
+            with self.subTest(odd):
+                self.read(cluster(**{field: odd for field in fields}))
+                self.read(cluster(agentPoolProfiles=[odd, {key: odd for key in NAP_POOLS[0]}]))
+        pools = [{"name": "one", "count": "3", "provisioningState": 1, "scaleDownMode": []}, None, NAP_POOLS[0]]
+        (found,) = self.read(cluster(agentPoolProfiles=pools, sku=[], supportPlan=1))
+        self.assertEqual((found.machines, found.states), (1, ("Succeeded", "", "Succeeded")))
+        self.assertEqual((found.sku, found.support_plan, found.stopping_pools), (AksSku("", ""), "", frozenset()))
+
+    def test_the_machines_of_every_pool_are_added(self) -> None:
+        """1 and 4 machines are 5; the pool of node auto-provisioning gives no count."""
+        pools = [NAP_POOLS[0], {**NAP_POOLS[1], "count": 4}, NAP_POOLS[2]]
+        self.assertEqual(self.read(cluster(agentPoolProfiles=pools))[0].machines, 5)
+
+    def test_each_pools_state_is_read(self) -> None:
+        """The cluster's state comes first, then each pool's, so a change of one pool alone shows."""
+        pools = [NAP_POOLS[0], {**NAP_POOLS[1], "provisioningState": "Upgrading"}]
+        states = self.read(cluster(agentPoolProfiles=pools))[0].states
+        self.assertEqual(states, ("Succeeded", "Succeeded", "Upgrading"))
+
+    def test_the_pools_that_keep_stopped_machines_are_read(self) -> None:
+        """One stops the machines it doesn't need, one the spot machines Azure takes back; the third deletes both."""
+        settings: List[Dict[str, object]] = [
+            {"name": "one", "scaleDownMode": "Deallocate", "scaleSetEvictionPolicy": None},
+            {"name": "two", "scaleDownMode": "Delete", "scaleSetEvictionPolicy": "Deallocate"},
+            {"name": "three", "scaleDownMode": "Delete", "scaleSetEvictionPolicy": "Delete"},
+        ]
+        (found,) = self.read(cluster(agentPoolProfiles=settings))
+        self.assertEqual(found.stopping_pools, {"one", "two"})
+
+    def test_the_pools_on_spot_are_read(self) -> None:
+        """A pool on spot says so; one whose priority is Regular, or isn't given, is not."""
+        settings: List[Dict[str, object]] = [
+            {"name": "one", "scaleSetPriority": "Spot"},
+            {"name": "two", "scaleSetPriority": "Regular"},
+            {"name": "three", "scaleSetPriority": None},
+            {"name": "four", "scaleSetPriority": ["Spot"]},
+        ]
+        (found,) = self.read(cluster(agentPoolProfiles=settings))
+        self.assertEqual(found.spot_pools, {"one"})
 
     def test_a_public_cluster_has_no_access_profile(self) -> None:
         """apiServerAccessProfile, null or left out on a public cluster with no access settings, reads as None."""
@@ -742,7 +815,7 @@ class ResourceGraphTest(CloudTestCase):
         self.assertEqual(AzureCli(host, StartedCommands()).autoscaled(("sub-one",)), {"/sets/on", "/sets/unset"})
 
     def test_subscriptions_and_resource_groups_are_read_with_their_tags(self) -> None:
-        """A resource group by its type, in either case; one that can't be read is left out."""
+        """A resource group by its type, in either case; one that can't be read is left out. They are read once."""
         subscription = {
             "type": "microsoft.resources/subscriptions",
             "subscriptionId": "sub-one",
@@ -759,13 +832,12 @@ class ResourceGraphTest(CloudTestCase):
         }
         rows = [subscription, group, {**group, "name": None}]
         host, _ = self.host([graph_call(CONTAINERS_QUERY, ["sub-one"], {"data": rows})])
-        self.assertEqual(
-            AzureCli(host, StartedCommands()).containers(("sub-one",)),
-            [
-                Container("sub-one", False, "Alpha", {"env": "prod"}, "MSDNDevTest_2014-09-01"),
-                Container("sub-one", True, "group-one", {}, ""),
-            ],
-        )
+        cli = AzureCli(host, StartedCommands())
+        expected = [
+            Container("sub-one", False, "Alpha", {"env": "prod"}, "MSDNDevTest_2014-09-01"),
+            Container("sub-one", True, "group-one", {}, ""),
+        ]
+        self.assertEqual([cli.containers(each) for each in (("sub-one",), ["sub-one"])], [expected, expected])
 
     def test_a_vm_row_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """The second of three rows has a data disk without its LUN: the first and the third are read."""
@@ -830,6 +902,44 @@ class ResourceGraphTest(CloudTestCase):
         }
         self.assertEqual([cli.os_disks(("sub-one", "sub-two")) for _ in range(2)], [expected, expected])
         self.assertEqual(len(runner.runs), 1)
+
+    def test_a_clusters_pool_vms_are_read_from_its_node_group(self) -> None:
+        """One of a scale set has its pool's name, one of node auto-provisioning its NodePool's; an odd row is left out.
+
+        The query names the group as a quoted text, whichever characters it holds.
+        """
+        row: Dict[str, object] = {
+            "id": "/subscriptions/sub-one/x/vmss/virtualMachines/0",
+            "size": "Standard_D4s_v5",
+            "power": "PowerState/running",
+            "state": "Succeeded",
+            "created": "2026-01-05T08:00:00.4026012Z",
+            "priority": "Spot",
+            "pool": "batch",
+            "nodePool": "",
+        }
+        provisioned = {**row, "id": "/subscriptions/sub-one/x/vm", "priority": "", "nodePool": "default", "power": ""}
+        query = POOL_VMS_QUERY.replace("{group}", '"nodes \\"(one)"')
+        own = '| where resourceGroup =~ "nodes \\"(one)" and isnotempty(tags[\'aks-managed-poolName\'])\n'
+        self.assertIn(own, query)
+        call = graph_call(query, ["sub-one"], {"data": [row, without(row, "state"), provisioned]})
+        host, _ = self.host([call])
+        created = "2026-01-05T08:00:00.4026012Z"
+        self.assertEqual(
+            AzureCli(host, StartedCommands()).pool_vms("sub-one", 'nodes "(one)'),
+            [
+                PoolVm(
+                    "/subscriptions/sub-one/x/vmss/virtualMachines/0",
+                    "Standard_D4s_v5",
+                    "PowerState/running",
+                    "Succeeded",
+                    created,
+                    "Spot",
+                    "batch",
+                ),
+                PoolVm("/subscriptions/sub-one/x/vm", "Standard_D4s_v5", "", "Succeeded", created, "", "default"),
+            ],
+        )
 
     def test_disks_and_managed_groups_are_read(self) -> None:
         """Once each: a disk's performance figures are None where it has none; managed groups name their manager."""

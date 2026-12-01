@@ -89,6 +89,14 @@ METRICS_A_CALL = 100
 QUERIES_LENGTH = 24_000
 # How CloudWatch says it couldn't read a series.
 SERIES_FAILED = ("InternalError", "Forbidden")
+# The control plane that every EKS cluster has unless a larger one was asked for.
+STANDARD_TIER = "standard"
+# Where EKS keeps the metrics of its control planes, and the one of what their database (etcd) holds.
+EKS_METRICS = "AWS/EKS"
+DATABASE_SIZE = "etcd_mvcc_db_total_size_in_use_in_bytes"
+RUNNING_ONLY = "Name=instance-state-name,Values=running"
+# The state of an Auto Scaling group's instance that is at work, not waiting in its warm pool, starting or leaving.
+IN_SERVICE = "InService"
 # The term of a 1-year commitment with nothing paid upfront, as the Price List names it.
 ONE_YEAR_TERM = {"LeaseContractLength": "1yr", "OfferingClass": "standard", "PurchaseOption": "No Upfront"}
 # What a bill's figures are, with the payments of its commitments spread over what they cover.
@@ -104,6 +112,9 @@ CLUSTER_TAG = "kubernetes.io/cluster/"
 NAME_TAG = "Name"
 # EC2 tags an Auto Scaling group's instances with its name.
 GROUP_TAG = "aws:autoscaling:groupName"
+# What started an instance for a cluster tags it with its own name under one of these: a managed node group, Karpenter's
+# NodePool, EKS Auto Mode's, or an Auto Scaling group, which a node group's instances are in too.
+POOL_TAGS = ("eks:nodegroup-name", "karpenter.sh/nodepool", "eks:kubernetes-node-pool-name", GROUP_TAG)
 # What an instance's CpuOptions says is enabled or not, and few types have.
 PROCESSOR_FEATURES = ("AmdSevSnp", "NestedVirtualization")
 # The lists of a network interface's IPv4 addresses, and of its IPv6 ones; a block of addresses takes the room of one.
@@ -135,6 +146,13 @@ class EksCluster:
     status: str
     # resourcesVpcConfig: whether the API server answers from the internet; None where the record doesn't say.
     public_endpoint: Optional[bool]
+    # Its Kubernetes version, such as 1.33; "" when not given.
+    version: str
+    # upgradePolicy: EXTENDED when it stays on a version past standard support; "" when not given.
+    support: str
+    # controlPlaneScalingConfig: standard, or a provisioned tier such as tier-2xl; standard where it isn't set.
+    tier: str
+    tags: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -402,6 +420,7 @@ class AwsCli:
         self._volumes: Memo[str, Listed[EbsVolume]] = Memo(self._read_volumes)
         self._instance_types: Memo[str, Dict[str, InstanceType]] = Memo(self._read_instance_types)
         self._type_zones: Memo[str, Dict[str, Tuple[str, ...]]] = Memo(self._read_type_zones)
+        self._cluster_versions: Memo[str, Dict[str, str]] = Memo(self._read_cluster_versions)
 
     def scope(self) -> AwsScope:
         """Read the signed-in account and its enabled regions; a region list that can't be read fails the scope."""
@@ -428,7 +447,40 @@ class AwsCli:
             name=name,
             status=record.text("status"),
             public_endpoint=None if network is None else network.optional_flag("endpointPublicAccess"),
+            version=record.known_text("version"),
+            support=record.known_record("upgradePolicy").known_text("supportType"),
+            tier=record.known_record("controlPlaneScalingConfig").known_text("tier") or STANDARD_TIER,
+            tags=record.known_texts("tags"),
         )
+
+    def cluster_versions(self, region: str) -> Mapping[str, str]:
+        """Read the support each Kubernetes version has, such as EXTENDED_SUPPORT, in a region; read once per run."""
+        return self._cluster_versions.get(region)
+
+    def database_sizes(self, region: str, cluster: str, window: Window) -> List[float]:
+        """Read the most bytes an EKS cluster's database (etcd) held in each hour of window; none when none is kept.
+
+        The metric's series of the cluster are those whose only dimension holds the cluster's name.
+        """
+        found = self.metric_series(region, EKS_METRICS, DATABASE_SIZE)
+        own = [each for each in found if [value for _, value in each.dimensions] == [cluster]]
+        sizes: List[float] = []
+        for maxima in self.maxima(region, own, window):
+            if isinstance(maxima, AssessmentError):
+                raise maxima
+            sizes.extend(maxima.values())
+        return sizes
+
+    def pool_instances(self, region: str) -> List[Ec2Instance]:
+        """Read a region's running instances that have one of POOL_TAGS; one that can't be read is left out."""
+        tagged = f"Name=tag-key,Values={','.join(POOL_TAGS)}"
+        return list(self._describe_instances(region, ["--filters", RUNNING_ONLY, tagged]).read)
+
+    def in_service(self, region: str) -> FrozenSet[str]:
+        """Name the instances that a region's Auto Scaling groups have in service."""
+        groups = self._describe_groups(region)
+        members = listed((each for group in groups for each in group.optional_records("Instances") or ()), _member)
+        return frozenset(name for name, state in members.read if state == IN_SERVICE)
 
     def write_kubeconfig(self, region: str, cluster: str) -> str:
         """Write the cluster's kubeconfig to the run's temporary folder, and give its path."""
@@ -456,9 +508,8 @@ class AwsCli:
 
     def auto_scaling_groups(self, region: str) -> Mapping[str, AutoScalingGroup]:
         """Read the Auto Scaling groups of a region, by their names; one that can't be read is left out."""
-        answer = self._cli.read(["aws", "autoscaling", "describe-auto-scaling-groups", "--region", region])
-        groups = Record(answer, "aws autoscaling describe-auto-scaling-groups").records("AutoScalingGroups")
-        return {group.name: group for group in listed(groups, _auto_scaling_group).read}
+        groups = listed(self._describe_groups(region), _auto_scaling_group)
+        return {group.name: group for group in groups.read}
 
     def eks_node(self, region: str, instance: Ec2Instance) -> bool:
         """Tell whether an instance is an EKS cluster's node, from its tags.
@@ -634,6 +685,11 @@ class AwsCli:
         found = listed((record for records in lists.read for record in records), _instance)
         return Listed(found.read, (*lists.unreadable, *found.unreadable))
 
+    def _describe_groups(self, region: str) -> List[Record]:
+        """Read a region's Auto Scaling groups."""
+        answer = self._cli.read(["aws", "autoscaling", "describe-auto-scaling-groups", "--region", region])
+        return Record(answer, "aws autoscaling describe-auto-scaling-groups").records("AutoScalingGroups")
+
     def _read_volumes(self, region: str) -> Listed[EbsVolume]:
         """Read the EBS volumes of a region."""
         return self._describe_volumes(region, [])
@@ -658,6 +714,22 @@ class AwsCli:
         for kind, zone in listed(offers, _offering).read:
             zones.setdefault(kind, []).append(zone)
         return {kind: tuple(sorted(found)) for kind, found in zones.items()}
+
+    def _read_cluster_versions(self, region: str) -> Dict[str, str]:
+        """Read the support each Kubernetes version that EKS offers in a region has."""
+        answer = self._cli.read(["aws", "eks", "describe-cluster-versions", "--region", region])
+        found = listed(Record(answer, "aws eks describe-cluster-versions").records("clusterVersions"), _cluster_version)
+        return dict(found.read)
+
+
+def _member(record: Record) -> Tuple[str, str]:
+    """Read one instance of an Auto Scaling group: its id and its lifecycle state."""
+    return record.text("InstanceId"), record.text("LifecycleState")
+
+
+def _cluster_version(record: Record) -> Tuple[str, str]:
+    """Read one version of aws eks describe-cluster-versions: its number and its support."""
+    return record.text("clusterVersion"), record.text("versionStatus")
 
 
 def _decimal(record: Record, key: str) -> float:

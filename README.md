@@ -92,6 +92,15 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **Machine prices,** each region's list, for today's machines and the types step 4 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the lists the disk part uses, and their fees from the same two price lists.
 
+**What each cluster pays for itself:**
+- **AKS:** the cluster's tags, pricing tier, support plan, the number of machines of its pools, and whether a change is running on it, from the same `az aks list`; the tags of its resource group and its subscription, and the subscription's offer, from Azure Resource Graph;
+- **EKS:** the cluster's tags, Kubernetes version, upgrade policy and control plane tier, from `aws eks describe-cluster`; the support of each Kubernetes version, from `aws eks describe-cluster-versions`; and, only for a cluster with a provisioned control plane, 14 days of the size of its database, from CloudWatch (`etcd_mvcc_db_total_size_in_use_in_bytes`, each hour's Maximum);
+- the list price of each fee in the cluster's region, from the same price lists.
+
+**The machines of each cluster's own pools,** after its nodes:
+- **AKS:** the VMs and scale-set instances of the cluster's node resource group that carry a pool's name, from Azure Resource Graph (id, size, power state, provisioning state, when each was created, priority and pool). The node resource group, and which pools are on spot or keep stopped machines, come from the same `az aks list`;
+- **EKS:** the region's running instances that a node group, a NodePool or an Auto Scaling group started, from `aws ec2 describe-instances` (id, type, how each is bought, when it was started, and tags); and, only when one of an Auto Scaling group has no node, which instances those groups have in service, from `aws autoscaling describe-auto-scaling-groups`.
+
 ### Disks
 
 The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once. What you could save yourself is counted on every managed disk and EBS volume, those of Kubernetes volume claims too.
@@ -229,6 +238,8 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 - for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
 - for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricData`;
 - for the types of the VMs, also `ec2:DescribeInstanceTypeOfferings`, `autoscaling:DescribeAutoScalingGroups` and `cloudwatch:ListMetrics`;
+- for the clusters' fees, `eks:DescribeClusterVersions`; for a cluster with a provisioned control plane, also `cloudwatch:ListMetrics` and `cloudwatch:GetMetricData`;
+- for the machines of Auto Scaling groups that never joined their cluster, `autoscaling:DescribeAutoScalingGroups`;
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
 - an EKS access entry for the identity on each cluster.
@@ -346,6 +357,23 @@ Only Linux machines are priced. A machine whose labels don't give its type, or t
 **Usage:**
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
 - Without metrics-server there is no usage. The cluster's pods then keep today's requests, and the report says why.
+
+### What you can change on a cluster yourself
+
+No step above changes these. Each is its own row, at list prices over 730 hours a month.
+
+**Cluster fees.** The report states the assumption beside the figure: the standard or Free control plane is enough.
+- **AKS:** a non-production cluster on the Standard tier could be on the Free tier, once the cost analysis add-on, if it is on, is turned off. An Automatic cluster can't be on the Free tier, and neither can one of more than 1,000 machines. A cluster on the Premium tier is under support fees instead. A stopped cluster is under neither: Azure only lets it be started or deleted.
+- **EKS:** a cluster with a provisioned control plane could have the standard one, which its own hourly fee includes. EKS takes it back only while its database (etcd) holds at most 8 GB, so a cluster whose database was larger in the last 14 days is left out, and one whose database's size wasn't read is named.
+- A cluster is non-production when its tags or name say so, or else those of its resource group, or else those of its subscription, the nearest first, or else when its subscription has a Dev/Test offer. One that says nothing is production, and so is one that says both at the same level. A cluster on the Standard tier that says nothing itself is named when the tags of its resource group or its subscription can't be read.
+
+**Support fees.**
+- **EKS:** a cluster whose Kubernetes version is in extended support, as EKS lists its versions on the day of the run, and whose upgrade policy keeps it there, pays the extended support fee. Upgrading to a version in standard support ends it. A cluster on such a version whose policy EKS doesn't give is named.
+- **AKS:** a cluster on the Premium tier with long-term support pays the Premium tier's price less the Standard tier's, whatever its version. On a version in community support, it can leave long-term support and move to the Standard tier.
+
+**Machines that never joined, clusters with no apps.** The report states the assumption beside the figure: nobody plans to use these clusters.
+- **A machine that never joined** is a running machine of one of the cluster's own pools, node groups or Auto Scaling groups that started an hour or more ago and has no node. It counts at its own list price, without its disk. A machine in a warm pool, or in the middle of a change, isn't counted. Named instead: the machines of a cluster with a change running on it, or with a node that doesn't say which machine it is, and those of an AKS pool that keeps stopped machines, which may be starting.
+- **A cluster with no apps** runs only the platform's own pods (those of `kube-system` and of the clouds' add-ons), DaemonSets' pods and static pods. Outside the platform's namespaces it keeps no ReplicaSet or Job of a controller's, no volume claim and no HorizontalPodAutoscaler, so a Deployment at zero copies isn't taken for none. A StatefulSet at zero copies with no volume claim, and a CronJob that keeps no finished Job, leave nothing to see. It counts whole: its machines as the steps above leave them, and what it pays for itself. No other row of this section counts it. A cluster whose volume claims or HorizontalPodAutoscalers couldn't be read is named.
 
 ### Disks
 
@@ -479,7 +507,7 @@ Commitments are bought for a number of machines of a type and region, so the rep
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
-- in clusters: storage other than the machines' own disks, network, load balancers, control-plane fees and licences, AKS Automatic's fee on machines, and pods not yet placed on a machine;
+- in clusters: storage other than the machines' own disks, network, load balancers, the control-plane fees that stay, licences, AKS Automatic's fee on machines, and pods not yet placed on a machine;
 - for VMs: charges for software other than Windows, data transfer and requests;
 - for disks: what today's disks are charged for transactions, I/O requests and bursting; snapshots; instance store; unmanaged (VHD) disks; scale-set (uniform) instances.
 
