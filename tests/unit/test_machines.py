@@ -412,8 +412,22 @@ def sold_by_the_year(machine_type: str, on_demand: str, *terms: Dict[str, object
     """Make one Price List product of a machine type, with its price per hour on demand and its reserved terms."""
     found = {f"term-{index}": term for index, term in enumerate(terms)}
     regular = {"term-one": {"priceDimensions": dimensions("Hrs", on_demand)}}
-    attributes = {"attributes": {"instanceType": machine_type}}
+    attributes = {"attributes": {"instanceType": machine_type, "usagetype": f"EU-BoxUsage:{machine_type}"}}
     return json.dumps({"product": attributes, "terms": {"OnDemand": regular, "Reserved": found}})
+
+
+def on_plans(machine_type: str, *rates: Dict[str, object], operation: str = "RunInstances") -> Call:
+    """Make the call for a machine type's prices on EC2 Instance Savings Plans, and its answer."""
+    plans = ("--savings-plan-types", "EC2Instance", "--savings-plan-payment-options", "No Upfront")
+    usage = ("--usage-types", f"EU-BoxUsage:{machine_type}", "--operations", operation)
+    argv = aws("savingsplans", "describe-savings-plans-offering-rates", *plans, *usage, "--region", "us-east-1")
+    return answer(argv, {"searchResults": list(rates)})
+
+
+def rate(usd: str, years: int = 1) -> Dict[str, object]:
+    """Make the price per hour of one Savings Plan."""
+    offering = {"planType": "EC2Instance", "durationSeconds": years * 31536000, "currency": "USD"}
+    return {"savingsPlanOffering": offering, "rate": usd, "unit": "Hrs"}
 
 
 def spot_history(region: str, entries: List[Dict[str, str]], machine: str = "Linux/UNIX") -> Call:
@@ -567,12 +581,52 @@ class AwsMachinePricesTest(CloudTestCase):
         )
         self.assertEqual(len(self.runner.runs), 2)
 
+    def test_a_type_sold_on_no_reserved_instance_has_its_savings_plans_price(self) -> None:
+        """m8i.xlarge: 0.2360 an hour becomes 0.15611 on the 1-year plan; the 3-year plan's price isn't a year's.
+
+        With Windows, 0.4200 becomes 0.34011: the same 0.07989 less, since the licence stays.
+        """
+        prices = self.prices(
+            [
+                answer(PRICE_LIST, {"PriceList": [sold_by_the_year("m8i.xlarge", "0.2360000000")]}),
+                answer(WINDOWS_LIST, {"PriceList": [sold_by_the_year("m8i.xlarge", "0.4200000000")]}),
+                on_plans("m8i.xlarge", rate("0.10699", years=3), rate("0.15611")),
+                on_plans("m8i.xlarge", rate("0.34011"), operation="RunInstances:0002"),
+            ]
+        )
+        self.assertEqual(
+            prices.committed("eu-west-1", "m8i.xlarge", System.LINUX), Committed(regular=0.236, hourly=0.15611)
+        )
+        self.assertEqual(
+            prices.committed("eu-west-1", "m8i.xlarge", System.WINDOWS), Committed(regular=0.42, hourly=0.34011)
+        )
+
+    def test_a_savings_plans_price_that_cannot_be_read_is_the_types_alone(self) -> None:
+        """Another type's Reserved Instance has its price all the same."""
+        denied = (
+            "An error occurred (AccessDeniedException) when calling the DescribeSavingsPlansOfferingRates operation"
+        )
+        term = reserved("1yr", "standard", "No Upfront", "Hrs", "0.1415600000")
+        products = [
+            sold_by_the_year("m8i.xlarge", "0.2360000000"),
+            sold_by_the_year("m6i.xlarge", "0.2140000000", term),
+        ]
+        calls = [answer(PRICE_LIST, {"PriceList": products}), failing(on_plans("m8i.xlarge").argv, denied)]
+        prices = self.prices(calls)
+        with self.assertRaisesRegex(AccessDenied, "^access denied$"):
+            prices.committed("eu-west-1", "m8i.xlarge", System.LINUX)
+        self.assertEqual(prices.committed("eu-west-1", "m6i.xlarge", System.LINUX).hourly, 0.14156)
+
     def test_a_type_sold_on_no_commitment_has_no_1_year_price(self) -> None:
-        """One type has another term only, one has none, and one isn't in the list."""
+        """One type has another term only, on both lists, one is on no plan, and one isn't in the list."""
         three_years = reserved("3yr", "standard", "No Upfront", "Hrs", "0.0900000000")
-        products = [sold_by_the_year("m6i.xlarge", "0.2140000000", three_years), product("t3.nano", "0.0057000000")]
-        prices = self.prices([answer(PRICE_LIST, {"PriceList": products})])
-        for machine_type in ("m6i.xlarge", "t3.nano", "m5.large"):
+        products = [
+            sold_by_the_year("m6i.xlarge", "0.2140000000", three_years),
+            sold_by_the_year("a1.large", "0.0576000000"),
+        ]
+        plans = [on_plans("m6i.xlarge", rate("0.0900", years=3)), on_plans("a1.large")]
+        prices = self.prices([answer(PRICE_LIST, {"PriceList": products}), *plans])
+        for machine_type in ("m6i.xlarge", "a1.large", "m5.large"):
             with self.assertRaisesRegex(PriceNotFound, f"^no 1-year price for {machine_type} in eu-west-1$"):
                 prices.committed("eu-west-1", machine_type, System.LINUX)
 
@@ -584,7 +638,7 @@ class AwsMachinePricesTest(CloudTestCase):
             sold_by_the_year("m6i.xlarge", "0.2140000000", odd, {"priceDimensions": {}}, term),
             sold_by_the_year("m5.large", "0.1070000000", odd),
         ]
-        prices = self.prices([answer(PRICE_LIST, {"PriceList": products})])
+        prices = self.prices([answer(PRICE_LIST, {"PriceList": products}), on_plans("m5.large")])
         self.assertEqual(prices.committed("eu-west-1", "m6i.xlarge", System.LINUX).hourly, 0.14156)
         self.assertEqual(prices.hourly("eu-west-1", "m5.large", Capacity.REGULAR, System.LINUX), 0.107)
         with self.assertRaisesRegex(PriceNotFound, r"^no 1-year price for m5.large in eu-west-1$"):
