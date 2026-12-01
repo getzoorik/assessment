@@ -16,7 +16,7 @@ from concurrent import futures
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple, TypeVar, Union, overload
+from typing import Any, Callable, Dict, FrozenSet, List, NoReturn, Optional, Sequence, Tuple, TypeVar, Union, overload
 
 from zoorik import CONTACT, __version__
 from zoorik.account.assessment import (
@@ -395,6 +395,8 @@ def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runti
     part = console.part(ACCOUNT)
     account = AccountAssessment([cloud.account for cloud in clouds], clock, part)
     clusters, pools, estate = side_by_side(kubernetes.run, disks.run, account.read)
+    nodes = cluster_machines(clusters, pools, estate)
+    pools, estate = pools.without(nodes), estate.without(nodes)
     readers = {cloud.account.key: cloud.bills for cloud in clouds}
     rows, bills, shared = side_by_side(
         lambda: account.count(estate, pools.taken, pools.pooled_vms),
@@ -403,6 +405,12 @@ def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runti
     )
     commitment = account.commitment(estate, (*clusters.all_day, *rows.all_day), bills)
     return Results(clusters, pools, manual_rows(clusters, shared, rows, commitment))
+
+
+def cluster_machines(clusters: KubernetesResult, pools: DisksResult, estate: AccountRead) -> FrozenSet[str]:
+    """Name the VMs that are clusters' machines by their nodes alone: nothing in their cloud's records says so."""
+    machines = (machine.id for each in estate.estates for machine in each.machines)
+    return frozenset(each for each in (*(result.vm.id for result in pools.vms), *machines) if clusters.runs_on(each))
 
 
 def billed(clusters: KubernetesResult, pools: DisksResult, estate: AccountRead) -> Tuple[List[Place], List[Place]]:

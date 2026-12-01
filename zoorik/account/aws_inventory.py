@@ -216,6 +216,7 @@ def disk_of(volume: EbsVolume, known: Known) -> AccountDisk:
         held=held_by(volume, known),
         claim=claim_of(volume.tags, CLAIM_NAMESPACE, CLAIM_NAME),
         has=traits(volume, holders, known.types),
+        goes=any(holder.own for holder in volume.holders),
     )
 
 

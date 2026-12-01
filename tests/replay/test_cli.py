@@ -35,7 +35,20 @@ from tests.unit.vms import machine
 from zoorik import CONTACT, __version__
 from zoorik.account.assessment import AccountRead, AccountRows
 from zoorik.account.model import AccountEstate
-from zoorik.cli import ASSESS, KUBERNETES, NO_CLI, NOTHING, START, Options, billed, figures, manual_rows, options, run
+from zoorik.cli import (
+    ASSESS,
+    KUBERNETES,
+    NO_CLI,
+    NOTHING,
+    START,
+    Options,
+    billed,
+    cluster_machines,
+    figures,
+    manual_rows,
+    options,
+    run,
+)
 from zoorik.cloud.keys import AZURE
 from zoorik.console import RUN
 from zoorik.disks.model import DisksResult, Vm, VmResult
@@ -54,6 +67,7 @@ VERSION = "<version>"
 # How long a test waits for a thread of the run; a run on made-up answers takes well under a second.
 TIMEOUT = 30.0
 BY_NAME = {estate.name: estate for estate in GOLDEN}
+VM_IDS = ("/subscriptions/sub-one/VMs/One", "/subscriptions/sub-one/VMs/two")
 
 
 class Harness:
@@ -425,11 +439,11 @@ class WholeEstateTest(unittest.TestCase):
         """The rows of the second table, each with its dollars, and their total.
 
         Nights and weekends 169, a commitment 139, load balancers 18, machines that never joined 219, disks attached to
-        nothing 30, cheaper disks 25 and 9, the stopped VM 146, a cheaper type 146 and ARM 29: $930 in all.
+        nothing 30, cheaper disks 24 and 9, the stopped VM 146, a cheaper type 146 and ARM 29: $929 in all.
         """
         second = finished(whole_estate()).pages[1]
         figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]
-        self.assertEqual(figures, ["169", "139", "18", "219", "30", "25", "9", "146", "146", "29", "930"])
+        self.assertEqual(figures, ["169", "139", "18", "219", "30", "24", "9", "146", "146", "29", "929"])
 
 
 class BilledTest(unittest.TestCase):
@@ -440,7 +454,7 @@ class BilledTest(unittest.TestCase):
         left_out = NotAssessed(AZURE, SUB, "region-cluster", "cluster-one", "stopped")
         clusters = KubernetesResult((), (left_out,), (), {})
         vm = Vm("/vm", "vm", AZURE, SUB, "region-vm", None, False, "size", "Linux", "", (), None, None, None, "")
-        pools = DisksResult((VmResult(vm, (), (), None, None, "", None),), (), (), {}, 0)
+        pools = DisksResult((VmResult(vm, (), (), None, None, "", None),), (), (), {}, {})
         estate = AccountEstate(
             disks=(disk("disk", spec("P10", 128), Place(AZURE, SUB, "region-disk")),),
             machines=(machine("other", place=Place(AZURE, SUB, "region-machine")),),
@@ -452,6 +466,20 @@ class BilledTest(unittest.TestCase):
         self.assertEqual([each.region for each in machines], ["region-cluster", "region-vm", "region-machine"])
         self.assertEqual([each.region for each in disks], ["region-cluster", "region-vm", "region-disk"])
         self.assertEqual({(each.cloud, each.account) for each in (*machines, *disks)}, {(AZURE, SUB)})
+
+
+class ClusterMachinesTest(unittest.TestCase):
+    """The VMs that only a cluster's node tells from others."""
+
+    def test_a_vm_that_a_node_is_on_is_a_clusters(self) -> None:
+        """A provider id ends with the whole id of its instance, or is a VM's, in any case."""
+        nodes = ("aws:///eu-west-1a/i-01", "azure:///subscriptions/sub-one/vms/one", "aws:///eu-west-1a/fargate-ip-10")
+        clusters = KubernetesResult((), (), (), {}, nodes=nodes)
+        estate = AccountEstate((), tuple(replace(machine(), id=each) for each in ("i-01", "01", "i-02")), (), ())
+        vms = [Vm(each, "", AZURE, SUB, "", None, False, "", "", "", (), None, None, None, "") for each in VM_IDS]
+        pools = DisksResult(tuple(VmResult(vm, (), (), None, None, "", None) for vm in vms), (), (), {}, {})
+        account = AccountRead(metric_window(VirtualClock(FACTS.started)), (estate,))
+        self.assertEqual(cluster_machines(clusters, pools, account), {"i-01", VM_IDS[0]})
 
 
 class ManualRowsTest(unittest.TestCase):

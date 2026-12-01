@@ -171,6 +171,10 @@
    }
   ],
   "idle": [],
+  "nodes": [
+   "aws:///eu-west-1a/i-01",
+   "aws:///eu-west-1a/i-02"
+  ],
   "not_assessed": [],
   "saving": 290,
   "subscriptions": {},

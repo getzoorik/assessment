@@ -349,6 +349,8 @@ class KubernetesResult:
     idle: Tuple[ClusterId, ...] = ()
     # The machines that run all day at their regular price, whatever else is done.
     all_day: Tuple[AllDay, ...] = ()
+    # The provider id of each node, in lowercase.
+    nodes: Tuple[str, ...] = ()
 
     @property
     def today(self) -> int:
@@ -364,6 +366,11 @@ class KubernetesResult:
     def saving(self) -> int:
         """Give the saving a month."""
         return self.today - self.after
+
+    def runs_on(self, machine: str) -> bool:
+        """Tell whether a machine, by its id in its cloud, is one that a cluster's node is on."""
+        end = f"/{machine.lower().lstrip('/')}"
+        return any(node.endswith(end) for node in self.nodes)
 
     @property
     def places(self) -> Tuple[Place, ...]:

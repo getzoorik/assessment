@@ -7,12 +7,14 @@
  ],
  "result": {
   "after": 130,
+  "monthly": {
+   "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/disks/data-one": 130
+  },
   "not_assessed": [],
   "saving": 0,
   "subscriptions": {
    "sub-one": "subscription-one"
   },
-  "today": 130,
   "unread": [],
   "vms": [
    {

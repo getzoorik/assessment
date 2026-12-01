@@ -251,6 +251,28 @@ class DisksTest(AccountCase):
                 self.assertEqual(found.claim, claim)
 
 
+class GoesTest(AccountCase):
+    """The volumes that go when the instance that holds them does."""
+
+    def test_it_goes_where_ec2_deletes_it_with_the_instance(self) -> None:
+        """A volume that nothing holds goes with nothing."""
+        for holders, goes in (([on(own=True)], True), ([on()], False), ([], False)):
+            with self.subTest(holders):
+                self.assertIs(self.disk(data("vol-data-01", *holders), vm()).goes, goes)
+
+    def test_it_goes_with_a_clusters_machine_that_no_tag_tells(self) -> None:
+        """Of the node's two volumes, the claim's stays, as does another instance's, and what nothing holds."""
+        rows = [
+            data("vol-own", on(own=True)),
+            data("vol-claim", on()),
+            data("vol-other", on(2, own=True)),
+            data("vol-free", State="available"),
+        ]
+        estate = self.estate(Account([vm(), vm(2)], rows)).without({"i-01"})
+        self.assertEqual([disk.id for disk in estate.disks], ["vol-claim", "vol-other", "vol-free"])
+        self.assertEqual([machine.id for machine in estate.machines], ["i-02"])
+
+
 class HeldDisksTest(AccountCase):
     """The volumes that aren't the customer's to change."""
 

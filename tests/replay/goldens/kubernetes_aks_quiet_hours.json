@@ -226,6 +226,15 @@
    }
   ],
   "idle": [],
+  "nodes": [
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/system-1",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-1",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-2",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-3",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-4",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-5",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-6"
+  ],
   "not_assessed": [],
   "saving": 781,
   "subscriptions": {

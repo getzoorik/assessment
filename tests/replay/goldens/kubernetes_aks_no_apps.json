@@ -189,6 +189,10 @@
     "region": "westeurope"
    }
   ],
+  "nodes": [
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-1",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-2"
+  ],
   "not_assessed": [],
   "saving": 166,
   "subscriptions": {

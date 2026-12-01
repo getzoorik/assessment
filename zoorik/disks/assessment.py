@@ -196,7 +196,7 @@ class DisksAssessment:
             not_assessed=tuple(unsure for inventory in inventories for unsure in inventory.not_assessed),
             unread=tuple(scope for inventory in inventories for scope in inventory.unread),
             subscriptions={sub: name for inventory in inventories for sub, name in inventory.names.items()},
-            today=cost_today(vms, prices),
+            monthly={disk: half_up(price.monthly) for disk, price in prices.items() if price.monthly is not None},
         )
 
     def _inventory(self, cloud: DiskCloud) -> Inventory:
@@ -322,12 +322,6 @@ def activity_of(result: Union[Hourly, AssessmentError]) -> Activity:
     if not result:
         return Activity(None, f"no metric data in the last {METRIC_DAYS} days")
     return Activity(result, "")
-
-
-def cost_today(vms: Sequence[Vm], prices: Mapping[str, Price]) -> int:
-    """Give the data disks' cost a month in whole dollars: each priced disk once, however many VMs share it."""
-    monthly = {data.disk.id: prices[data.disk.id].monthly for vm in vms for data in vm.data if data.disk is not None}
-    return sum(half_up(price) for price in monthly.values() if price is not None)
 
 
 def screen(vm: Vm) -> Tuple[str, ...]:

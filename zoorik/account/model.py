@@ -1,8 +1,8 @@
 """The account part's values: an account's disks and VMs, what keeps each as it is, and what it has."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
-from typing import FrozenSet, Optional, Protocol, Tuple
+from typing import AbstractSet, FrozenSet, Optional, Protocol, Tuple
 
 from zoorik.cloud.cli import Window
 from zoorik.console import Progress
@@ -79,6 +79,8 @@ class AccountDisk:
     # What its VM can ask of all its disks together besides what its host's cache answers; 0 where that isn't known.
     vm_iops: int = 0
     vm_mbps: int = 0
+    # It goes when the one VM that holds it does.
+    goes: bool = False
 
 
 class Power(Enum):
@@ -197,6 +199,14 @@ class AccountEstate:
     machines: Tuple[Machine, ...]
     disks_unread: Tuple[str, ...]
     machines_unread: Tuple[str, ...]
+
+    def without(self, nodes: AbstractSet[str]) -> "AccountEstate":
+        """Leave out the VMs that are clusters' machines, by their ids, and the disks that go when they go."""
+        return replace(
+            self,
+            disks=tuple(disk for disk in self.disks if not (disk.goes and disk.vm and disk.vm.id in nodes)),
+            machines=tuple(machine for machine in self.machines if machine.id not in nodes),
+        )
 
 
 class AccountInventory(Protocol):

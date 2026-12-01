@@ -20,7 +20,6 @@ from zoorik.disks.assessment import (
     Figures,
     activity_of,
     assess,
-    cost_today,
     groups,
     inventory_lines,
     measured_disks,
@@ -116,24 +115,32 @@ def figures(prices: Mapping[str, Optional[float]], activity: Mapping[str, Activi
     return Figures(listed, activity, DollarPerGib())
 
 
-class CostTodayTest(unittest.TestCase):
-    """cost_today."""
+def result_of(*vms: Vm, monthly: Mapping[str, int]) -> DisksResult:
+    """Give the part's result of VMs that nothing was found on."""
+    return DisksResult(tuple(VmResult(each, (), (), None, None, "", None) for each in vms), (), (), {}, monthly)
 
-    def test_each_priced_disk_counts_once_and_rounds_half_up(self) -> None:
-        """A disk two VMs share counts once; a VM with an unpriced disk adds its priced one; 20.50 rounds to 21."""
+
+class CostTodayTest(unittest.TestCase):
+    """The cost today of a result, and a result without some of its VMs."""
+
+    def test_each_priced_disk_counts_once(self) -> None:
+        """A disk two VMs share counts once, and a VM with an unpriced disk adds its priced one: 70 + 130 + 21."""
         shared = disk("shared-one", shared=True)
         vms = [
             vm("vm-one", attached(0, shared), attached(1, disk("data-one"))),
             vm("vm-two", attached(0, shared)),
             vm("vm-three", attached(0, disk("priced")), attached(1, disk("unpriced")), attached(2, None, "no record")),
         ]
-        prices = {
-            "shared-one": Price(70.0, ""),
-            "data-one": Price(130.0, ""),
-            "priced": Price(20.5, ""),
-            "unpriced": Price(None, UNPRICED),
-        }
-        self.assertEqual(cost_today(vms, prices), 70 + 130 + 21)
+        monthly = {"shared-one": 70, "data-one": 130, "priced": 21}
+        self.assertEqual(result_of(*vms, monthly=monthly).today, 221)
+
+    def test_a_clusters_machine_counts_nothing(self) -> None:
+        """Its own disk's 130 goes, and what it shares with another VM, 70, stays."""
+        shared = disk("shared-one", shared=True)
+        node = vm("node", attached(0, shared), attached(1, disk("data-one")))
+        whole = result_of(node, vm("vm-two", attached(0, shared)), monthly={"shared-one": 70, "data-one": 130})
+        self.assertEqual((whole.today, whole.without({node.id}).today), (200, 70))
+        self.assertEqual(whole.without({"/vms/another"}), whole)
 
 
 class InventoryLinesTest(unittest.TestCase):
@@ -484,7 +491,7 @@ class TakenTest(unittest.TestCase):
         prices = figures({"busy": 500.0, "quiet": 500.0}, {"busy": busy(5000), "quiet": busy(100)})
         none = vm("vm-two", attached(0, disk("alone")))
         results = (assess(pooled, Inside(found, ""), prices), assess(none, None, figures({"alone": 500.0}, {})))
-        whole = DisksResult(results, (), (), {}, 0)
+        whole = DisksResult(results, (), (), {}, {})
         self.assertEqual((whole.taken, whole.pooled_vms), ({"quiet"}, {pooled.id}))
 
 
@@ -528,8 +535,25 @@ class Unreachable:
         raise PriceListUnreachable(f"the price list did not answer for {region}")
 
 
+class HalfADollar:
+    """A price list on which each disk costs $20.50 a month."""
+
+    def monthly(self, region: str, disk: DiskSpec) -> float:
+        """Give $20.50."""
+        return 20.5
+
+
 class PricesTest(unittest.TestCase):
     """DisksAssessment's list prices."""
+
+    def test_a_disks_month_rounds_half_up(self) -> None:
+        """$20.50 is $21."""
+        windows = replace(vm("vm-one", attached(0, disk("data-one"))), os_type="Windows")
+        listed = Listed(Inventory((windows,), (), (ScopeRead("one", 1, 1),), (), {}))
+        clouds = [DiskCloud(AZURE, listed, NotRead(), NotRead(), HalfADollar())]
+        console = CapturingConsole().part("Disks")
+        result = DisksAssessment(clouds, VirtualClock(FACTS.started), ReplayPrompt([]), console).run()
+        self.assertEqual((result.monthly, result.today), ({"data-one": 21}, 21))
 
     def test_a_price_list_that_cannot_be_read_is_named_once_for_each_cloud(self) -> None:
         """Each disk says its region's price list was not read; each cloud's line gives the first reason in order."""

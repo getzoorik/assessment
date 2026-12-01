@@ -6,6 +6,7 @@
  "questions": [],
  "result": {
   "after": 0,
+  "monthly": {},
   "not_assessed": [
    {
     "account": "sub-one",
@@ -26,7 +27,6 @@
   "subscriptions": {
    "sub-one": "subscription-one"
   },
-  "today": 0,
   "unread": [],
   "vms": []
  },

@@ -5,12 +5,14 @@
  "questions": [],
  "result": {
   "after": 70,
+  "monthly": {
+   "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/disks/data-one": 70
+  },
   "not_assessed": [],
   "saving": 0,
   "subscriptions": {
    "sub-one": "subscription-one"
   },
-  "today": 70,
   "unread": [],
   "vms": [
    {

@@ -195,6 +195,12 @@ class DisksTest(AccountCase):
         )
         self.assertEqual(found, expected)
 
+    def test_a_vms_os_disk_goes_with_it(self) -> None:
+        """A disk attached to it doesn't, nor one whose VM has no record."""
+        self.assertTrue(self.disk(data("vm-one-os"), vms=[vm()]).goes)
+        self.assertFalse(self.disk(data(), vms=[vm()]).goes)
+        self.assertFalse(self.disk(data(holder=vm_id("vm-two")), vms=[vm()]).goes)
+
     def test_each_state_says_what_holds_the_disk(self) -> None:
         """A deallocated VM's disk is Reserved: it is that VM's. One that is copied from or to is nobody's to change."""
         holder = vm_id("vm-one")

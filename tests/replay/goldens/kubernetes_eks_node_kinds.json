@@ -227,6 +227,15 @@
    }
   ],
   "idle": [],
+  "nodes": [
+   "aws:///eu-west-1a/i-02",
+   "aws:///eu-west-1b/i-03",
+   "aws:///eu-west-1a/i-04",
+   "aws:///eu-west-1b/i-05",
+   "aws:///eu-west-1a/i-06",
+   "aws:///eu-west-1a/i-01",
+   "aws:///eu-west-1a/fargate-1"
+  ],
   "not_assessed": [],
   "saving": 376,
   "subscriptions": {},

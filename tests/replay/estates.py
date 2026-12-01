@@ -220,8 +220,9 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     - Two machines never joined their clusters, 146 + 73 = $219.
     - A P10 and a gp2 of 100 GB are attached to nothing, 20 + 10 = $30.
     - vm-build's OS disk, a P15, does what a P10 does, 40 - 20 = 20, and i-09's root of 200 GB goes from gp2 to gp3,
-      200 x 0.02 = 4: $24. The OS disk on an E10 does 2 operations a second, 5.256 million a month at 0.002 for 10,000,
-      1.05: 40 - 10 - 1.05 is 28.95, 8.95 more than as a P10: $9.
+      200 x 0.02 = 4: $24. The root of i-01, a node that no tag tells, is in the cluster's gp3 row alone.
+    - The OS disk on an E10 does 2 operations a second, 5.256 million a month at 0.002 for 10,000, 1.05: 40 - 10 - 1.05
+      is 28.95, 8.95 more than as a P10: $9.
     - vm-stopped is shut down and still charged for, 0.20 x 730 = $146.
     - vm-build needs 2 vCPUs x 30% more and 8 GiB x 30% more of its D8s v5's 8 and 32, which a D4s v5 has: 0.20 x 730 =
       $146. Rebuilt for ARM on a D4ps v5 it saves 0.04 x 730 = $29 more.

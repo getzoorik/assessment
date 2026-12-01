@@ -9,6 +9,9 @@
  ],
  "result": {
   "after": 9,
+  "monthly": {
+   "vol-01": 50
+  },
   "not_assessed": [
    {
     "account": "123456789012",
@@ -27,7 +30,6 @@
   ],
   "saving": 41,
   "subscriptions": {},
-  "today": 50,
   "unread": [],
   "vms": [
    {

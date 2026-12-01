@@ -139,7 +139,7 @@ def both_parts(names: Names) -> bytes:
     saved_section(report, 1, parts)
     manual_section(report, 2, parts)
     items_section(report, 3, parts, SUBSCRIPTIONS, names)
-    nothing_read = KubernetesResult((), (), (), {}), DisksResult((), (), (), {}, 0)
+    nothing_read = KubernetesResult((), (), (), {}), DisksResult((), (), (), {}, {})
     closing(report, 4, unread_rows(parts.unread, names), *nothing_read)
     return report.pdf()
 

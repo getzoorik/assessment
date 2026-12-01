@@ -258,6 +258,7 @@ def disk_of(record: DiskRecord, known: Known) -> Optional[AccountDisk]:
         has=traits(record, place, known),
         vm_iops=0 if size is None else size.uncached_iops or 0,
         vm_mbps=0 if size is None else size.uncached_mbps or 0,
+        goes=place is not None and place.own,
     )
 
 

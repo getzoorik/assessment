@@ -82,7 +82,7 @@ class DisclosureTest(unittest.TestCase):
 
     def test_with_no_cost_today_it_gives_the_prices_alone(self) -> None:
         """A stopped cluster costs nothing, and there is no VM."""
-        nothing = DisksResult((), (), (), {}, 0)
+        nothing = DisksResult((), (), (), {}, {})
         self.assertEqual(disclosure(clusters_of("aks-stopped"), nothing, FACTS.started, 0), LIST_PRICES)
 
 

@@ -71,6 +71,10 @@ class AccountRead:
     window: Window
     estates: Tuple[AccountEstate, ...]
 
+    def without(self, nodes: AbstractSet[str]) -> "AccountRead":
+        """Leave out the VMs that are clusters' machines, by their ids: the clusters' part counts them."""
+        return replace(self, estates=tuple(estate.without(nodes) for estate in self.estates))
+
 
 @dataclass(frozen=True)
 class AccountRows:

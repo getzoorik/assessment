@@ -193,6 +193,9 @@ class KubernetesAssessment:
             fees=(cluster_fees(fees), support_fees(fees)),
             unused=(unused(nobody_uses),),
             idle=idle,
+            nodes=tuple(
+                node.provider_id.lower() for each in assessed for node in each.source.snapshot.nodes if node.provider_id
+            ),
         )
 
     def _discover(self, cloud: ClusterCloud) -> Found:

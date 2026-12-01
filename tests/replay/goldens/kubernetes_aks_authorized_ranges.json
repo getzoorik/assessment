@@ -234,6 +234,10 @@
    }
   ],
   "idle": [],
+  "nodes": [
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-one",
+   "azure:///node-two"
+  ],
   "not_assessed": [],
   "saving": 109,
   "subscriptions": {

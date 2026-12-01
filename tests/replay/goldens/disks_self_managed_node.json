@@ -7,10 +7,12 @@
  ],
  "result": {
   "after": 9,
+  "monthly": {
+   "vol-01": 50
+  },
   "not_assessed": [],
   "saving": 41,
   "subscriptions": {},
-  "today": 50,
   "unread": [],
   "vms": [
    {
