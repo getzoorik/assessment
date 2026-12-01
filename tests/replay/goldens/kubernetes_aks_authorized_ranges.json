@@ -315,6 +315,7 @@
    "azure:///node-two"
   ],
   "not_assessed": [],
+  "pods": [],
   "saving": 109,
   "subscriptions": {
    "sub-one": "subscription-one"

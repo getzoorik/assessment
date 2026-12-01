@@ -445,13 +445,13 @@ class WholeEstateTest(unittest.TestCase):
     def test_page_two_counts_each_manual_step(self) -> None:
         """The rows of the second table, each with its dollars, and their total.
 
-        Nights and weekends 169, a commitment 182, load balancers 18, machines that never joined 219, disks attached to
-        nothing 30, cheaper disks 24 and 9, the stopped VM 146, a cheaper type 146, ARM 29 and what nothing uses 59:
-        $1,031 in all.
+        Nights and weekends 169, a commitment 182, load balancers 18, a Fargate pod 12, machines that never joined 219,
+        disks attached to nothing 30, cheaper disks 24 and 9, the stopped VM 146, a cheaper type 146, ARM 29 and what
+        nothing uses 59: $1,043 in all.
         """
         second = finished(whole_estate()).pages[1]
         figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]
-        self.assertEqual(figures, ["169", "182", "18", "219", "30", "24", "9", "146", "146", "29", "59", "1,031"])
+        self.assertEqual(figures, ["169", "182", "18", "12", "219", "30", "24", "9", "146", "146", "29", "59", "1,043"])
 
 
 class DiscountsTest(unittest.TestCase):
@@ -522,12 +522,13 @@ class ManualRowsTest(unittest.TestCase):
         cluster = cluster_result(ClusterId(AZURE, SUB, "westeurope", "cluster-one"))
         cluster = replace(cluster, manual=(saving("broken pods", 1), saving("nights", 1)))
         fees = (saving("fees", 1), saving("support", 1))
-        kubernetes = KubernetesResult((cluster,), (), (), {}, fees, (saving("idle", 1),))
+        pods, unused = (saving("Fargate pods", 1),), (saving("idle", 1),)
+        kubernetes = KubernetesResult((cluster,), (), (), {}, fees, pods, unused)
         account = AccountRows(saving("nights", 1), (saving("free disks", 1),), (saving("stopped VMs", 1),), ())
         item = saving("unused", 2).items
         resources = [Resources((saving("balancers", 1),), Found(item, ())), Resources((), Found(item, ("not read",)))]
         rows = manual_rows(kubernetes, account, saving("commitment", 1), resources)
-        order = ["broken pods", "nights", "commitment", "fees", "support", "balancers", "idle"]
+        order = ["broken pods", "nights", "commitment", "fees", "support", "balancers", "Fargate pods", "idle"]
         order += ["free disks", "stopped VMs", ROW]
         found = merged(rows)
         self.assertEqual([row.row for row in found], order)
@@ -553,6 +554,7 @@ class AnonymizeTest(unittest.TestCase):
             "web",
             "worker",
             "cart",
+            "edge",
             "vm-one",
             "i-07",
             "vm-build",
@@ -574,8 +576,9 @@ class AnonymizeTest(unittest.TestCase):
                 self.assertRegex(plain, word(name))
                 self.assertNotRegex(hidden, word(name))
         # The workloads a and b are also words of the report's own text, so their hashes are counted instead: the four
-        # workloads, a and b again as the apps that run fewer copies at quiet times, and the two Ingresses.
-        self.assertEqual(len(re.findall(r"(?<![\w-])wl-[0-9a-f]{8}(?![\w-])", hidden)), 8)
+        # workloads, a and b again as the apps that run fewer copies at quiet times, the two Ingresses and the app on
+        # Fargate.
+        self.assertEqual(len(re.findall(r"(?<![\w-])wl-[0-9a-f]{8}(?![\w-])", hidden)), 9)
         for kept in ("westeurope", "eu-west-1", "m6i.large", "m6i.2xlarge"):
             with self.subTest(kept):
                 self.assertRegex(hidden, word(kept))

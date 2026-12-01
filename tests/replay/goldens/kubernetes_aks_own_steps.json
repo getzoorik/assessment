@@ -330,6 +330,7 @@
    "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-9"
   ],
   "not_assessed": [],
+  "pods": [],
   "saving": 400,
   "subscriptions": {
    "sub-one": "subscription-one"

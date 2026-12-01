@@ -222,6 +222,15 @@
    "aws:///eu-west-1a/i-02"
   ],
   "not_assessed": [],
+  "pods": [
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Fargate pods made smaller (EKS)",
+    "todo": "Lower the app's requests and limits in its file to fit the new size, with 256 MiB of memory to spare. If an autoscaler follows the app's CPU or memory, raise its target too.",
+    "unread": []
+   }
+  ],
   "saving": 290,
   "subscriptions": {},
   "today": 331,

@@ -373,6 +373,8 @@ class KubernetesResult:
     subscriptions: Mapping[str, str]
     # What the clusters pay for themselves and could do without, one saving for each kind of fee.
     fees: Tuple[Saving, ...] = ()
+    # What they could save on the pods that their cloud runs on no machine of theirs.
+    pods: Tuple[Saving, ...] = ()
     # What they pay for that nobody uses.
     unused: Tuple[Saving, ...] = ()
     # The clusters with no apps, which count there whole.

@@ -227,6 +227,8 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
       the other's 0.40 x 730 = 292. Of the 270.10 left a commitment saves 0.14 / 0.40, 94.54. To i-07 it saves (0.40 -
       0.28) x 730 = 87.60: $182.
     - The EKS cluster's two Ingresses can share a load balancer: 730 x 0.0252 = 18.40 for the one that goes, $18.
+    - The EKS cluster's pod on Fargate asks for 0.5 vCPU and 2 GB, and needs 0.25 and 0.5 with room for its peak: 730 x
+      (0.5 x 0.04048 + 2 x 0.004445) = 21.26, less 730 x (0.25 x 0.04048 + 0.5 x 0.004445) = 9.01, is $12.
     - Two machines never joined their clusters, 146 + 73 = $219.
     - A P10 and a gp2 of 100 GB are attached to nothing, 20 + 10 = $30.
     - vm-build's OS disk, a P15, does what a P10 does, 40 - 20 = 20, and i-09's root of 200 GB goes from gp2 to gp3,

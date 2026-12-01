@@ -961,8 +961,9 @@ def app_pod(namespace: str, name: str, machine: str, request: Tuple[str, str], c
 def node_kinds(window: SampleWindow = WINDOW) -> Cluster:
     """Make a cluster with a node of each kind, and one pod on each machine but the Fargate node, which has its own.
 
-    web's pods ask 500m and 1 GiB and peak at 100m and 200 MiB; worker's ask as much and peak at 200m and 400 MiB, in
-    each of the window's samples. report and tools have no reading, so they keep their requests.
+    web's pods ask 500m and 1 GiB and peak at 100m and 200 MiB, and so does edge's on Fargate, which runs it at 0.5 vCPU
+    and 2 GB. worker's ask as much and peak at 200m and 400 MiB, in each of the window's samples. report and tools have
+    no reading, so they keep their requests.
     """
     group = "eks.amazonaws.com/nodegroup"
     on_demand = {TYPE_LABEL: "m6i.large", group: "apps-on-demand", "eks.amazonaws.com/capacityType": "ON_DEMAND"}
@@ -994,6 +995,7 @@ def node_kinds(window: SampleWindow = WINDOW) -> Cluster:
         app_pod("shop", "tools-1", "self-1", ("250m", "512Mi"), ("ReplicaSet", "tools-7d8e9f0a1")),
         app_pod("shop", "edge-1", "fargate-1", small, ("ReplicaSet", "edge-5b6c7d8e9")),
     ]
+    pods[-1]["metadata"]["annotations"]["CapacityProvisioned"] = "0.5vCPU 2GB"
     sets = {"web-6f7d8c9b5": "web", "worker-5c6b7a8d9": "worker", "tools-7d8e9f0a1": "tools", "edge-5b6c7d8e9": "edge"}
     objects: Dict[str, List[Json]] = {
         "nodes": nodes,
@@ -1013,6 +1015,7 @@ def node_kinds(window: SampleWindow = WINDOW) -> Cluster:
         "shop  web-2  app  100m  200Mi",
         "shop  worker-1  app  200m  400Mi",
         "shop  worker-2  app  200m  400Mi",
+        "shop  edge-1  app  100m  200Mi",
     )
     return Cluster(objects, (sample,) * window.samples)
 
@@ -1134,6 +1137,16 @@ def eks_fees() -> List[Call]:
     return calls
 
 
+def fargate_prices() -> Call:
+    """Make Fargate's prices of the Price List: $0.04048 an hour for a vCPU, and $0.004445 for a GB of memory."""
+    products = []
+    for attribute, value, price in (("cputype", "perCPU", "0.0404800000"), ("memorytype", "perGB", "0.0044450000")):
+        dimension = {"unit": "hours", "pricePerUnit": {"USD": price}}
+        terms = {"OnDemand": {"term-one": {"priceDimensions": {"dimension-one": dimension}}}}
+        products.append(json.dumps({"product": {"attributes": {attribute: value}}, "terms": terms}))
+    return price_list("AmazonEKS", [("regionCode", EU), ("tenancy", "Shared")], products)
+
+
 def ec2_prices() -> List[Call]:
     """Make the region's on-demand Price List and its spot price history.
 
@@ -1202,6 +1215,7 @@ def node_kinds_calls(instances: Sequence[Call], window: SampleWindow = WINDOW) -
         cluster_list([name]),
         eks_cluster(name),
         *eks_fees(),
+        fargate_prices(),
         update_kubeconfig(name),
         *direct_calls(node_kinds(window), kubeconfig=kubeconfig("eks", EU, name)),
         *instances,
@@ -1219,9 +1233,10 @@ def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -
     group after step 1, so each group drops one: $78 and $34 a month, so $409 goes to $297. Step 3: the pods ask 1910m
     in all, which one spot machine, the cheapest per share, holds of its 1930m, so every other machine goes: $297 to
     $34. Step 4 saves nothing: at spot prices no other type costs less than an m6i.large. Step 9: its root on gp3 costs
-    50 x 0.08 + 3 x 0.04 = $4.12, so $34.20 goes to $33.32, $33. The Fargate node is counted, and its pod left out. Only
-    the self-managed node's labels leave out its pool and how it is bought, so its instance says: it is spot, in the
-    Auto Scaling group workers-self. An m6i.large of the group apps-on-demand never joined: $73 a month. The region's
+    50 x 0.08 + 3 x 0.04 = $4.12, so $34.20 goes to $33.32, $33. The Fargate node is counted, and its pod left out of
+    the steps. Only the self-managed node's labels leave out its pool and how it is bought, so its instance says: it is
+    spot, in the Auto Scaling group workers-self. An m6i.large of the group apps-on-demand never joined: $73 a month.
+    The Fargate pod would fit 0.25 vCPU and 0.5 GB: 730 x (0.25 x 0.04048 + 1.5 x 0.004445) = $12.25 less. The region's
     other instances are others.
     """
     worker = {

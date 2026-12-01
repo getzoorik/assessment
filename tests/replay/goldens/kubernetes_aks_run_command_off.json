@@ -48,6 +48,7 @@
     "runs": true
    }
   ],
+  "pods": [],
   "saving": 0,
   "subscriptions": {
    "sub-one": "subscription-one"

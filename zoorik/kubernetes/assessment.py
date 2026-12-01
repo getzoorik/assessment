@@ -12,7 +12,7 @@ disks or autoscalers can't be read or whose cheaper machine types can't be count
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
+from typing import Callable, Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope
@@ -26,6 +26,7 @@ from zoorik.kubernetes.allocatable import ClusterNodes
 from zoorik.kubernetes.autoscalers import autoscaled
 from zoorik.kubernetes.aws_extras import AwsExtras
 from zoorik.kubernetes.aws_facts import AwsFacts
+from zoorik.kubernetes.aws_fargate import fargate_pods
 from zoorik.kubernetes.azure_extras import AzureExtras
 from zoorik.kubernetes.azure_facts import AzureFacts
 from zoorik.kubernetes.catalogue import SPOT_NODE, AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
@@ -77,6 +78,7 @@ from zoorik.kubernetes.unjoined import (
     unused,
 )
 from zoorik.pricing.disks import DiskPrices
+from zoorik.pricing.fargate_prices import FargatePrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import Capacity, MachinePrices, System
 from zoorik.savings import Item, Kind, Place, Saving, counted
@@ -107,15 +109,20 @@ class PriceLists(Generic[Fees]):
     fees: Fees
 
 
+# Gives what a cloud's clusters could save on the pods that the cloud runs on no machine of theirs.
+PodRows = Callable[[Sequence[Tuple[ClusterId, ClusterRead]]], Tuple[Saving, ...]]
+
+
 @dataclass(frozen=True)
 class ClusterCloud:
-    """One cloud as the Kubernetes part reads it: its clusters, its machine types, and what its machines cost."""
+    """One cloud as the Kubernetes part reads it: its clusters, its machine types, and what machines and pods cost."""
 
     key: str
     source: ClusterSource
     prices: MachinePrices
     catalogue: MachineCatalogue
     extras: ExtraReader
+    pods: PodRows
 
 
 def azure_clusters(
@@ -126,7 +133,7 @@ def azure_clusters(
     facts = AzureFacts(cli, subscriptions, prices.fees)
     source = AksSource(cli, scope, readers, facts, clock)
     extras = AzureExtras(cli, subscriptions, prices.disks, prices.fees)
-    return ClusterCloud(AZURE, source, prices.machines, AzureCatalogue(cli), extras)
+    return ClusterCloud(AZURE, source, prices.machines, AzureCatalogue(cli), extras, lambda _clusters: ())
 
 
 def aws_clusters(
@@ -134,8 +141,13 @@ def aws_clusters(
 ) -> ClusterCloud:
     """Read the EKS clusters of scope's regions through cli and readers, for the days up to now, priced with prices."""
     source = EksSource(cli, scope, readers, AwsFacts(cli, prices.fees, clock), clock)
-    extras = AwsExtras(cli, prices.disks, prices.fees)
-    return ClusterCloud(AWS, source, prices.machines, AwsCatalogue(cli), extras)
+    extras, fargate = AwsExtras(cli, prices.disks, prices.fees), FargatePrices(cli)
+
+    def pods(clusters: Sequence[Tuple[ClusterId, ClusterRead]]) -> Tuple[Saving, ...]:
+        """Give what they could save on the pods that Fargate runs."""
+        return (fargate_pods(clusters, fargate),)
+
+    return ClusterCloud(AWS, source, prices.machines, AwsCatalogue(cli), extras, pods)
 
 
 @dataclass(frozen=True)
@@ -202,6 +214,7 @@ class KubernetesAssessment:
             unread=tuple(scope for each in found for scope in each.unread),
             subscriptions={key: name for each in found for key, name in each.names.items()},
             fees=(cluster_fees(fees), support_fees(fees)),
+            pods=self._pods([each for each in assessed if each.cluster not in idle]),
             unused=(unused(nobody_uses),),
             idle=idle,
             all_day=tuple(machines for cluster in clusters for machines in cluster.all_day),
@@ -275,6 +288,14 @@ class KubernetesAssessment:
         return {
             each.cluster: extras for each, extras in zip(assessed, found) if not isinstance(extras, AssessmentError)
         }
+
+    def _pods(self, in_use: Sequence[Reading]) -> Tuple[Saving, ...]:
+        """Give what the clusters in use could save on the pods that their cloud runs on no machine of theirs."""
+        return tuple(
+            row
+            for cloud in self._clouds.values()
+            for row in cloud.pods([(each.cluster, each.source) for each in in_use if each.cluster.cloud == cloud.key])
+        )
 
     def _types(self, key: RegionKey) -> Mapping[str, MachineType]:
         """Read the machine types one region offers a subscription or account."""

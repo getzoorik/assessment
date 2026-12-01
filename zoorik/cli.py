@@ -123,6 +123,7 @@ STEPS = (
     "  - cluster fees and support fees: a control plane on a cheaper tier, and a\n"
     "    Kubernetes version in standard support\n"
     "  - shared load balancers (EKS): one for the Ingresses that can share one\n"
+    "  - Fargate pods made smaller (EKS): requests that hold their peak use x 1.1\n"
     "  - machines that never joined their cluster, and clusters with no apps\n"
     "  - disks attached to nothing, and cheaper types for the others\n"
     "  - stopped VMs that are still billed\n"
@@ -497,6 +498,7 @@ def manual_rows(
         commitment,
         *kubernetes.fees,
         *(row for each in resources for row in each.shared),
+        *kubernetes.pods,
         *kubernetes.unused,
         *account.disks,
         *account.machines,

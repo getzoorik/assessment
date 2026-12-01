@@ -127,7 +127,7 @@ class DiscoveryTest(unittest.TestCase):
         both = threading.Barrier(2, timeout=10)
         none: Any = None
         clouds = [
-            ClusterCloud(key, Listed(both, scope), none, none, none)
+            ClusterCloud(key, Listed(both, scope), none, none, none, lambda _clusters: ())
             for key, scope in ((AZURE, "sub-one"), (AWS, "eu-west-1"))
         ]
         console = CapturingConsole()

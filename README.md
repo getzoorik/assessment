@@ -79,6 +79,7 @@ The report has two parts, both in US dollars a month at public list prices. The 
 | Cluster fees | Move a control plane to a cheaper tier |
 | Support fees | Upgrade a cluster to a Kubernetes version in standard support |
 | Shared load balancer (EKS) | Give the Ingresses that can share a load balancer one group |
+| Fargate pods made smaller (EKS) | Lower each app's requests and limits in its file |
 | Machines that never joined, clusters with no apps | Delete them |
 | [Disks attached to nothing](#disks-attached-to-nothing) | Delete them |
 | [Cheaper disk types](#cheaper-disk-types) | Change each disk's type, IOPS or MB/s |
@@ -548,7 +549,7 @@ A cluster pays these fees whether or not the run could read what is in it, so ea
 - The size today is the one Fargate gave the pod. The size after is the one for the requests that steps 1 and 5 would give it, and no pod is held back for room. An app that runs on machines too gets one request for all its pods, which holds the busiest one. The limits follow the requests. A pod whose use wasn't read keeps its size.
 - A size costs its vCPUs and its memory at the region's list prices. A pod's storage isn't priced. An app saves what its pods cost less, and a pod of it that would be larger counts against that.
 - An app keeps its number of copies. An autoscaler that follows its CPU or memory would add some once it asks for less, so its target is raised too.
-- A pod counts when a ReplicaSet, a StatefulSet or a ReplicationController keeps it running. A Job's pod, one with no controller and one that an operator runs are named instead, because their hours a month aren't known. So is a pod whose requests today lead to no size, or to one with less CPU or memory than it has, because its size after isn't known.
+- A pod counts when a ReplicaSet, a StatefulSet or a ReplicationController keeps it running. Left out, and the report says why: a Job's pod, one with no controller and one that an operator runs, because their hours a month aren't known, and a pod whose requests today lead to no size, or to one with less CPU or memory than it has, because its size after isn't known.
 
 ### VM data disks into one pool
 

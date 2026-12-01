@@ -283,6 +283,29 @@
    "aws:///eu-west-1a/fargate-1"
   ],
   "not_assessed": [],
+  "pods": [
+   {
+    "assumption": "",
+    "items": [
+     {
+      "change": "1 pod from 0.5 vCPU and 2 GB to 0.25 vCPU and 0.5 GB",
+      "dollars": 12.254875,
+      "kind": "wl-",
+      "name": "edge",
+      "place": {
+       "account": "123456789012",
+       "cloud": "aws",
+       "cluster": "cluster-eks",
+       "namespace": "shop",
+       "region": "eu-west-1"
+      }
+     }
+    ],
+    "row": "Fargate pods made smaller (EKS)",
+    "todo": "Lower the app's requests and limits in its file to fit the new size, with 256 MiB of memory to spare. If an autoscaler follows the app's CPU or memory, raise its target too.",
+    "unread": []
+   }
+  ],
   "saving": 376,
   "subscriptions": {},
   "today": 409,
