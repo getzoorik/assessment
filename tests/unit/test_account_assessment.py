@@ -120,6 +120,7 @@ class AccountAssessmentTest(CloudTestCase):
             ("Stopped VMs still billed", ("a VM not read",)),
             ("Cheaper VM types", ("a VM not read",)),
             ("ARM VM types", ("a VM not read",)),
+            ("Non-production VMs off at nights and weekends", ("a VM not read",)),
         ]
         self.assertEqual(rows, expected)
 
@@ -130,6 +131,14 @@ class AccountAssessmentTest(CloudTestCase):
         aws = estate(machines=(machine("two", "large", VIRGINIA),))
         row = self.assessed([azure_cloud(azure, uses), aws_cloud(aws, uses)])[4]
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("one", 154.76), ("two", 154.76)])
+
+    def test_a_vm_that_goes_off_at_nights_does_so_at_its_cheaper_types_price(self) -> None:
+        """0.172 x (730 - 730 x 60 / 168) = 0.172 x 469.2857 = $80.72."""
+        uses = VmUses({"one": use(28.0, 22.5)})
+        azure = estate(machines=(machine("one", "large", EASTUS, non_production=True),))
+        row = self.assessed([azure_cloud(azure, uses)])[6]
+        self.assertEqual(row.row, "Non-production VMs off at nights and weekends")
+        self.assertEqual([(item.name, item.dollars) for item in row.items], [("one", 80.72)])
 
     def test_the_disks_of_a_vm_are_known_whether_or_not_they_are_saved_on_elsewhere(self) -> None:
         """One came to it in the window, so what its disks did isn't known; 10,000 IOPS are what both types give.

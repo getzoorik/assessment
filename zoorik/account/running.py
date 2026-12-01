@@ -22,6 +22,8 @@ WINDOW_HOURS = METRIC_DAYS * 24
 APART = frozenset((Stays.SERVICE, Stays.HOST))
 # One that can't be stopped, or may end with it, or whose capacity is charged for all the same.
 NEVER_OFF = APART | {Stays.RESERVATION, Stays.OS_ON_HOST, Stays.ENDS}
+# What turning a VM off does to one that has a local disk.
+LOCAL_DISK = "a local disk is emptied"
 
 
 @dataclass(frozen=True)
@@ -33,9 +35,14 @@ class Running:
     hourly: float
     hours: float
 
+    @property
+    def month_hours(self) -> float:
+        """Give the hours it runs a month, running as much as it did."""
+        return HOURS_PER_MONTH * self.hours / WINDOW_HOURS
+
     def saved(self, hourly: float) -> float:
-        """Give what it saves a month at another price an hour, to the cent, running as much as it did."""
-        return cents((self.hourly - hourly) * HOURS_PER_MONTH * self.hours / WINDOW_HOURS)
+        """Give what it saves a month at another price an hour, to the cent."""
+        return cents((self.hourly - hourly) * self.month_hours)
 
 
 @dataclass(frozen=True)

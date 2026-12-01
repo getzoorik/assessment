@@ -16,6 +16,7 @@ from zoorik.account.free_disks import free_disks
 from zoorik.account.machines import CloudMachines
 from zoorik.account.model import AccountEstate, AccountInventory
 from zoorik.account.running import read_fleet
+from zoorik.account.scheduled_machines import scheduled_machines
 from zoorik.account.stopped_machines import stopped_machines
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope
@@ -110,9 +111,10 @@ class AccountAssessment:
         disks = {cloud.key: cloud.disks for cloud in self._clouds}
         every = [disk for estate in account.estates for disk in estate.disks]
         loads = DiskLoads(disks, every, account.window)
-        cheaper, on_arm, _ = CheaperMachines(clouds, loads, pooled, self._console).savings(machines, fleet)
+        cheaper, on_arm, after = CheaperMachines(clouds, loads, pooled, self._console).savings(machines, fleet)
         yield lacking(unread, cheaper)
         yield lacking(unread, on_arm)
+        yield lacking(unread, scheduled_machines(after))
 
 
 def lacking(unread: Iterable[str], saving: Saving) -> Saving:

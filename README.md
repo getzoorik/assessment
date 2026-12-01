@@ -423,6 +423,14 @@ Each VM is restarted for the change. A scale set's or a group's machines are rep
 
 The same for a Linux VM that is rebuilt from an arm64 image, on an ARM type. The line is only what that saves beyond **Cheaper VM types**. The report states the assumption beside the figure: everything on the VM has an arm64 build. An ARM vCPU is a whole core, so a VM goes there only from a type whose vCPUs are threads of a core, and to a processor as new.
 
+### Non-production VMs off at nights and weekends
+
+A VM that isn't production, with a start and stop schedule of 12 hours from Monday to Friday, runs 60 of a week's 168 hours: 261 of a month's 730. It saves its list price, as the rows above leave it, for the hours it runs beyond those. The report states the assumption beside the figure: nobody uses them outside 12 hours on weekdays.
+
+A VM isn't production when its tags say so; where they say nothing, its name; on Azure, then its resource group and its subscription, by their tags and names, or a Dev/Test subscription. The words are dev, test, qa, uat, stage, staging, sandbox, demo, nonprod and preprod, whole. The words prod, production, prd and live say production, and where nothing is said a VM is production.
+
+Not counted: a VM that is charged for while it is off (a dedicated host, reserved capacity), one that can't be stopped or may end with it (an OS disk on its host, a one-time spot request), and one that another service of the cloud manages.
+
 ## What is not in the saving
 
 **Not counted:**

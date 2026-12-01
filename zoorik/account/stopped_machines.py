@@ -6,7 +6,7 @@ from zoorik.account.disks import no_price
 from zoorik.account.machines import CloudMachines
 from zoorik.account.model import Machine, Power, Stays
 from zoorik.account.reading import left_out_each
-from zoorik.account.running import NEVER_OFF, prices_of
+from zoorik.account.running import LOCAL_DISK, NEVER_OFF, prices_of
 from zoorik.console import ConsolePart
 from zoorik.errors import AssessmentError
 from zoorik.format import cents
@@ -16,7 +16,6 @@ from zoorik.savings import Item, Kind, Saving, counted
 ROW = "Stopped VMs still billed"
 TODO = "Deallocate them (az vm deallocate, or Stop in the portal): shutting down from inside keeps the bill."
 WHAT = "stopped VM"
-LOCAL_DISK = "a local disk is emptied"
 
 
 def stopped_machines(machines: Iterable[Machine], clouds: Mapping[str, CloudMachines], console: ConsolePart) -> Saving:

@@ -70,8 +70,8 @@ zoorik/
                    nothing), cheaper_disks.py, disk_types.py, azure_disk_types.py and aws_disk_types.py (what each
                    disk may become), running.py (the VMs that run), stopped_machines.py, disk_loads.py,
                    cheaper_machines.py, machines.py, azure_machines.py and aws_machines.py (what each VM may become),
-                   billing.py (the bills, and the saving with their discounts), azure_billing.py, aws_billing.py,
-                   model.py and assessment.py
+                   scheduled_machines.py (VMs off at nights and weekends), billing.py (the bills, and the saving with
+                   their discounts), azure_billing.py, aws_billing.py, model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
