@@ -12,10 +12,11 @@ from zoorik.format import count, half_up
 from zoorik.pricing.machines import HOURS_PER_MONTH
 from zoorik.savings import Place, Saving
 
-BILL_DAYS = 30
+# A week of bill has each day of it once, and little of it is from before a commitment that began or ended lately.
+BILL_DAYS = 7
 # The lines of today and of the two days before it aren't all on the bill yet.
 DAYS_BEHIND = 2
-BILL_HOURS = 24 * BILL_DAYS
+HOUR = timedelta(hours=1)
 
 Price = TypeVar("Price")
 
@@ -124,7 +125,7 @@ class Discounts:
 
 
 def bill_days(now: datetime) -> Window:
-    """Give the 30 whole days that end 3 days before now."""
+    """Give the 7 whole days that end 3 days before now."""
     end = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=DAYS_BEHIND)
     return Window(end - timedelta(days=BILL_DAYS), end)
 
@@ -135,9 +136,9 @@ def added(lines: Iterable[Paid]) -> Paid:
     return Paid(sum(line.regular for line in found), sum(line.paid for line in found))
 
 
-def a_month(dollars: float) -> float:
-    """Give what dollars over the bill's 30 days are over a month of 730 hours."""
-    return dollars * HOURS_PER_MONTH / BILL_HOURS
+def a_month(dollars: float, days: Window) -> float:
+    """Give what dollars over a bill's days are over a month of 730 hours."""
+    return dollars * HOURS_PER_MONTH / ((days.end - days.start) / HOUR)
 
 
 def joined(read: Callable[[str], Mapping[str, Price]], regions: Sequence[str]) -> Dict[str, Price]:

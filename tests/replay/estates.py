@@ -228,8 +228,8 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
       autoscaler $216, a Windows machine $312, a GPU one $619, ARM 40 + 11 + 7 = $58, cluster fees $73 and support $365.
     - vm-build and i-09 aren't production and ran all of the window: vm-build, on the cheaper types below, 0.16 x (730 -
       260.71) = 75.09, and i-09 0.20 x 469.29 = 93.86. With cluster-dev's 576 it is $745.
-    - A 1-year commitment to a regular machine of three AKS clusters and to vm-one: today's reservation pays for 360 of
-      720 hours at 0.40, 146 a month, of the three's 3 x 0.17 x 730 = 372.30, whose share is the largest. Of the 226.30
+    - A 1-year commitment to a regular machine of three AKS clusters and to vm-one: today's reservation pays for 84 of
+      168 hours at 0.40, 146 a month, of the three's 3 x 0.17 x 730 = 372.30, whose share is the largest. Of the 226.30
       left a commitment saves 0.06 / 0.17, 79.87, of vm-one's 0.40 x 730 = 292 0.14 / 0.40, 102.20, and to i-07 (0.40 -
       0.28) x 730 = 87.60: $270.
     - The EKS cluster's two Ingresses can share a load balancer: 730 x 0.0252 = 18.40 for the one that goes, $18.
@@ -269,14 +269,14 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
         spot_group("workers-self"),
         *aws_unused("balancer-idle"),
         *aws_bill(
-            used=[(("EU-BoxUsage:m6i.2xlarge", "RunInstances"), "720", "Hrs", "259.2")],
+            used=[(("EU-BoxUsage:m6i.2xlarge", "RunInstances"), "168", "Hrs", "60.48")],
             disks=[(("EBS:VolumeUsage.gp2",), "1000", "GB-Month", "100")],
         ),
     ]
     bill = azure_bill(
-        (540.0, 1800.0, "OnDemand", "meter-d8s"),
-        (108.0, 360.0, "Reservation", "meter-d8s"),
-        (180.0, 10.0, "OnDemand", "meter-p10"),
+        (126.0, 420.0, "OnDemand", "meter-d8s"),
+        (25.2, 84.0, "Reservation", "meter-d8s"),
+        (42.0, 2.3333333333, "OnDemand", "meter-p10"),
     )
     shared = [
         bill,

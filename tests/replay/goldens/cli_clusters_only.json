@@ -26,7 +26,7 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 3,
-   "sha256": "a1f98066a35c8a4a7a36f2c68bba6cc49912013285b84a4ed6eb50665c5f49cb",
+   "sha256": "bf57e717c45cf5f947cd1928880e63bba94e48cde2cde1d9e28db61b4ea9e528",
    "text": [
     [
      "Cloud cost assessment",
@@ -245,13 +245,13 @@
      "commitment",
      "where",
      "the",
-     "bill",
-     "of",
-     "the",
      "last",
-     "30",
+     "7",
      "days",
-     "shows",
+     "on",
+     "the",
+     "bill",
+     "show",
      "none",
      "Buy",
      "1-",

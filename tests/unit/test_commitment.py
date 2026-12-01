@@ -59,7 +59,7 @@ class OneYearTest(unittest.TestCase):
         items = (Item(Kind.TYPE, f"3 \xd7 {D4S}", Place(AZURE, "", "eastus"), "", 160.98),)
         expected = Saving(
             "A 1-year commitment",
-            "these machines run all year, and have no commitment where the bill of the last 30 days shows none",
+            "these machines run all year, and have no commitment where the last 7 days on the bill show none",
             "Buy 1-year reservations (Azure; a savings plan for the sizes that have none) "
             "or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront.",
             items,

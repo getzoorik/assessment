@@ -1,7 +1,7 @@
 """What each bill pays for a dollar of regular price, and the saving with the discounts it has today."""
 
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Mapping, Tuple, Union
 
 from tests.replay.bills import DAYS
@@ -79,9 +79,10 @@ class PaidTest(unittest.TestCase):
         self.assertEqual(added([Paid(40.0, 20.0), Paid(10.0, 10.0)]), Paid(50.0, 30.0))
         self.assertEqual(added([]), NOTHING)
 
-    def test_a_month_of_30_days_is_730_hours(self) -> None:
-        """$72 over 720 hours is $73 over 730."""
-        self.assertAlmostEqual(a_month(72.0), 73.0, places=9)
+    def test_a_month_is_730_hours_of_what_the_days_come_to(self) -> None:
+        """$72 over 30 days, 720 hours, is $73, and $16.80 over 7 days, 168 hours, is $73 too."""
+        self.assertAlmostEqual(a_month(72.0, DAYS), 73.0, places=9)
+        self.assertAlmostEqual(a_month(16.8, Window(DAYS.end - timedelta(days=7), DAYS.end)), 73.0, places=9)
 
     def test_a_region_with_no_prices_leaves_the_others(self) -> None:
         """The price list of one region can't be read: its lines have no price, and the other region's keep theirs."""
@@ -98,11 +99,10 @@ class PaidTest(unittest.TestCase):
 class BillDaysTest(unittest.TestCase):
     """The days a bill is read for."""
 
-    def test_the_30_whole_days_end_3_days_before_the_run(self) -> None:
-        """A run on 15 November at 17:20 reads 14 October to 12 November: 18 + 12 = 30 days."""
+    def test_the_7_whole_days_end_3_days_before_the_run(self) -> None:
+        """A run on 15 November at 17:20 reads 6 to 12 November, so a commitment of 5 November is on all of them."""
         days = bill_days(datetime(2026, 11, 15, 17, 20, 31, 5, tzinfo=timezone.utc))
-        self.assertEqual(days, DAYS)
-        self.assertEqual((days.end - days.start).days, 30)
+        self.assertEqual(days, Window(datetime(2026, 11, 6, tzinfo=timezone.utc), DAYS.end))
 
 
 class ReadBillsTest(unittest.TestCase):

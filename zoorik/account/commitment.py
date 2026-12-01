@@ -17,7 +17,7 @@ from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.workers import parallel
 
 ROW = "A 1-year commitment"
-ASSUMPTION = "these machines run all year, and have no commitment where the bill of the last 30 days shows none"
+ASSUMPTION = "these machines run all year, and have no commitment where the last 7 days on the bill show none"
 TODO = (
     "Buy 1-year reservations (Azure; a savings plan for the sizes that have none) "
     "or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront."

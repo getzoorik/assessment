@@ -1,6 +1,6 @@
 """Made-up VMs and disks for the account part of the whole command, the bills, and the answers each read gets for them.
 
-What a VM and its disks did is over the 14 days before the run, and a bill is of the 30 whole days that end 3 days
+What a VM and its disks did is over the 14 days before the run, and a bill is of the 7 whole days that end 3 days
 before it.
 """
 
@@ -53,8 +53,8 @@ from zoorik.cloud.cli import Window
 from zoorik.metrics.azure import MACHINE_METRICS
 from zoorik.pricing.machines import ON_DEMAND_TERMS, System
 
-# The 30 days of the bills of a run on 5 January 2026.
-BILL_DAYS = Window(datetime(2025, 12, 4, tzinfo=timezone.utc), datetime(2026, 1, 3, tzinfo=timezone.utc))
+# The 7 days of the bills of a run on 5 January 2026.
+BILL_DAYS = Window(datetime(2025, 12, 27, tzinfo=timezone.utc), datetime(2026, 1, 3, tzinfo=timezone.utc))
 D8S_V5, D8AS_V5, D4PS_V5 = "Standard_D8s_v5", "Standard_D8as_v5", "Standard_D4ps_v5"
 # The first hour of the metric window, and how many it has.
 FIRST_HOUR = datetime(2025, 12, 22, 9, tzinfo=timezone.utc)
