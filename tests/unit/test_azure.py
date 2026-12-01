@@ -17,9 +17,7 @@ from zoorik.cloud.azure import (
     CONTAINERS_QUERY,
     DISK_QUERY,
     GRAPH_URL,
-    INSTANCE,
     MANAGED_GROUPS_QUERY,
-    OS_DISK_QUERY,
     POOL_VMS_QUERY,
     RESOURCES_QUERY,
     RUN_COMMAND_TIMEOUT,
@@ -99,6 +97,7 @@ NO_FACTS = VmFacts(
     os_cached=False,
     os_accelerated=False,
     os_on_host=False,
+    own_disk=None,
 )
 
 
@@ -225,18 +224,10 @@ def without(record: Dict[str, object], key: str) -> Dict[str, object]:
     return {name: value for name, value in record.items() if name != key}
 
 
-def os_disk_row(machine: str, **changes: object) -> Dict[str, object]:
-    """Make a machine's row of the own disks: a VM's managed P10 with no delete option, with changes."""
-    row: Dict[str, object] = {
-        "id": machine,
-        "holder": "microsoft.compute/virtualmachines",
-        "sku": "Premium_LRS",
-        "sizeGb": 128,
-        "local": "",
-        "deletion": "",
-    }
-    row.update(changes)
-    return row
+def own_disk(**changes: object) -> Dict[str, object]:
+    """Make a VM's own disk as its record lists it: a P10, with changes."""
+    disk: Dict[str, object] = {"diskSizeGB": 128, "managedDisk": {"storageAccountType": "Premium_LRS"}}
+    return {**disk, **changes}
 
 
 def graph_call(query: str, subscriptions: List[str], page: object, token: str = "") -> Call:
@@ -749,6 +740,7 @@ class ResourceGraphTest(CloudTestCase):
             os_cached=False,
             os_accelerated=False,
             os_on_host=False,
+            own_disk=None,
         )
         self.assertEqual(found, expected)
 
@@ -877,33 +869,42 @@ class ResourceGraphTest(CloudTestCase):
         with self.assertRaisesRegex(UnexpectedResponse, r"data\[0\]\.managedBy is missing"):
             AzureCli(host, StartedCommands()).managed_groups(["sub-one"])
 
-    def test_machines_own_disks_are_read_once(self) -> None:
-        """A VM's goes with it only when its delete option says so; a scale set's instance always takes its own.
+    def test_machines_own_disks_come_from_the_records_of_the_vms(self) -> None:
+        """A VM's goes with it only when its delete option says so; a scale set's machine always takes its own.
 
-        A disk on local storage needs no kind. A row with no size, one with neither, and one that can't be read aren't
-        kept.
+        A disk on local storage needs no kind. One with no size and one with neither aren't known, and a row that can't
+        be read leaves out only itself. The records are those of every other read: they are read once.
         """
-        rows = [
-            os_disk_row("vm-one", deletion="Delete"),
-            os_disk_row("vm-two"),
-            os_disk_row("vm-three", deletion="Detach"),
-            os_disk_row("instance-one", holder=INSTANCE),
-            os_disk_row("instance-two", holder=INSTANCE, sku="", sizeGb=300, local="Local"),
-            os_disk_row("no-size", sizeGb=None),
-            os_disk_row("no-kind", sku=""),
-            os_disk_row("unreadable", sizeGb="128 GB"),
+        scaled = "virtualMachineScaleSets/pool-one/virtualMachines/"
+        disks = [
+            ("vm-one", own_disk(deleteOption="Delete")),
+            ("vm-two", own_disk()),
+            ("vm-three", own_disk(deleteOption="Detach")),
+            ("no-size", own_disk(diskSizeGB=None)),
+            ("no-kind", own_disk(managedDisk=None)),
+            ("no-disk", None),
+            ("unreadable", own_disk(diskSizeGB="128 GB")),
         ]
-        host, runner = self.host([graph_call(OS_DISK_QUERY, ["sub-one", "sub-two"], {"data": rows})])
+        on_host = own_disk(diskSizeGB=300, managedDisk=None, diffDiskSettings={"option": "Local"})
+        vms = {"data": [vm_row(name, osDisk=disk) for name, disk in disks]}
+        set_vms = {"data": [vm_row(f"{scaled}0", osDisk=own_disk()), vm_row(f"{scaled}1", osDisk=on_host)]}
+        host, runner = self.host(
+            [
+                graph_call(VM_QUERY, ["sub-one", "sub-two"], vms),
+                graph_call(SET_VM_QUERY, ["sub-one", "sub-two"], set_vms),
+            ]
+        )
         cli = AzureCli(host, StartedCommands())
+        prefix = "/subscriptions/sub-one/"
         expected = {
-            "vm-one": OsDisk("Premium_LRS", 128, False, True),
-            "vm-two": OsDisk("Premium_LRS", 128, False, False),
-            "vm-three": OsDisk("Premium_LRS", 128, False, False),
-            "instance-one": OsDisk("Premium_LRS", 128, False, True),
-            "instance-two": OsDisk("", 300, True, True),
+            f"{prefix}vm-one": OsDisk("Premium_LRS", 128, False, True),
+            f"{prefix}vm-two": OsDisk("Premium_LRS", 128, False, False),
+            f"{prefix}vm-three": OsDisk("Premium_LRS", 128, False, False),
+            f"{prefix}{scaled}0".lower(): OsDisk("Premium_LRS", 128, False, True),
+            f"{prefix}{scaled}1".lower(): OsDisk("", 300, True, True),
         }
         self.assertEqual([cli.os_disks(("sub-one", "sub-two")) for _ in range(2)], [expected, expected])
-        self.assertEqual(len(runner.runs), 1)
+        self.assertEqual(len(runner.runs), 2)
 
     def test_a_clusters_pool_vms_are_read_from_its_node_group(self) -> None:
         """One of a scale set has its pool's name, one of node auto-provisioning its NodePool's; an odd row is left out.

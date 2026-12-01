@@ -82,12 +82,17 @@ def graph_args(query: str) -> List[str]:
     return ["rest", "--method", "post", "--url", azure_cloud.GRAPH_URL, "--body", json.dumps(body)]
 
 
+def vms_read(vms: Sequence[Json]) -> Call:
+    """Make Resource Graph's answer on the subscription's VMs."""
+    return az_call(graph_args(azure_cloud.VM_QUERY), {"data": list(vms)})
+
+
 def azure_inventory(vms: Sequence[Json], disks: Sequence[Json], groups: Sequence[Json] = ()) -> List[Call]:
     """Make Resource Graph's answers: the subscription is readable and holds the VMs, the disks and managed groups."""
     return [
         az_call(graph_args(azure_cloud.SUBSCRIPTIONS_QUERY), {"data": [{"subscriptionId": SUB}]}),
         az_call(graph_args(azure_cloud.DISK_QUERY), {"data": list(disks)}),
-        az_call(graph_args(azure_cloud.VM_QUERY), {"data": list(vms)}),
+        vms_read(vms),
         az_call(graph_args(azure_cloud.MANAGED_GROUPS_QUERY), {"data": list(groups)}),
     ]
 
@@ -582,6 +587,9 @@ def aws_scenario(name: str, calls: Sequence[Call], answers: Sequence[Optional[bo
 # ---------------------------------------------------------------- Azure scenarios
 
 
+LINUX_VM = vm_row("vm-one", [attached(0, "data-one", 1024), attached(1, "data-two", 512)])
+
+
 def linux_vm() -> DiskScenario:
     """Assess a Linux VM in zone 1 with a P30 and a P20 data disk, read after a yes: its pool goes on Premium SSD v2.
 
@@ -590,13 +598,12 @@ def linux_vm() -> DiskScenario:
     730 hours: 4.67 for 64 GiB and 0.58 for 8 GiB, 23.93 in all. The disks cost 130 + 70 = 200, so the saving is
     176.07 a month.
     """
-    vm = vm_row("vm-one", [attached(0, "data-one", 1024), attached(1, "data-two", 512)])
     disks = [disk_row("data-one", 1024, "P30"), disk_row("data-two", 512, "P20")]
     printed = guest_output("L", [("0", ["/data"]), ("1", ["/logs"])], {"/data": 200, "/logs": 50}, AZURE_KERNEL)
     one = [hour(HOUR_ONE, (300, 200), (20e6, 10e6)), hour(HOUR_TWO, (100, 100), (5e6, 5e6))]
     two = [hour(HOUR_ONE, (50, 50), (2e6, 2e6)), hour(HOUR_TWO, (20, 20), (1e6, 1e6))]
     calls = [
-        *azure_inventory([vm], disks),
+        *azure_inventory([LINUX_VM], disks),
         skus(),
         run_command("vm-one", printed),
         *monitor({"vm-one": {0: one, 1: two}}),

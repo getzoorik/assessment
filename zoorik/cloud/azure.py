@@ -193,18 +193,7 @@ MANAGED_GROUPS_QUERY = """resourcecontainers
 | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and isnotempty(managedBy)
 | project subscriptionId, name, managedBy
 | order by subscriptionId asc, name asc"""
-OS_DISK_QUERY = """resources
-| where type =~ 'microsoft.compute/virtualmachines'
-| union (computeresources | where type =~ 'microsoft.compute/virtualmachinescalesets/virtualmachines')
-| project id = tolower(id), holder = tolower(type),
-    sku = tostring(properties.storageProfile.osDisk.managedDisk.storageAccountType),
-    sizeGb = toint(properties.storageProfile.osDisk.diskSizeGB),
-    local = tostring(properties.storageProfile.osDisk.diffDiskSettings.option),
-    deletion = tostring(properties.storageProfile.osDisk.deleteOption)
-| order by id asc"""
-# What the rows of that query say of a scale set's instance, of a disk on the machine's local storage, and of one that
-# is deleted with its VM.
-INSTANCE = "microsoft.compute/virtualmachinescalesets/virtualmachines"
+# What a VM's record says of an OS disk on the machine's local storage, and of one that is deleted with its VM.
 LOCAL_DISK = "Local"
 DELETED = "Delete"
 # The places for an OS disk on a size's local storage, as its SKU names them.
@@ -417,6 +406,17 @@ class Terms:
 
 
 @dataclass(frozen=True)
+class OsDisk:
+    """A machine's own disk: its kind and size, and whether it is the machine's local storage and goes with it."""
+
+    # Empty for one on the machine's local storage that names no kind.
+    sku: str
+    size_gb: int
+    local: bool
+    goes: bool
+
+
+@dataclass(frozen=True)
 class VmFacts:
     """What says how a VM is bought and what it may become; a text is "" where Azure doesn't give it."""
 
@@ -444,6 +444,8 @@ class VmFacts:
     os_accelerated: bool
     # The OS disk is kept on the host, and nowhere else.
     os_on_host: bool
+    # None for one whose size, or whose kind where it has one, isn't given.
+    own_disk: Optional[OsDisk]
 
 
 @dataclass(frozen=True)
@@ -523,17 +525,6 @@ class ManagedGroup:
     subscription: str
     name: str
     managed_by: str
-
-
-@dataclass(frozen=True)
-class OsDisk:
-    """A machine's own disk: its kind and size, and whether it is the machine's local storage and goes with it."""
-
-    # Empty for one on the machine's local storage that names no kind.
-    sku: str
-    size_gb: int
-    local: bool
-    goes: bool
 
 
 @dataclass(frozen=True)
@@ -864,7 +855,6 @@ class AzureCli:
         self._containers: Memo[Tuple[str, ...], Dict[Holder, Container]] = Memo(self._read_containers)
         self._changes: Memo[Tuple[str, ...], Changes] = Memo(self._read_changes)
         self._skus: Memo[Tuple[str, str], RegionSkus] = Memo(self._read_skus)
-        self._os_disks: Memo[Tuple[str, ...], Mapping[str, OsDisk]] = Memo(self._read_os_disks)
         self._containers_plans: Memo[str, bool] = Memo(self._read_containers_plan)
 
     def scope(self) -> AzureScope:
@@ -995,16 +985,13 @@ class AzureCli:
         return self._groups.get(tuple(subscriptions))
 
     def os_disks(self, subscriptions: Tuple[str, ...]) -> Mapping[str, OsDisk]:
-        """Read the own disk of each machine of the subscriptions, by the machine's id in lowercase; read once per run.
+        """Give the own disk of each machine of the subscriptions, by the machine's id in lowercase.
 
-        A machine whose disk the read doesn't describe isn't in it.
+        A machine whose disk its record doesn't describe isn't in it.
         """
-        return self._os_disks.get(subscriptions)
-
-    def _read_os_disks(self, subscriptions: Tuple[str, ...]) -> Mapping[str, OsDisk]:
-        """Read the machines' own disks, through Resource Graph, each row apart."""
-        rows = listed(self._graph(OS_DISK_QUERY, subscriptions), _os_disk).read
-        return {machine: disk for machine, disk in rows if disk is not None}
+        machines = (*self.virtual_machines(subscriptions).read, *self.set_virtual_machines(subscriptions).read)
+        found = ((machine.id.lower(), machine.facts.own_disk) for machine in machines)
+        return {machine: disk for machine, disk in found if disk is not None}
 
     def containers_plan(self, subscription: str) -> bool:
         """Tell whether a subscription pays for Defender for Containers: its plan is on and its trial is over."""
@@ -1360,7 +1347,19 @@ def _vm_facts(row: Record, os_disk: Optional[Record]) -> VmFacts:
         os_cached=os_disk is not None and _cached(os_disk),
         os_accelerated=os_disk is not None and _accelerated(os_disk),
         os_on_host=os_disk is not None and os_disk.optional_record("diffDiskSettings") is not None,
+        own_disk=None if os_disk is None else _own_disk(os_disk, in_uniform_set(row.text("id"))),
     )
+
+
+def _own_disk(record: Record, in_set: bool) -> Optional[OsDisk]:
+    """Read a VM's own disk as its record lists it; a Uniform scale set's VM always takes its own with it."""
+    managed, local = record.optional_record("managedDisk"), record.optional_record("diffDiskSettings")
+    sku = "" if managed is None else managed.optional_text("storageAccountType") or ""
+    on_host = local is not None and local.optional_text("option") == LOCAL_DISK
+    size = record.optional_integer("diskSizeGB")
+    if size is None or not (on_host or sku):
+        return None
+    return OsDisk(sku, size, on_host, in_set or record.optional_text("deleteOption") == DELETED)
 
 
 def _data_disk(record: Record) -> DataDiskRef:
@@ -1481,15 +1480,6 @@ def _metric_point(record: Record) -> MetricPoint:
         average=record.optional_number("average"),
         count=record.optional_number("count"),
     )
-
-
-def _os_disk(row: Record) -> Tuple[str, Optional[OsDisk]]:
-    """Read one machine's own disk, by the machine's id; None for one with no size, or with no kind where it has one."""
-    sku, size = row.text("sku"), row.optional_integer("sizeGb")
-    local = row.text("local") == LOCAL_DISK
-    goes = row.text("holder") == INSTANCE or row.text("deletion") == DELETED
-    known = None if size is None or not (local or sku) else OsDisk(sku, size, local, goes)
-    return row.text("id"), known
 
 
 def _texts(record: Record, key: str) -> Set[str]:

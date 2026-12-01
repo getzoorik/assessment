@@ -32,7 +32,7 @@ from tests.replay.clusters import (
     top,
     volume,
 )
-from tests.replay.disks import AZURE_PRICES, ebs_prices, graph_args, skus
+from tests.replay.disks import AZURE_PRICES, ebs_prices, graph_args, skus, vm_row, vms_read
 from tests.replay.disks import volume as ebs_volume
 from tests.replay.recording import TEMP, Body, Call, Failure, Fetch
 from tests.replay.scenarios import (
@@ -53,7 +53,7 @@ from tests.replay.scenarios import (
     instances_args,
 )
 from zoorik.cloud.aws import AWS, AwsScope
-from zoorik.cloud.azure import AZURE, INSTANCE, OS_DISK_QUERY, AzureScope
+from zoorik.cloud.azure import AZURE, SET_VM_QUERY, AzureScope
 from zoorik.kubectl.api import PAGE_SIZE
 from zoorik.kubectl.objects import AUTOSCALERS, VOLUMES, Json, Kind
 from zoorik.kubectl.usage import SampleWindow
@@ -195,25 +195,23 @@ CANDIDATE_PRICES = machine_prices(*D4S_ITEMS, *F4S_ITEMS)
 D4S_PRICES = (MACHINE_PRICES, AZURE_PRICES)
 
 
-def os_disk(name: str) -> Json:
-    """Make a scale set's machine's row of the own disks: a P10, which goes when the machine goes."""
-    group = f"/subscriptions/{SUB}/resourcegroups/{GROUP}-nodes"
-    return {
-        "id": f"{group}/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/{name}",
-        "holder": INSTANCE,
-        "sku": "Premium_LRS",
-        "sizeGb": 128,
-        "local": "",
-        "deletion": "",
-    }
+def set_machine(name: str) -> Json:
+    """Make a scale set's machine's row: its own disk is a P10, which goes when the machine goes."""
+    group = f"/subscriptions/{SUB}/resourceGroups/{GROUP}-nodes"
+    own = {"diskSizeGB": 128, "managedDisk": {"storageAccountType": "Premium_LRS"}}
+    sets = f"{group}/providers/Microsoft.Compute/virtualMachineScaleSets/pool-system"
+    return vm_row(name, [], id=f"{sets}/virtualMachines/{name}", osDisk=own)
 
 
-def os_disks(names: Sequence[str]) -> Call:
-    """Make Resource Graph's answer on the subscription's machines' own disks: a P10 for each of names."""
-    return az_call(graph_args(OS_DISK_QUERY), {"data": [os_disk(name) for name in names]})
+def machines_read(names: Sequence[str]) -> List[Call]:
+    """Make Resource Graph's answers on the subscription's machines, called names: each is a scale set's, with a P10."""
+    return [
+        vms_read([]),
+        az_call(graph_args(SET_VM_QUERY), {"data": [set_machine(name) for name in names]}),
+    ]
 
 
-OS_DISKS_REFUSED = az_failure(graph_args(OS_DISK_QUERY), REFUSED_AZURE)
+MACHINES_REFUSED = az_failure(graph_args(SET_VM_QUERY), REFUSED_AZURE)
 PLAN_URL = f"/subscriptions/{SUB}/providers/Microsoft.Security/pricings/Containers?api-version=2024-01-01"
 PLAN_ARGS = ["rest", "--method", "get", "--url", PLAN_URL]
 # The subscription's plan of Defender for Containers: never turned on, on with its trial over, and refused.
@@ -441,7 +439,7 @@ def invoked(scenario: str, name: str, access: Mapping[str, object], sku: str) ->
         aks_list(aks_record(name, apiServerAccessProfile=access, sku={"name": sku, "tier": "Standard"})),
         *long_invoke_calls(WINDOW, logs, replace(AKS, name=name)),
         skus(*VM_TYPES),
-        os_disks(["node-one"]),
+        *machines_read(["node-one"]),
         PLAN_OFF,
     ]
     return azure_scenario(scenario, calls, (CANDIDATE_PRICES, AZURE_PRICES))
@@ -466,8 +464,8 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     name = "cluster-public"
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     reads = direct_calls(worked_figure(window), kubeconfig=kubeconfig("aks", SUB, GROUP, name))
-    disks = os_disks([f"node-{number}" for number in range(1, 6)])
-    calls = [aks_list(record, *others), credentials(name), *reads, skus(*VM_TYPES), disks, PLAN_OFF]
+    machines = machines_read([f"node-{number}" for number in range(1, 6)])
+    calls = [aks_list(record, *others), credentials(name), *reads, skus(*VM_TYPES), *machines, PLAN_OFF]
     return azure_scenario("aks-public", calls, (CANDIDATE_PRICES, AZURE_PRICES))
 
 
@@ -485,8 +483,8 @@ def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) 
         listing = kubectl("get", "--raw", f"{kind.path}?limit={PAGE_SIZE}", kubeconfig=path)
         refusal = call(listing, exit_code=1, stderr=error)
         reads = [refusal if each.argv == listing else each for each in reads]
-    disks = os_disks([machine["metadata"]["name"] for machine in cluster.objects["nodes"]])
-    return [aks_list(record), credentials(name), *reads, skus(VM_TYPES[0]), disks, PLAN_OFF]
+    machines = machines_read([machine["metadata"]["name"] for machine in cluster.objects["nodes"]])
+    return [aks_list(record), credentials(name), *reads, skus(VM_TYPES[0]), *machines, PLAN_OFF]
 
 
 def with_answers(calls: Sequence[Call], *answers: Call) -> List[Call]:
@@ -519,7 +517,7 @@ def aks_quiet_hours_not_counted() -> KubernetesScenario:
     """
     calls = d4s_reads("cluster-quiet", quiet_hours(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
     prices = (machine_prices(D4S_ITEMS[0]), AZURE_PRICES)
-    return azure_scenario("aks-quiet-hours-not-counted", with_answers(calls, OS_DISKS_REFUSED, PLAN_REFUSED), prices)
+    return azure_scenario("aks-quiet-hours-not-counted", with_answers(calls, MACHINES_REFUSED, PLAN_REFUSED), prices)
 
 
 def aks_volumes_not_read() -> KubernetesScenario:
