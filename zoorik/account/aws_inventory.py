@@ -23,6 +23,7 @@ from zoorik.account.model import (
 )
 from zoorik.account.reading import Unread, claim_of, left_out, made_since, scheduled_on, unreadable
 from zoorik.cloud.aws import (
+    ELSEWHERE,
     GROUP_TAG,
     NAME_TAG,
     OWN_HARDWARE,
@@ -35,6 +36,7 @@ from zoorik.cloud.aws import (
     Ec2Instance,
     InstanceType,
     VolumeHolder,
+    priced_here,
 )
 from zoorik.cloud.cli import Window, utc_text, utc_time
 from zoorik.cloud.fields import Listed
@@ -49,7 +51,6 @@ from zoorik.savings import Place
 from zoorik.system.workers import parallel
 
 NOT_SURE = "could not tell EKS nodes apart"
-ELSEWHERE = "in a Local or Wavelength Zone or on an Outpost, at other prices than the region's"
 # The tags that EMR and Batch give their instances, whose sizes and number are theirs to set.
 SERVICE_TAGS = ("aws:elasticmapreduce:job-flow-id", "AWSBatchServiceTag")
 # The tags of a volume that was made for a Kubernetes volume claim.
@@ -172,11 +173,6 @@ class AwsAccount:
         """Read a region's Auto Scaling groups; none when they can't be read."""
         what = f"AWS's Auto Scaling groups in {region}"
         return unread.attempt(what, lambda: self._cli.auto_scaling_groups(region), unread.machines) or {}
-
-
-def priced_here(region: str, zone: str, outpost: str) -> bool:
-    """Tell whether a disk or VM has its region's prices: it is in one of the region's own zones, and on no Outpost."""
-    return not outpost and zone[:-1] in ("", region)
 
 
 def serviced(instance: Ec2Instance) -> bool:

@@ -152,6 +152,8 @@ TAGS_AT_ONCE = 20
 # What an ARN of a load balancer holds before the name its metrics have.
 BALANCER_ARN = ":loadbalancer/"
 LAST_PORT = 65535
+# Why an instance or volume has other prices than its region's.
+ELSEWHERE = "in a Local or Wavelength Zone or on an Outpost, at other prices than the region's"
 
 
 @dataclass(frozen=True)
@@ -520,6 +522,11 @@ class SecurityGroup:
 
     tags: Mapping[str, str]
     inbound: Tuple[InboundRule, ...]
+
+
+def priced_here(region: str, zone: str, outpost: str) -> bool:
+    """Tell whether a disk or VM has its region's prices: it is in one of the region's own zones, and on no Outpost."""
+    return not outpost and zone[:-1] in ("", region)
 
 
 def balancer_name(arn: str) -> str:

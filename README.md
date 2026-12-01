@@ -731,7 +731,7 @@ Every figure is at list prices. Where your bill is below them, a line under the 
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size that takes no premium disks or has fewer than 8 data-disk slots;
-  - on AWS, an instance whose record doesn't name its root volume, or an instance type that isn't Nitro, because each volume must be an NVMe device named by its volume id;
+  - on AWS, an instance in a Local or Wavelength Zone or on an Outpost, whose volumes have other prices than the region's, one whose record doesn't name its root volume, or an instance type that isn't Nitro, because each volume must be an NVMe device named by its volume id;
   - disk usage not read, for example because you answered no, the VM is not running, or Systems Manager doesn't manage the instance;
   - not enough free data-disk slots to build the pool beside today's disks;
   - a pool that would cost no less;

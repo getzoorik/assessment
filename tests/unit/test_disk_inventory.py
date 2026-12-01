@@ -272,6 +272,28 @@ class AwsInventoryTest(CloudTestCase):
         self.assertEqual(inventory.not_assessed, (named,))
         self.assertEqual((inventory.vms, inventory.read, len(runner.runs)), ((), (ScopeRead(EU, 3, 0),), 2))
 
+    def test_an_instance_at_other_prices_than_its_regions_is_named(self) -> None:
+        """In a Local Zone, in a Wavelength Zone and on an Outpost. Those in the region's zones stay, or in none.
+
+        An EKS node among them is the Kubernetes part's.
+        """
+        data = [("/dev/sdf", "vol-01")]
+        outpost = {"OutpostArn": "arn:aws:outposts:eu-west-1:123456789012:outpost/op-01"}
+        items = [
+            {**instance(1, "m6i.2xlarge", data), "Placement": {"AvailabilityZone": "eu-west-1c"}},
+            {**instance(2, "m6i.2xlarge", data), "Placement": {"AvailabilityZone": "eu-west-1-lon-1a"}},
+            {**instance(3, "m6i.2xlarge", data), "Placement": {"AvailabilityZone": "eu-west-1-wl1-dub-wlz-1"}},
+            {**instance(4, "m6i.2xlarge", data), "Placement": {"AvailabilityZone": "eu-west-1a"}, **outpost},
+            instance(5, "m6i.2xlarge", data),
+            {**instance(6, "m6i.2xlarge", data, {"eks:cluster-name": "cluster-one"}), **outpost},
+        ]
+        calls = [*region_reads(EU, items, []), types_call(), ssm_online([])]
+        inventory, _ = self.read(calls)
+        self.assertEqual([vm.name for vm in inventory.vms], ["i-01", "i-05"])
+        reason = "in a Local or Wavelength Zone or on an Outpost, at other prices than the region's"
+        named = tuple(NotAssessed(AWS, ACCOUNT, EU, f"i-0{number}", reason) for number in (2, 3, 4))
+        self.assertEqual(inventory.not_assessed, named)
+
     def test_a_volume_whose_record_cannot_be_read_has_none(self) -> None:
         """Its instance's disk says so, and it is counted; the volume beside it is read."""
         item = instance(1, "m6i.2xlarge", [("/dev/sdf", "vol-01"), ("/dev/sdg", "vol-02")])
