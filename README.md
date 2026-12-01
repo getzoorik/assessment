@@ -335,7 +335,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1 to 3), by the CPU and memory each workload frees in step 1. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
 
 **Prices** are USD list prices:
-- **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 10. A size whose record says that it has no Spot machines has no Spot price, though the price list has one for some. An item of the list that can't be read prices nothing;
+- **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 10. A size whose record says that it has no Spot machines has no Spot price, though the price list has one for some. An item of the list that can't be read prices nothing, and neither does an old price that the list still holds beside the new one;
 - **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 10, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none.
 
 Only Linux machines are priced. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
@@ -378,7 +378,7 @@ The run estimates a saving for each Linux VM whose disk usage was read: the data
    - The disks' cost today covers every priced data disk of the VMs read, each disk counted once. A disk that stays as it is costs the same today and after.
 
 **Prices:**
-- **Azure:** the public Azure Retail Prices API, using pay-as-you-go USD list prices for each disk's region, read at run time.
+- **Azure:** the public Azure Retail Prices API, using pay-as-you-go USD list prices for each disk's region, read at run time. An old price that the list still holds beside the new one prices nothing.
   - **Premium SSD, Standard SSD and Standard HDD:** priced by size tier. A Premium SSD set to a higher performance tier is priced at that tier.
   - **Premium SSD v2 and Ultra Disk:** priced by provisioned GB, IOPS and MB/s, over a 730-hour month.
 - **AWS:** the AWS Price List API, using on-demand USD list prices for each volume's region, read at run time. EBS charges by the month:
