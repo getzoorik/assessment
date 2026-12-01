@@ -43,7 +43,7 @@ from zoorik.kubernetes.model import (
     Rate,
     line_of,
 )
-from zoorik.kubernetes.one_pool import one_pool
+from zoorik.kubernetes.one_pool import has_gpu, one_pool
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, Step, line_months
 from zoorik.kubernetes.steps.bare_pods import BarePods
@@ -58,6 +58,7 @@ from zoorik.kubernetes.steps.scheduled_jobs import ScheduledJobs, job_hours, unr
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot, unpriced
 from zoorik.kubernetes.steps.startup import StartUp
+from zoorik.kubernetes.steps.windows import WindowsMachines, unread_windows, windows_machines
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import Capacity, MachinePrices, System
@@ -67,8 +68,8 @@ from zoorik.system.workers import parallel
 # How each cloud's lines name the scope its clusters are listed in.
 SCOPE_WORDS = {AZURE: "Subscription", AWS: "Region"}
 
-# What a machine is priced by: its cloud, region, machine type and capacity.
-PriceKey = Tuple[str, str, str, Capacity]
+# What a machine is priced by: its cloud, region, machine type and capacity, and the system its price holds.
+PriceKey = Tuple[str, str, str, Capacity, System]
 # A machine's hourly price, or why it has none.
 Price = Union[float, str]
 # A region's machine types are read once for each subscription or account: its cloud, account and region.
@@ -155,7 +156,7 @@ class KubernetesAssessment:
         listed = self._type_lists(assessed)
         planned = self._plans(assessed, listed)
         extras = self._extras(assessed, listed)
-        prices = offered(self._prices(assessed, planned), listed)
+        prices = offered(self._prices(assessed, planned, extras), listed)
         return KubernetesResult(
             clusters=tuple(
                 assess(each, types_of(each.cluster, listed), prices, planned[each.cluster], extras[each.cluster])
@@ -184,7 +185,7 @@ class KubernetesAssessment:
 
     def _type_lists(self, assessed: Sequence[Reading]) -> TypeLists:
         """Read the machine types of each region that has a machine that may have a price, once."""
-        regions = sorted({region_key(each.cluster) for each in assessed if price_keys(each)})
+        regions = sorted({region_key(each.cluster) for each in assessed if may_have_prices(each)})
         return dict(zip(regions, parallel(self._types, regions, self._console.progress("machine type lists"))))
 
     def _plans(self, assessed: Sequence[Reading], listed: TypeLists) -> Dict[ClusterId, Planned]:
@@ -226,18 +227,24 @@ class KubernetesAssessment:
         cloud, account, region = key
         return self._clouds[cloud].catalogue.types(account, region)
 
-    def _prices(self, assessed: Sequence[Reading], planned: Mapping[ClusterId, Planned]) -> Dict[PriceKey, Price]:
-        """Price each machine type, and each candidate, once per region and capacity, a few at a time.
+    def _prices(
+        self, assessed: Sequence[Reading], planned: Mapping[ClusterId, Planned], extras: Mapping[ClusterId, Extras]
+    ) -> Dict[PriceKey, Price]:
+        """Price each machine type, and each candidate, once per region, capacity and system, a few at a time.
 
-        A type bought at the regular price is priced at spot too, for step 10. Each region's price list is read first,
-        once. A price list that can't be read is named once for each cloud.
+        A Linux type bought at the regular price is priced at spot too, for step 10. Each region's price list is read
+        first, once. A price list that can't be read is named once for each cloud.
         """
         found: Set[PriceKey] = set()
         for each in assessed:
-            found |= price_keys(each) | candidate_keys(each.cluster, planned[each.cluster])
-        found |= {(key[0], key[1], key[2], Capacity.SPOT) for key in found if key[3] is Capacity.REGULAR}
-        keys = sorted(found, key=lambda key: (key[0], key[1], key[2], key[3].value))
-        regions = sorted({(cloud, region) for cloud, region, _, _ in keys})
+            found |= price_keys(each, extras[each.cluster]) | candidate_keys(each.cluster, planned[each.cluster])
+        found |= {
+            (cloud, region, machine_type, Capacity.SPOT, system)
+            for cloud, region, machine_type, capacity, system in found
+            if capacity is Capacity.REGULAR and system is System.LINUX
+        }
+        keys = sorted(found, key=lambda key: (key[0], key[1], key[2], key[3].value, key[4].value))
+        regions = sorted({(cloud, region) for cloud, region, *_ in keys})
         parallel(self._read_prices, regions, self._console.progress("price lists"))
         results = parallel(self._hourly, keys, self._console.progress("machine prices"))
         prices: Dict[PriceKey, Price] = {}
@@ -263,8 +270,8 @@ class KubernetesAssessment:
 
     def _hourly(self, key: PriceKey) -> float:
         """Give one machine type's hourly list price in a region, bought one way."""
-        cloud, region, machine_type, capacity = key
-        return self._clouds[cloud].prices.hourly(region, machine_type, capacity, System.LINUX)
+        cloud, region, machine_type, capacity, system = key
+        return self._clouds[cloud].prices.hourly(region, machine_type, capacity, system)
 
 
 def read_line(cluster: ClusterId, read: ClusterRead) -> str:
@@ -282,16 +289,22 @@ def not_assessed_line(named: NotAssessed) -> str:
     return f"Cluster {named.name}{where}: not assessed, {named.reason}"
 
 
-def price_key(cluster: ClusterId, machine: Machine) -> Optional[PriceKey]:
+def may_have_prices(reading: Reading) -> bool:
+    """Tell whether a cluster has a machine that nothing it says of itself leaves without a price."""
+    return any(not machine.note for machine in reading.collected.state.machines)
+
+
+def price_key(cluster: ClusterId, machine: Machine, extras: Extras) -> Optional[PriceKey]:
     """Give what a machine is priced by; None for one that can't have a price."""
-    if machine.note or machine.machine_type is None or machine.capacity is None:
+    system = extras.system(machine)
+    if machine.note or machine.machine_type is None or machine.capacity is None or isinstance(system, str):
         return None
-    return (cluster.cloud, cluster.region, machine.machine_type, machine.capacity)
+    return (cluster.cloud, cluster.region, machine.machine_type, machine.capacity, system)
 
 
-def price_keys(reading: Reading) -> Set[PriceKey]:
+def price_keys(reading: Reading, extras: Extras) -> Set[PriceKey]:
     """Give what each of a cluster's machines that can have a price is priced by."""
-    keys = (price_key(reading.cluster, machine) for machine in reading.collected.state.machines)
+    keys = (price_key(reading.cluster, machine, extras) for machine in reading.collected.state.machines)
     return {key for key in keys if key is not None}
 
 
@@ -317,7 +330,7 @@ def offered(prices: Mapping[PriceKey, Price], listed: TypeLists) -> Dict[PriceKe
     }
 
     def of(key: PriceKey) -> Price:
-        cloud, region, machine_type, capacity = key
+        cloud, region, machine_type, capacity, _ = key
         if capacity is Capacity.SPOT and (cloud, region, machine_type.lower()) in regular:
             return f"no spot machines of {machine_type} in {region}"
         return prices[key]
@@ -338,7 +351,7 @@ def equipped(state: ClusterState, types: Mapping[str, MachineType]) -> ClusterSt
 def candidate_keys(cluster: ClusterId, planned: Planned) -> Set[PriceKey]:
     """Give what each planned candidate is priced by: its type, bought as its part's machines are."""
     return {
-        (cluster.cloud, cluster.region, each.kind.name, part.capacity)
+        (cluster.cloud, cluster.region, each.kind.name, part.capacity, System.LINUX)
         for part, candidates in planned.candidates.items()
         for each in candidates
     }
@@ -356,12 +369,15 @@ def cluster_nodes(reading: Reading) -> ClusterNodes:
 
 
 def rate(key: PriceKey, prices: Mapping[PriceKey, Price], extra: Extra) -> Union[Rate, str]:
-    """Give what a machine priced by key costs with extra, with a regular one's spot price, or why it has no price."""
-    cloud, region, machine_type, capacity = key
+    """Give what a machine priced by key costs with extra, or why it has no price.
+
+    Its spot price is there for a regular one: no step moves a machine that pays for Windows to spot.
+    """
+    cloud, region, machine_type, capacity, system = key
     price = prices[key]
     if isinstance(price, str):
         return price
-    spot = prices[(cloud, region, machine_type, Capacity.SPOT)]
+    spot = None if system is System.WINDOWS else prices[(cloud, region, machine_type, Capacity.SPOT, system)]
     at_spot = None if capacity is Capacity.SPOT or isinstance(spot, str) else spot
     return Rate(price, extra.fee, extra.disk, at_spot, extra.uncounted, extra.cheaper_disk)
 
@@ -381,7 +397,8 @@ def offers_of(
             name, room = each.kind.name, each.room
             extra = dearest([extras.new(pool, each.kind) for pool in pools])
             # A candidate the price lists have no price for can't be compared, so it is not offered.
-            cost = None if extra is None else rate((cluster.cloud, cluster.region, name, part.capacity), prices, extra)
+            key = (cluster.cloud, cluster.region, name, part.capacity, System.LINUX)
+            cost = None if extra is None else rate(key, prices, extra)
             if isinstance(cost, Rate):
                 found[part].append(Offer(name, cost, room.allocatable, room.attach, each.zones))
     return found
@@ -391,7 +408,10 @@ def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Pri
     """Give the state with what each machine costs, or why it has no price."""
 
     def with_rate(machine: Machine) -> Machine:
-        key = price_key(cluster, machine)
+        system = extras.system(machine)
+        if not machine.note and isinstance(system, str):
+            return replace(machine, note=system)
+        key = price_key(cluster, machine, extras)
         if key is None:
             return machine
         cost = rate(key, prices, extras.machine(machine))
@@ -400,17 +420,17 @@ def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Pri
     return replace(state, machines=tuple(map(with_rate, state.machines)))
 
 
-def line_order(key: LineKey) -> Tuple[str, str, str]:
-    """Order lines by pool, machine type and capacity."""
-    pool, machine_type, capacity = key
-    return (pool, "" if machine_type is None else machine_type, "" if capacity is None else capacity.value)
+def line_order(key: LineKey) -> Tuple[str, str, str, str]:
+    """Order lines by pool, machine type and capacity, and those with a price first."""
+    pool, machine_type, capacity, note = key
+    return (pool, "" if machine_type is None else machine_type, "" if capacity is None else capacity.value, note)
 
 
 def not_on_spot(cluster: ClusterId, after: ClusterState, prices: Mapping[PriceKey, Price]) -> Tuple[str, ...]:
     """Say why fewer of a cluster's machines run on spot than step 10 moves there, when some have no spot price."""
     names = unpriced(after)
-    keys = [price_key(cluster, machine) for machine in after.machines if machine.name in names]
-    reasons = {str(prices[(key[0], key[1], key[2], Capacity.SPOT)]) for key in keys if key is not None}
+    types = {machine.machine_type or "" for machine in after.machines if machine.name in names}
+    reasons = {str(prices[(cluster.cloud, cluster.region, each, Capacity.SPOT, System.LINUX)]) for each in types}
     return (f"fewer than 20% of the machines on spot: {'; '.join(sorted(reasons))}",) if reasons else ()
 
 
@@ -491,10 +511,12 @@ def assess(
     fleet, first_steps = first.run(today)
     after, last_steps = Pipeline(tail).run(fleet)
     search = Pipeline(again, tail)
+    windows = windows_machines(today, types)
     own_steps: List[ManualStep] = [
         BrokenApps(broken_apps(snapshot), search),
         ScheduledJobs(job_hours(snapshot), unread_jobs(snapshot), search),
         ManagedAutoscalers(held),
+        WindowsMachines(windows, unread_windows(today)),
     ]
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)
@@ -505,7 +527,8 @@ def assess(
         steps=steps,
         workloads=workload_results(today, smaller_pods.apply(today), shared),
         apps=app_results(after),
-        gpu_machines=sum(1 for machine in today.machines if machine.rate is not None and not machine.open),
+        gpu_machines=sum(1 for machine in today.machines if machine.rate is not None and has_gpu(machine, types)),
+        windows_machines=len(windows),
         not_machines=reading.collected.not_machines,
         usage=snapshot.usage.reason,
         volumes=snapshot.storage.reason if unknown else None,

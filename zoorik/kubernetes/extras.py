@@ -1,21 +1,27 @@
 """What a machine costs besides its price: its own disk and its fees, which go when the machine goes.
 
-Each cloud reads it its own way. A removal counts what is known to go, and a new machine the most it can cost, so both
-can only understate. What exists and has no price here is uncounted, and no step leaves a cluster with more of it.
+And which system its price holds: a Windows machine pays for Windows too, or only what a Linux one does. Each cloud
+reads it its own way. A removal counts what is known to go, and a new machine the most it can cost, so both can only
+understate. What exists and has no price here is uncounted, and no step leaves a cluster with more of it.
 """
 
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Dict, Mapping, Optional, Protocol, Sequence, Tuple, Union
 
 from zoorik.errors import AssessmentError
 from zoorik.format import count
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.catalogue import MachineType
+from zoorik.kubernetes.collect import WINDOWS
 from zoorik.kubernetes.kubelet import MILLICORES
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
+from zoorik.kubernetes.placement import OS_LABEL
+from zoorik.pricing.machines import System
 
 # What a machine has uncounted when the run doesn't know its disk.
 UNKNOWN_DISK = (1, 0)
+# Why a Windows machine has no price when what is charged for it isn't Windows alone.
+NO_LICENCE = "its licence isn't priced"
 
 
 @dataclass(frozen=True)
@@ -42,6 +48,9 @@ class Extras(Protocol):
     def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
         """Give what a new machine of a type would cost in a pool at most; None when the run can't tell."""
 
+    def system(self, machine: Machine) -> Union[System, str]:
+        """Give the system that a machine's list price holds, or why that isn't known."""
+
 
 class ExtraReader(Protocol):
     """Reads what a cloud's machines cost besides their price."""
@@ -65,6 +74,11 @@ def not_known(machines: int) -> str:
 def not_priced(error: AssessmentError) -> str:
     """Name disks that have no list price."""
     return f"machine disks not priced: {error}"
+
+
+def runs_windows(machine: Machine) -> bool:
+    """Tell whether a machine runs Windows."""
+    return machine.labels.get(OS_LABEL) == WINDOWS
 
 
 def vcpus_of(source: ClusterRead) -> Dict[str, int]:

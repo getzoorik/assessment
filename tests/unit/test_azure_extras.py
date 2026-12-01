@@ -2,7 +2,7 @@
 
 import unittest
 from dataclasses import replace
-from typing import Dict, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from unittest import mock
 
 from tests.unit.clis import Page, PriceServer
@@ -11,7 +11,7 @@ from tests.unit.test_azure_disks import URL, item
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
 from tests.unit.test_fees import DEFENDER_URL, vcpu
-from zoorik.cloud.azure import AzureCli, OsDisk
+from zoorik.cloud.azure import AzureCli, Container, OsDisk
 from zoorik.cloud.keys import AZURE
 from zoorik.errors import AccessDenied, AssessmentError, PriceListUnreachable
 from zoorik.kubectl.objects import Node
@@ -20,6 +20,7 @@ from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
 from zoorik.kubernetes.model import ClusterId
+from zoorik.kubernetes.placement import OS_LABEL
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AzureFees
 
@@ -243,16 +244,82 @@ class TodayTest(unittest.TestCase):
         self.assertEqual(self.extras(found, nodes), {"aks-0": Extra(uncounted=UNKNOWN_DISK)})
 
     def test_a_cluster_with_no_machine_that_may_have_a_price_reads_nothing(self) -> None:
-        """A Windows machine has no price, so neither its disk nor its subscription's plan is read."""
-        windows = aks_node("win-0")
-        nodes = [replace(windows, labels={**windows.labels, "kubernetes.io/os": "windows"})]
+        """One whose system isn't priced: neither its disk nor its subscription's plan is read."""
+        nodes = [replace(aks_node("odd-0"), labels={OS_LABEL: "plan9"})]
         cli = made_cli(covered=False)
         source = replace(aks_read(nodes, []), vcpu_fee=True)
         reader = AzureExtras(cli, ["sub-one"], AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}})), NO_FEES)
         found = reader.read(CLUSTER, source, collect(CLUSTER, source).state, TYPES)
         cli.os_disks.assert_not_called()
         cli.containers_plan.assert_not_called()
+        cli.containers.assert_not_called()
         self.assertEqual(found.notes, ())
+
+
+def windows_node(name: str) -> Node:
+    """Make a Windows node of an AKS pool."""
+    made = aks_node(name, pool="win")
+    return replace(made, labels={**made.labels, OS_LABEL: "windows"})
+
+
+class WindowsTest(unittest.TestCase):
+    """What the price of an AKS cluster's Windows machines holds."""
+
+    OFFER = "MS-AZR-0003P"
+
+    def cli(self, offers: Union[Mapping[str, str], AssessmentError]) -> mock.Mock:
+        """Make an AzureCli that gives the offer of each subscription, or says why it can't."""
+        cli = made_cli(covered=False)
+        cli.os_disks.return_value = {}
+        if isinstance(offers, AssessmentError):
+            cli.containers.side_effect = offers
+        else:
+            cli.containers.return_value = {
+                (name, ""): Container(name, False, "", {}, offer) for name, offer in offers.items()
+            }
+        return cli
+
+    def systems(self, cli: mock.Mock, nodes: Sequence[Node], licence: str = "", account: str = "Sub-One") -> List[str]:
+        """Give the system that each machine's price holds, in a cluster with a Windows licence of the customer's."""
+        reader = AzureExtras(cli, ["sub-one"], AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}})), NO_FEES)
+        cluster = replace(CLUSTER, account=account)
+        source = replace(aks_read(nodes, []), licence=licence)
+        state = collect(cluster, source).state
+        found = reader.read(cluster, source, state, TYPES)
+        return [found.system(machine).value for machine in state.machines]
+
+    def test_a_windows_machine_pays_for_windows_and_a_linux_one_does_not(self) -> None:
+        """Whatever case its subscription's id is in."""
+        cli = self.cli({"sub-one": self.OFFER})
+        nodes = [aks_node("aks-0"), windows_node("win-0")]
+        self.assertEqual(self.systems(cli, nodes), ["Linux", "Windows"])
+        cli.containers.assert_called_once_with(("sub-one",))
+
+    def test_a_licence_of_the_customers_own_covers_windows(self) -> None:
+        """Azure Hybrid Benefit for Windows Server, and the multi-tenant rights of Windows; "None" is no licence."""
+        for licence, system in (("Windows_Server", "Linux"), ("Windows_Client", "Linux"), ("None", "Windows")):
+            with self.subTest(licence):
+                cli = self.cli({"sub-one": self.OFFER})
+                self.assertEqual(self.systems(cli, [windows_node("win-0")], licence), [system])
+                self.assertEqual(cli.containers.called, licence == "None")
+
+    def test_an_offer_that_covers_windows_or_is_not_known_gives_the_price_of_linux(self) -> None:
+        """A Dev/Test subscription, one in no list, one with no offer, and a list that can't be read."""
+        offers: Sequence[Union[Mapping[str, str], AssessmentError]] = (
+            {"sub-one": "MSDNDevTest_2014-09-01"},
+            {"sub-two": self.OFFER},
+            {"sub-one": ""},
+            AccessDenied("access denied"),
+        )
+        for each in offers:
+            with self.subTest(each):
+                self.assertEqual(self.systems(self.cli(each), [windows_node("win-0")]), ["Linux"])
+
+    def test_the_offers_are_not_read_for_a_cluster_with_no_windows_machine(self) -> None:
+        """Its machines are Linux ones."""
+        cli = self.cli({"sub-one": self.OFFER})
+        self.assertEqual(self.systems(cli, [aks_node("aks-0")]), ["Linux"])
+        cli.containers.assert_not_called()
 
 
 class FeesTest(unittest.TestCase):
@@ -276,6 +343,17 @@ class FeesTest(unittest.TestCase):
         """4 x 0.00941 = $0.03764 an hour goes with a D4s v5, and 8 x 0.00941 = $0.07528 comes with a D8s v5."""
         found = self.fees(True, {"Items": [vcpu(0.00941)]})
         self.assertEqual(found, (Extra(21.68, 0.03764), Extra(41.81, 0.07528), ()))
+
+    def test_it_counts_nothing_for_a_windows_machine(self) -> None:
+        """Beside a Linux one of 4 vCPUs, which pays $0.03764 an hour; neither has a known disk."""
+        cli = made_cli(True)
+        cli.os_disks.return_value = {}
+        nodes = [aks_node("aks-0"), windows_node("win-0")]
+        state = collect(CLUSTER, aks_read(nodes, [])).state
+        fees = AzureFees(PriceServer({DEFENDER_URL: {"Items": [vcpu(0.00941)]}}))
+        reader = AzureExtras(cli, ["sub-one"], AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}})), fees)
+        found = reader.read(CLUSTER, aks_read(nodes, []), state, TYPES)
+        self.assertEqual([found.machine(each).fee for each in state.machines], [0.03764, 0.0])
 
     def test_it_charges_nothing_where_its_plan_is_off(self) -> None:
         """No price is asked for either."""

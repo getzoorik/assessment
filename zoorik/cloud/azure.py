@@ -207,6 +207,10 @@ STOPPED = "Stopped"
 RUNNING = "PowerState/running"
 # The ids of the Dev/Test offers, such as MSDNDevTest_2014-09-01 and CSPDEVTEST_2018-05-01, hold this in some case.
 TEST_OFFER = "devtest"
+# The subscriptions of an offer whose id holds one of these pay for a Windows machine what a Linux one costs.
+NO_WINDOWS_PRICE = re.compile(r"devtest|msdn|mpn|bizspark", re.IGNORECASE)
+# The Windows licences of the customer's own, with which a Windows machine costs what a Linux one does.
+WINDOWS_LICENCES = ("Windows_Server", "Windows_Client")
 # Why a subscription and a disk have nothing counted.
 NO_GRAPH = "Resource Graph cannot read it (no Reader access?)"
 NO_SIZE = "disk size not reported"
@@ -366,6 +370,8 @@ class AksCluster:
     stopping_pools: FrozenSet[str]
     # Its pools on spot. Azure gives a scale set's priority, but not its instances'.
     spot_pools: FrozenSet[str]
+    # Its Windows machines', such as Windows_Server for one of the customer's own; "" when not given.
+    licence: str
 
     @property
     def automatic(self) -> bool:
@@ -542,6 +548,11 @@ class Container:
     def test_offer(self) -> bool:
         """Tell whether it is a subscription on an offer for development and testing."""
         return TEST_OFFER in self.offer.lower()
+
+    @property
+    def windows_price(self) -> bool:
+        """Tell whether it is a subscription that is sure to pay more for a Windows machine than for a Linux one."""
+        return self.offer != "" and not NO_WINDOWS_PRICE.search(self.offer)
 
 
 # A subscription's id and a resource group's name in it, "" for the subscription itself, in lowercase.
@@ -1270,6 +1281,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         node_group=record.known_text("nodeResourceGroup"),
         stopping_pools=frozenset(pool.known_text("name") for pool in pools if _keeps_stopped(pool)),
         spot_pools=frozenset(pool.known_text("name") for pool in pools if pool.known_text("scaleSetPriority") == SPOT),
+        licence=record.known_record("windowsProfile").known_text("licenseType"),
     )
 
 

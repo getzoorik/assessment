@@ -15,6 +15,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from zoorik.cloud.aws import GROUP_TAG, Ec2Instance
 from zoorik.cloud.azure import node_subscription
 from zoorik.cloud.keys import AWS
+from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import CsiNode, Node, OwnerRef, PersistentVolume
 from zoorik.kubectl.objects import Pod as ApiPod
@@ -27,7 +28,6 @@ from zoorik.kubernetes.model import (
     ClusterId,
     ClusterRead,
     ClusterState,
-    LineKey,
     Machine,
     Pod,
     Pool,
@@ -35,6 +35,7 @@ from zoorik.kubernetes.model import (
 )
 from zoorik.kubernetes.placement import (
     ARCH_LABEL,
+    BUILD_LABEL,
     OS_LABEL,
     ZONE_LABEL,
     bound_to_one_node,
@@ -63,6 +64,7 @@ NOT_MACHINES = ((COMPUTE_TYPE_LABEL, "fargate"), ("type", "virtual-kubelet"))
 # Every pod takes some of each, so a node that gives none of one holds no pod.
 NEEDED = (CPU, MEMORY, PODS)
 LINUX = "linux"
+WINDOWS = "windows"
 SYSTEM_MODE = "system"
 SPOT_PRIORITY = "spot"
 RESERVED = "reserved"
@@ -165,6 +167,11 @@ def instance_id(node: Node) -> Optional[str]:
     return None if node.provider_id is None else node.provider_id.rsplit("/", 1)[-1]
 
 
+def not_read(error: AssessmentError) -> str:
+    """Say why an EKS machine's EC2 instance isn't known."""
+    return f"could not read its EC2 instance: {error}"
+
+
 def priced_or_why(value: Optional[str], capacity: Optional[Capacity]) -> str:
     """Say why a machine bought some way has no price; "" when its capacity is known."""
     if capacity is not None:
@@ -240,8 +247,8 @@ def line_note(membership: Membership, machine_type: Optional[str], oses: Sequenc
         return membership.note
     if machine_type is None:
         return "its nodes don't name their machine type"
-    if any(os != LINUX for os in oses):
-        return "only Linux machines are priced"
+    if any(os not in (LINUX, WINDOWS) for os in oses):
+        return "only Linux and Windows machines are priced"
     return ""
 
 
@@ -256,7 +263,7 @@ def attach_counts(csi_nodes: Sequence[CsiNode]) -> Dict[str, Dict[str, int]]:
 def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Machine, ...], Tuple[Pool, ...]]:
     """Give the cluster's machines and their pools; a pool is a system pool when any of its machines says so."""
     memberships = Memberships(cluster.cloud, read)
-    lines: Dict[LineKey, List[Tuple[Node, Membership]]] = {}
+    lines: Dict[Tuple[str, Optional[str], Optional[Capacity]], List[Tuple[Node, Membership]]] = {}
     for node in read.snapshot.nodes:
         if not not_machine(cluster, node):
             membership = memberships.of(node)
@@ -383,6 +390,7 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
                 needs=disk_needs(known),
                 os=machine.labels.get(OS_LABEL),
                 arch=machine.labels.get(ARCH_LABEL),
+                build=machine.labels.get(BUILD_LABEL),
                 stays=stays(source, bound),
                 sized=False,
                 raised=False,

@@ -34,6 +34,7 @@ from zoorik.kubernetes.assessment import (
     assess,
     equipped,
     line_results,
+    may_have_prices,
     not_on_spot,
     offered,
     part_one,
@@ -44,10 +45,11 @@ from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
+from zoorik.kubernetes.placement import OS_LABEL
 from zoorik.kubernetes.steps.broken_apps import CRASHING
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import Capacity, System
 from zoorik.savings import DIRECT, INDIRECT, Item, Kind, Place, Saving
 
 REGION = "westeurope"
@@ -55,16 +57,16 @@ CLUSTER = ClusterId(AZURE, "sub-one", REGION, "cluster-one")
 OTHER_TYPE = "Standard_E4s_v5"
 NO_PRICE = f"no list price for {OTHER_TYPE} in westeurope"
 NO_SPOT_PRICE = f"no spot price for {TYPE} in westeurope"
-WINDOWS = "only Linux machines are priced"
+OTHER_SYSTEM = "only Linux and Windows machines are priced"
 
 
 def prices(regular: Price, spot: Price) -> Dict[PriceKey, Price]:
     """Price the default type, and the other type at nothing."""
     return {
-        (AZURE, REGION, TYPE, Capacity.REGULAR): regular,
-        (AZURE, REGION, TYPE, Capacity.SPOT): spot,
-        (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR): NO_PRICE,
-        (AZURE, REGION, OTHER_TYPE, Capacity.SPOT): NO_PRICE,
+        (AZURE, REGION, TYPE, Capacity.REGULAR, System.LINUX): regular,
+        (AZURE, REGION, TYPE, Capacity.SPOT, System.LINUX): spot,
+        (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR, System.LINUX): NO_PRICE,
+        (AZURE, REGION, OTHER_TYPE, Capacity.SPOT, System.LINUX): NO_PRICE,
     }
 
 
@@ -104,18 +106,48 @@ class RatedTest(unittest.TestCase):
         found = rated(CLUSTER, state([pool()], [machine("m1", hourly=None)], []), prices(0.2, NO_SPOT_PRICE), Costs())
         self.assertEqual([(each.rate, each.note) for each in found.machines], [(Rate(0.2), "")])
 
+    def test_a_windows_machine_costs_the_price_of_windows_and_runs_at_no_spot_price(self) -> None:
+        """At $0.40 regular, whatever Linux costs; one that is on spot costs $0.18 there.
+
+        Where its price holds Linux, as with a licence of the customer's, it is that of a Linux machine.
+        """
+        listed = prices(0.2, 0.08)
+        listed[(AZURE, REGION, TYPE, Capacity.REGULAR, System.WINDOWS)] = 0.4
+        listed[(AZURE, REGION, TYPE, Capacity.SPOT, System.WINDOWS)] = 0.18
+        windows = {OS_LABEL: "windows"}
+        machines = [machine("m1", labels=windows), machine("m2", labels=windows, capacity=Capacity.SPOT)]
+        today = state([pool()], machines, [])
+        for system, rates in (
+            (System.WINDOWS, [Rate(0.4), Rate(0.18)]),
+            (System.LINUX, [Rate(0.2, spot=0.08), Rate(0.08)]),
+        ):
+            with self.subTest(system):
+                found = rated(CLUSTER, today, listed, Costs(windows=system))
+                self.assertEqual([each.rate for each in found.machines], rates)
+
+    def test_a_machine_whose_system_is_not_known_says_why(self) -> None:
+        """And has no price; one that can have none anyway keeps its own reason."""
+        windows = {OS_LABEL: "windows"}
+        machines = [machine(f"m{n}", labels=windows, hourly=None, note=note) for n, note in enumerate(("", "other"))]
+        found = rated(
+            CLUSTER, state([pool()], machines, []), prices(0.2, 0.08), Costs(windows="its licence isn't priced")
+        )
+        self.assertEqual(
+            [(each.rate, each.note) for each in found.machines], [(None, "its licence isn't priced"), (None, "other")]
+        )
+
     def test_a_machine_with_no_price_says_why(self) -> None:
         """Its type has none in the list, its node gave a reason, or its type or its way of buying isn't known."""
         machines = [
             machine("m1", hourly=None, machine_type=OTHER_TYPE),
-            machine("m2", hourly=None, note=WINDOWS),
+            machine("m2", hourly=None, note=OTHER_SYSTEM),
             machine("m3", hourly=None, machine_type=None),
             machine("m4", hourly=None, capacity=None),
         ]
         found = rated(CLUSTER, state([pool()], machines, []), prices(0.2, 0.08), Costs())
         self.assertEqual(
             [(each.rate, each.note) for each in found.machines],
-            [(None, NO_PRICE), (None, WINDOWS), (None, ""), (None, "")],
+            [(None, NO_PRICE), (None, OTHER_SYSTEM), (None, ""), (None, "")],
         )
 
 
@@ -155,7 +187,7 @@ class EquippedTest(unittest.TestCase):
         reading = Reading(CLUSTER, source, collect(CLUSTER, source))
         hourly = {
             **prices(0.2, NO_SPOT_PRICE),
-            (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR): 0.1,
+            (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR, System.LINUX): 0.1,
         }
         types = {each.name.lower(): each for each in (kind(TYPE), kind(OTHER_TYPE))}
         found = [assess(reading, listed, hourly, Planned({}, ()), Costs()) for listed in (types, {})]
@@ -177,7 +209,7 @@ class OfferedTest(unittest.TestCase):
         """Its regular price holds, and so do both in a region where the type has them, or whose types weren't read."""
         types = {TYPE.lower(): kind(TYPE, lacks=frozenset({SPOT_NODE})), OTHER_TYPE.lower(): kind(OTHER_TYPE)}
         before: Dict[PriceKey, Price] = {
-            (AZURE, region, name, capacity): hourly
+            (AZURE, region, name, capacity, System.LINUX): hourly
             for region in (REGION, "northeurope", "eastus")
             for name in (TYPE, OTHER_TYPE)
             for capacity, hourly in ((Capacity.REGULAR, 0.2), (Capacity.SPOT, 0.05))
@@ -191,7 +223,7 @@ class OfferedTest(unittest.TestCase):
             },
         )
         none = f"no spot machines of {TYPE} in westeurope"
-        self.assertEqual(found, {**before, (AZURE, REGION, TYPE, Capacity.SPOT): none})
+        self.assertEqual(found, {**before, (AZURE, REGION, TYPE, Capacity.SPOT, System.LINUX): none})
 
 
 class AssessTest(unittest.TestCase):
@@ -218,8 +250,8 @@ class AssessTest(unittest.TestCase):
         source = aks_read(nodes, pods)
         listed: Dict[PriceKey, Price] = {}
         for name, price in hourly.items():
-            listed[(AZURE, REGION, name, Capacity.REGULAR)] = price
-            listed[(AZURE, REGION, name, Capacity.SPOT)] = f"no spot price for {name} in westeurope"
+            listed[(AZURE, REGION, name, Capacity.REGULAR, System.LINUX)] = price
+            listed[(AZURE, REGION, name, Capacity.SPOT, System.LINUX)] = f"no spot price for {name} in westeurope"
         result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()), Costs())
         figures = [(each.name, each.before, each.after) for each in result.steps if each.saving]
         self.assertEqual(figures, [("Spare machines", 657, 438), ("One big pool", 438, 292)])
@@ -238,6 +270,47 @@ class AssessTest(unittest.TestCase):
         self.assertEqual([(each.today, each.after) for each in found], [(335, 168), (292, 146)])
         spot = f"fewer than 20% of the machines on spot: {NO_SPOT_PRICE}"
         self.assertEqual([each.cost_notes for each in found], [(*costs.notes, spot), (spot,)])
+
+    def test_windows_machines_are_in_todays_cost_and_packed_by_the_customer(self) -> None:
+        """A Linux machine at $0.20, and two Windows ones at $0.40 with 1 core each: 146 + 584, which Part 1 leaves.
+
+        The two Windows ones go to one: $292. The one whose licence isn't priced is in no cost, and the row names it.
+        """
+        agent_pool = "kubernetes.azure.com/agentpool"
+        nodes = [node("m1", {TYPE_LABEL: TYPE, agent_pool: "apps"})]
+        nodes += [node(f"w{n}", {TYPE_LABEL: TYPE, agent_pool: "win", OS_LABEL: "windows"}) for n in (1, 2)]
+        pods = [api_pod(f"on-{each.name}", 1000, node=each.name) for each in nodes]
+        source = aks_read(nodes, pods)
+        listed = {**prices(0.2, NO_SPOT_PRICE), (AZURE, REGION, TYPE, Capacity.REGULAR, System.WINDOWS): 0.4}
+        listed[(AZURE, REGION, TYPE, Capacity.SPOT, System.WINDOWS)] = NO_SPOT_PRICE
+        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        result = assess(reading, {}, listed, Planned({}, ()), Costs())
+        (row,) = [row for row in result.manual if row.row == "Spare Windows machines"]
+        self.assertEqual((result.today, result.after), (730, 730))
+        self.assertEqual((result.windows_machines, result.gpu_machines), (2, 0))
+        self.assertEqual([(each.change, each.dollars) for each in row.items], [("2 machines to 1", 292)])
+        unpriced = assess(reading, {}, listed, Planned({}, ()), Costs(windows="its licence isn't priced"))
+        (row,) = [row for row in unpriced.manual if row.row == "Spare Windows machines"]
+        self.assertEqual((unpriced.today, unpriced.windows_machines), (146, 0))
+        self.assertEqual((row.items, row.unread), ((), ("Windows machines: their licence isn't priced",)))
+
+    def test_a_gpu_machine_is_counted_where_it_has_a_price(self) -> None:
+        """Of one on Linux, one on Windows and one with no price, two; the Windows one is no Windows machine to pack."""
+        agent_pool = "kubernetes.azure.com/agentpool"
+        types = {"linux": TYPE, "windows": TYPE, "unpriced": OTHER_TYPE}
+        nodes = [
+            replace(
+                node(name, {TYPE_LABEL: each, agent_pool: name, OS_LABEL: "windows" if name == "windows" else "linux"}),
+                allocatable={"cpu": 4000, "memory": 16 * 2**30, "pods": 110, "nvidia.com/gpu": 1},
+            )
+            for name, each in types.items()
+        ]
+        source = aks_read(nodes)
+        listed = prices(0.2, 0.08)
+        listed[(AZURE, REGION, TYPE, Capacity.REGULAR, System.WINDOWS)] = 0.4
+        listed[(AZURE, REGION, TYPE, Capacity.SPOT, System.WINDOWS)] = 0.18
+        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()), Costs())
+        self.assertEqual((result.gpu_machines, result.windows_machines), (2, 0))
 
     def test_the_big_pool_is_packed_before_the_search_and_again_after_it(self) -> None:
         """A pod on a regular machine of 4 cores at $0.20, $146, and one on a spot machine of 4 at $0.10, $73.
@@ -361,8 +434,8 @@ class AssessTest(unittest.TestCase):
         source = aks_read([node(name, agent_pool) for name in ("m1", "m2", "m3")], pods)
         listed, planned = dict(prices(0.2, spot)), []
         for name, (cpu, price) in candidates.items():
-            listed[(AZURE, REGION, name, Capacity.REGULAR)] = price
-            listed[(AZURE, REGION, name, Capacity.SPOT)] = f"no spot price for {name} in westeurope"
+            listed[(AZURE, REGION, name, Capacity.REGULAR, System.LINUX)] = price
+            listed[(AZURE, REGION, name, Capacity.SPOT, System.LINUX)] = f"no spot price for {name} in westeurope"
             room = TypeRoom({"cpu": cpu, "memory": 8 * 2**30, "pods": 110}, {})
             planned.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
         regular = Planned({Part(Capacity.REGULAR, "amd64"): tuple(planned)}, ())
@@ -389,7 +462,7 @@ class AssessTest(unittest.TestCase):
             api_pod("y", cpu, node="s1", **changes),
         ]
         source = aks_read(nodes, pods, usage=Usage(using(pods), None), limit_ranges=limit_ranges)
-        listed = {**prices(0.2, 0.1), (AZURE, REGION, name, Capacity.SPOT): price}
+        listed = {**prices(0.2, 0.1), (AZURE, REGION, name, Capacity.SPOT, System.LINUX): price}
         room = TypeRoom({"cpu": cores, "memory": 15 * 2**30, "pods": 110}, {})
         planned = {Part(Capacity.SPOT, "amd64"): (Candidate(kind(name), room, {"zone-1": frozenset()}),)}
         reading = Reading(CLUSTER, source, collect(CLUSTER, source))
@@ -465,7 +538,20 @@ class ManualTest(unittest.TestCase):
 
 def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
     """Give what the part found on a cluster that went through steps, and nothing else of it."""
-    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None, (), ())
+    return ClusterResult(where, (), steps, (), (), 0, 0, 0, None, None, (), None, (), ())
+
+
+class MayHavePricesTest(unittest.TestCase):
+    """Whether a region's machine types are read for a cluster."""
+
+    def test_one_machine_that_may_have_a_price_is_enough(self) -> None:
+        """A Linux and a Windows machine each may; one of another system can't, so with it alone they aren't read."""
+        for systems, may in ((("linux",), True), (("plan9", "windows"), True), (("plan9",), False), ((), False)):
+            with self.subTest(systems):
+                agent_pool = "kubernetes.azure.com/agentpool"
+                labels = [{TYPE_LABEL: TYPE, OS_LABEL: each, agent_pool: each} for each in systems]
+                source = aks_read([node(each[agent_pool], each) for each in labels])
+                self.assertEqual(may_have_prices(Reading(CLUSTER, source, collect(CLUSTER, source))), may)
 
 
 class LineResultsTest(unittest.TestCase):

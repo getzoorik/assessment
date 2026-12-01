@@ -214,6 +214,7 @@ def cluster(**changes: object) -> Dict[str, object]:
         "sku": {"name": "Base", "tier": "Standard"},
         "supportPlan": "KubernetesOfficial",
         "tags": {"env": "dev"},
+        "windowsProfile": {"adminUsername": "azureuser", "licenseType": "Windows_Server"},
     }
     record.update(changes)
     return record
@@ -372,6 +373,7 @@ class ClusterTest(CloudTestCase):
                     node_group="nodes-one",
                     stopping_pools=frozenset(),
                     spot_pools=frozenset(),
+                    licence="Windows_Server",
                 )
             ],
         )
@@ -393,7 +395,8 @@ class ClusterTest(CloudTestCase):
     def test_what_a_cluster_pays_for_never_hides_the_cluster(self) -> None:
         """A field of it of another type says nothing, and so does a pool that isn't one; the cluster still reads."""
         for odd in (True, 3, "odd", ["odd"], {"name": ["odd"], "tier": 1}):
-            fields = ("sku", "provisioningState", "nodeResourceGroup", "supportPlan", "agentPoolProfiles", "tags")
+            texts = ("provisioningState", "nodeResourceGroup", "supportPlan")
+            fields = ("sku", *texts, "agentPoolProfiles", "tags", "windowsProfile")
             with self.subTest(odd):
                 self.read(cluster(**{field: odd for field in fields}))
                 self.read(cluster(agentPoolProfiles=[odd, {key: odd for key in NAP_POOLS[0]}]))
@@ -832,6 +835,21 @@ class ResourceGraphTest(CloudTestCase):
             ("sub-one", "group-one"): Container("sub-one", True, "Group-One", {}, ""),
         }
         self.assertEqual([cli.containers(each) for each in (("sub-one",), ["sub-one"])], [expected, expected])
+
+    def test_some_offers_pay_no_windows_price(self) -> None:
+        """Dev/Test's, those of Visual Studio, partners and start-ups, and one that isn't known."""
+        paying = {
+            "PayAsYouGo_2014-09-01": True,
+            "EnterpriseAgreement_2014-09-01": True,
+            "MSDNDevTest_2014-09-01": False,
+            "CSPDEVTEST_2018-05-01": False,
+            "MSDN_2014-09-01": False,
+            "MPN_2014-09-01": False,
+            "BizSpark_2014-09-01": False,
+            "": False,
+        }
+        found = {offer: Container("sub-one", False, "Alpha", {}, offer).windows_price for offer in paying}
+        self.assertEqual(found, paying)
 
     def test_a_vm_row_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """The second of three rows has a data disk without its LUN: the first and the third are read."""

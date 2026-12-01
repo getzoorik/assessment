@@ -9,20 +9,48 @@ that never ended.
 
 EKS Auto Mode charges for each machine it runs, by its type, on spot too. A pool with one such machine is run by it, and
 so would a new machine of the pool be.
+
+A Windows machine's EC2 instance says whether Windows is all that is charged for it. Another licence, such as SQL
+Server's, has no price here, so neither has the machine.
 """
 
 from dataclasses import dataclass
-from typing import AbstractSet, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
+from typing import (
+    AbstractSet,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
-from zoorik.cloud.aws import AwsCli, EbsVolume, Ec2Instance
+from zoorik.cloud.aws import WINDOWS_OPERATION, AwsCli, EbsVolume, Ec2Instance
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, instance_id
-from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable, together, vcpus_of
+from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, NO_INSTANCE, instance_id, not_read
+from zoorik.kubernetes.extras import (
+    NO_LICENCE,
+    UNKNOWN_DISK,
+    Extra,
+    not_known,
+    not_priced,
+    not_readable,
+    runs_windows,
+    together,
+    vcpus_of,
+)
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
 from zoorik.pricing.disk_limits import gp2_most
 from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.pricing.fees import AwsFees
+from zoorik.pricing.machines import System
 
 # A magnetic volume also costs something for each request, which no read gives, so what it costs isn't known.
 MAGNETIC = "standard"
@@ -87,6 +115,8 @@ class EksExtras:
     own: Mapping[str, OwnVolumes]
     # By pool, those with such a machine: the most that one's cost, as they are and on gp3.
     pools: Mapping[str, Months]
+    # By machine, those on Windows: what their price holds, or why that isn't known.
+    windows: Mapping[str, Union[System, str]]
 
     def machine(self, machine: Machine) -> Extra:
         """Give what goes when a machine goes, as far as the run knows it."""
@@ -97,6 +127,10 @@ class EksExtras:
         volumes = self.pools[pool].extra if pool in self.pools else Extra(uncounted=UNKNOWN_DISK)
         fee = self.auto_mode.new(pool, kind)
         return None if fee is None else together(volumes, fee)
+
+    def system(self, machine: Machine) -> Union[System, str]:
+        """Give the system that a machine's list price holds, or why that isn't known."""
+        return self.windows.get(machine.name, System.LINUX)
 
     def _volumes(self, machine: Machine) -> Extra:
         """Give what goes with a machine's own volumes."""
@@ -129,7 +163,13 @@ class AwsExtras:
                 most = pools.get(machine.pool, cost)
                 pools[machine.pool] = Months(max(most.now, cost.now), max(most.on_gp3, cost.on_gp3))
         auto_mode, unpaid = self._auto_mode(cluster.region, source, machines)
-        return EksExtras((*notes, *unpriced, *unpaid), auto_mode, own, pools)
+        return EksExtras(
+            notes=(*notes, *unpriced, *unpaid),
+            auto_mode=auto_mode,
+            own=own,
+            pools=pools,
+            windows=self._windows(cluster.region, instances_of(source, filter(runs_windows, machines))),
+        )
 
     def _volumes(
         self, region: str, source: ClusterRead, machines: Sequence[Machine]
@@ -137,8 +177,7 @@ class AwsExtras:
         """Read the own volumes of machines by name, each machine's all known, and say why others aren't."""
         if not machines:
             return {}, []
-        names = {machine.name for machine in machines}
-        nodes = {node.name: instance_id(node) or "" for node in source.snapshot.nodes if node.name in names}
+        nodes = instances_of(source, machines)
         claimed = {volume.handle for volume in source.snapshot.storage.volumes}
         try:
             instances, missed = every(
@@ -180,6 +219,16 @@ class AwsExtras:
             own[name] = OwnVolumes(added(costs), added([cost for cost, each in zip(costs, found) if goes(each)]))
         return own, sorted(reasons)
 
+    def _windows(self, region: str, machines: Mapping[str, str]) -> Dict[str, Union[System, str]]:
+        """Give what the price of each Windows machine holds, or why that isn't known, from its EC2 instance."""
+        if not machines:
+            return {}
+        try:
+            instances = {each.id: each for each in self._cli.instances(region).read}
+        except AssessmentError as error:
+            return dict.fromkeys(machines, not_read(error))
+        return {name: licence(instances.get(each)) for name, each in machines.items()}
+
     def _on_gp3(self, region: str, volume: EbsVolume, now: float) -> float:
         """Give what a volume that costs now a month costs when a gp2 one becomes gp3, if that is less."""
         return now if volume.volume_type != GP2 else min(now, self._prices.monthly(region, as_gp3(volume.size_gib)))
@@ -220,6 +269,19 @@ def own_volumes(
     ids = [each.volume for each in (instance.volumes if instance else ()) if each.volume not in claimed]
     found = [volumes[each] for each in ids if each in volumes and volumes[each].volume_type != MAGNETIC]
     return found if len(found) == len(ids) else []
+
+
+def instances_of(source: ClusterRead, machines: Iterable[Machine]) -> Dict[str, str]:
+    """Give the id of each machine's EC2 instance, "" for one whose node doesn't say."""
+    names = {machine.name for machine in machines}
+    return {node.name: instance_id(node) or "" for node in source.snapshot.nodes if node.name in names}
+
+
+def licence(instance: Optional[Ec2Instance]) -> Union[System, str]:
+    """Give the system that a Windows machine's price holds, or why it has none, by what is charged for its instance."""
+    if instance is None:
+        return NO_INSTANCE
+    return System.WINDOWS if instance.facts.operation == WINDOWS_OPERATION else NO_LICENCE
 
 
 def goes(volume: EbsVolume) -> bool:

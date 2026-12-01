@@ -22,7 +22,7 @@ from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM
 from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONTROLLER, TYPE_LABEL
 from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, Rate, StepResult, Workload
-from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
+from zoorik.kubernetes.placement import ARCH_LABEL, BUILD_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
@@ -593,11 +593,11 @@ class BlockedMoveTest(unittest.TestCase):
         self.assertEqual((month(before), month(after)), (219, 73))
         self.assertEqual(where(after), {"p-1": "p1", "q-1": "p1"})
 
-    def test_a_selector_a_taint_a_zone_bound_volume_and_another_architecture_each_keep_the_pod(self) -> None:
-        """Each of four rules keeps q-1 and q's machine where they are.
+    def test_a_selector_a_taint_a_zone_bound_volume_and_another_platform_each_keep_the_pod(self) -> None:
+        """Each of five rules keeps q-1 and q's machine where they are.
 
         q-1 selects a label only q's machine has; p's machine has a taint q-1 doesn't tolerate; q-1's volume is bound to
-        zone 2, where p has no machine; or p runs arm64 and q-1 amd64.
+        zone 2, where p has no machine; p runs arm64 and q-1 amd64; or p runs another build of Windows than q-1 does.
         """
         zone_2 = NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("zone-2",)),), ())
         volume = PersistentVolume("pv-q", AZURE_DISK, None, (zone_2,), False, "")
@@ -607,11 +607,13 @@ class BlockedMoveTest(unittest.TestCase):
         team, tainted = replace(q1, labels={**q1.labels, "team": "q"}), replace(p1, taints=(dedicated,))
         zoned = machine("q1", "zone-2", DEAR.id, attach={AZURE_DISK: 8})
         with_driver, arm = replace(p1, attach=zoned.attach), replace(p1, labels={**p1.labels, ARCH_LABEL: "arm64"})
+        built = replace(p1, labels={**p1.labels, BUILD_LABEL: "10.0.20348"})
         cases = {
             "selector": (p1, team, on("p-1", p1, {}), on("q-1", team, {"node_selector": {"team": "q"}})),
             "taint": (tainted, q1, on("p-1", tainted, {"tolerations": tolerates}), on("q-1", q1, {})),
             "zone-bound volume": (with_driver, zoned, on("p-1", p1, {}), on("q-1", zoned, {}, volumes=(volume,))),
             "architecture": (arm, q1, on("p-1", arm, {}, arch="arm64"), on("q-1", q1, {})),
+            "build": (built, q1, on("p-1", built, {}, build="10.0.20348"), on("q-1", q1, {})),
         }
         for name, (p_machine, q_machine, p_pod, q_pod) in cases.items():
             with self.subTest(name):

@@ -22,8 +22,10 @@ from tests.replay.kubernetes import (
     WINDOW,
     KubernetesScenario,
     aks_node,
+    aks_windows,
     azure_scenario,
     d4s_reads,
+    eks_windows,
     own_steps,
     quiet_hours,
     with_disks,
@@ -298,6 +300,7 @@ class OwnStepsTest(unittest.TestCase):
             [
                 ("Broken pods, and jobs for the hours they run", [old, report]),
                 ("Autoscalers in Git, Helm or KEDA", [api]),
+                ("Spare Windows machines", []),
             ],
         )
 
@@ -305,7 +308,7 @@ class OwnStepsTest(unittest.TestCase):
         """Step 7's reason says why, and nothing is counted: old's 332 and report's 152 stay."""
         calls = d4s_reads("cluster-one", own_steps(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
         rows = run(azure_scenario("own", calls, D4S_PRICES)).result.manual
-        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), (0, ())])
+        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), (0, ()), (0, ())])
 
     def test_unread_cron_jobs_leave_the_scheduled_jobs_as_they_are_and_say_why(self) -> None:
         """Old's 332 stays, and the row has the reason. A cluster with no scheduled job's pods has none."""
@@ -371,6 +374,55 @@ class ClosedMachinesTest(unittest.TestCase):
         self.assertEqual(outcome.unused, [])
         self.assertEqual((result.today, result.after, result.gpu_machines), (664, 664, 4))
         self.assertEqual((result.workloads, result.cheaper_types), ((), ()))
+
+
+class WindowsTest(unittest.TestCase):
+    """A cluster with Windows machines, with a pod of 1 core on each."""
+
+    def rows(self, cluster: ClusterResult) -> List[Tuple[str, str, float]]:
+        """Give what the row of the Windows machines has: each pool's name, what changes and what that saves."""
+        (row,) = [row for row in cluster.manual if row.row == "Spare Windows machines"]
+        return [(item.name, item.change, item.dollars) for item in row.items]
+
+    def test_they_cost_the_price_of_windows_and_go_to_one(self) -> None:
+        """Each of three is 292 + 20 = $312 with its P10, and the Linux one $166: $1,102, which no step lowers.
+
+        Their 3 cores are one machine's, so two go: $624.
+        """
+        outcome = run(aks_windows("None", "PayAsYouGo_2014-09-01", 0.4))
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, cluster.windows_machines), (1102, 1102, 3))
+        self.assertEqual(self.rows(cluster), [("win", "3 machines to 1", 624)])
+
+    def test_a_licence_of_the_customers_own_leaves_the_price_of_linux(self) -> None:
+        """All four are $166 then, $664, and two that go are $332. The subscription's offer isn't read."""
+        cluster = run(aks_windows("Windows_Server", None, None)).result.clusters[0]
+        self.assertEqual((cluster.today, cluster.after), (664, 664))
+        self.assertEqual(self.rows(cluster), [("win", "3 machines to 1", 332)])
+
+    def test_a_type_with_no_list_price_of_windows_leaves_them_out(self) -> None:
+        """The cluster has the Linux machine's $166 alone, and the lines say why."""
+        cluster = run(aks_windows("None", "PayAsYouGo_2014-09-01", None)).result.clusters[0]
+        self.assertEqual((cluster.today, cluster.after, cluster.windows_machines), (166, 166, 0))
+        notes = {line.note for line in cluster.lines if line.hourly is None}
+        self.assertEqual(notes, {"no Windows list price for Standard_D4s_v5 in westeurope"})
+
+    def test_an_eks_cluster_prices_those_that_windows_alone_is_charged_for(self) -> None:
+        """Two m6i.xlarge at $0.40 with a root of $5, 594, and one with SQL Server's licence, which is in no cost.
+
+        On gp3 a root is $4.12: 592.24. The two's pods are one machine's, so the other goes: $296. The spot prices of
+        Windows aren't read.
+        """
+        outcome = run(eks_windows())
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, cluster.windows_machines), (594, 592, 2))
+        self.assertEqual(self.rows(cluster), [("win", "2 machines to 1", 296)])
+        unread = [reason for row in cluster.manual for reason in row.unread]
+        self.assertEqual(unread, ["Windows machines: their licence isn't priced"])
+        lines = [(line.today, line.hourly, line.note, line.cost_today) for line in cluster.lines]
+        self.assertEqual(lines, [(2, 0.4, "", 594), (1, None, "its licence isn't priced", 0)])
 
 
 class VolumesNotReadTest(unittest.TestCase):

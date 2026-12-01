@@ -92,6 +92,10 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 - for AKS, `az rest` gives each subscription's plan of Microsoft Defender for Containers: whether it is on, and what is left of its trial. A cluster's record says whether it is of AKS Automatic;
 - for EKS, a node's labels say whether EKS Auto Mode runs it.
 
+**What a Windows machine pays for,** in a cluster that has one:
+- for AKS, the cluster's record gives the Windows licence its machines use, and Azure Resource Graph its subscription's offer;
+- for EKS, `aws ec2 describe-instances` gives what is charged for each machine.
+
 **Machine prices,** each region's list, for today's machines and the types step 4 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the lists the disk part uses, and their fees from the same two price lists.
 
 **What each cluster pays for itself:**
@@ -372,10 +376,11 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1 to 3), by the CPU and memory each workload frees in step 1. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
 
 **Prices** are USD list prices:
-- **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 10. A size whose record says that it has no Spot machines has no Spot price, though the price list has one for some. An item of the list that can't be read prices nothing;
-- **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 10, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none.
+- **Azure:** for each machine type in its region, the cheapest pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 10. A size whose record says that it has no Spot machines has no Spot price, though the price list has one for some. An item of the list that can't be read prices nothing;
+- **AWS:** on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 10, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none;
+- **Windows:** a Windows machine has the price of Windows, whose licence is in it. On Azure it has the price of Linux where its cluster uses a licence of your own (Azure Hybrid Benefit), or its subscription's offer includes Windows, as Dev/Test and Visual Studio ones do, or isn't known; and Defender for Containers' fee counts nothing on it. On AWS it is priced only where Windows alone is charged for it: with another licence, such as SQL Server's or one of your own, it isn't.
 
-Only Linux machines are priced. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
+A machine that runs neither Linux nor Windows is not priced. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
 
 **Usage:**
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
@@ -388,7 +393,7 @@ No step above changes these. Each is its own row, at list prices over 730 hours 
 **Broken pods, and jobs for the hours they run.** An app whose every pod is broken does no work, so you can delete it or scale it to 0. A scheduled job (a CronJob) needs its machines only while it runs, so you can run it in a pool that scales to 0 between its runs. The report states the assumption beside the figure: the broken apps aren't needed, and each scheduled job takes as long as its longest kept run and an hour.
 - A pod is broken when its machine took it on an hour or more ago, and one of its containers or init containers crashes again and again, or can't start. It crashes when it waits in CrashLoopBackOff and has restarted at least once for every ten minutes since then. It can't start when it has never run, and waits in ImagePullBackOff, ErrImagePull, InvalidImageName, ErrImageNeverPull, CreateContainerConfigError or CreateContainerError.
 - An app is broken when every pod of it that the run read is, so one that is broken in part isn't counted. Neither are the platform's own pods (those of `kube-system`, of the clouds' add-ons, and with the label `addonmanager.kubernetes.io/mode`) and static pods.
-- The broken apps leave the cluster as steps 1 to 6 leave it, and it is packed and searched again (steps 3 and 4) until that saves nothing more, each time only where the cluster costs no more after step 10. That is first done with them too, and what it saves then is in no row. A machine with a GPU goes when only they were on it, unless it has no price or is of an AKS System pool. The saving is what the cluster costs after step 10 with them, less what it costs after step 10 without them.
+- The broken apps leave the cluster as steps 1 to 6 leave it, and it is packed and searched again (steps 3 and 4) until that saves nothing more, each time only where the cluster costs no more after step 10. That is first done with them too, and what it saves then is in no row. A machine with a GPU, or on Windows, goes when only they were on it, unless it has no price or is of an AKS System pool. The saving is what the cluster costs after step 10 with them, less what it costs after step 10 without them.
 - A CronJob counts when its pods are on the cluster's machines while it is read, since they count all month in the steps above. Its machines then run for part of the week: as many runs as its schedule starts, each as long as the longest run that the cluster keeps, and an hour more for a machine to come and go. Days of the month and months that the schedule leaves out aren't taken off.
 - Its pods have the machines they are on to themselves for those hours, at those machines' prices, and the other apps are packed and searched again without them (steps 3 and 4). Step 10 doesn't count these machines among those that 20% of run on spot. A CronJob that saves nothing so, after step 10, stays as it is.
 - These stay as they are too: a CronJob with a machine that was made less than a day before its run, since that may have come for it and cost no more today; one that is suspended, that has no run that ended, whose schedule can't be read, or whose machines would run all week; and the platform's own. So does a pod that has to stay on its machine or be beside another pod, that asks for its machine by name, or that shares a volume with another app.
@@ -397,6 +402,11 @@ No step above changes these. Each is its own row, at list prices over 730 hours 
 - It counts each autoscaler that step 8 leaves and whose minimum is above 2, by step 8's rule: at quiet times its app runs as many copies fewer as the minimum is above 2, beside the copies that steps 7 and 8 stop. What step 7 leaves as it is, such as a StatefulSet, stays so here.
 - An autoscaler that is told never to scale down keeps its copies until you let it, and of two on one app you have to leave one: Kubernetes scales no app that two of them hold.
 - The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with these autoscalers at 2. A cluster whose HorizontalPodAutoscalers couldn't be read isn't in this row.
+
+**Spare Windows machines.** The steps above leave a Windows machine as it is, so a Windows pool may have more machines than its apps need. You can scale it down.
+- Each pool's pods are packed onto as few of its Windows machines as hold them, and then those of all the pools onto as few of them all, as in steps 2 and 3. A pod runs on its own build of Windows only. One that may not move keeps its machine, and so does one that nothing recreates.
+- No Windows machine moves to another type or to spot, and none that has a GPU, or no price, is packed. One whose licence isn't priced is named.
+- The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with fewer Windows machines. Each pool's share goes by the CPU and memory of its machines that go.
 
 **Cluster fees.** The report states the assumption beside the figure: the standard or Free control plane is enough.
 - **AKS:** a non-production cluster on the Standard tier could be on the Free tier, once the cost analysis add-on, if it is on, is turned off. An Automatic cluster can't be on the Free tier, and neither can one of more than 1,000 machines. A cluster on the Premium tier is under support fees instead. A stopped cluster is under neither: Azure only lets it be started or deleted.
@@ -573,7 +583,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
-- in clusters: storage other than the machines' own disks, network, the load balancers and control-plane fees that stay, licences, AKS Automatic's fee on machines, and pods not yet placed on a machine;
+- in clusters: storage other than the machines' own disks, network, the load balancers and control-plane fees that stay, licences other than Windows, AKS Automatic's fee on machines, and pods not yet placed on a machine;
 - for VMs: charges for software other than Windows, data transfer and requests;
 - for disks: what today's disks are charged for transactions, I/O requests and bursting; snapshots; instance store; unmanaged (VHD) disks; scale-set (uniform) instances;
 - for unused resources: what they cost for traffic, data and requests.

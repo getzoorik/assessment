@@ -32,7 +32,7 @@ from zoorik.kubernetes.placement import ARCH_LABEL, OS_LABEL
 from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps.cheaper_types import Candidate, CheaperTypes, Planned, disks_in, nodes_of, part_of, plans
 from zoorik.kubernetes.steps.part_search import Offer, Part
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import Capacity, System
 
 REGION = "westeurope"
 ZONE = "westeurope-1"
@@ -127,8 +127,8 @@ def prices_of(hourly: Mapping[str, float], spot: Optional[Mapping[str, float]] =
     """Give types' hourly prices in the region: a regular machine's is hourly's, a spot one's spot's, or hourly's."""
     found: Dict[PriceKey, Price] = {}
     for name, price in hourly.items():
-        found[(AZURE, REGION, name, Capacity.REGULAR)] = price
-        found[(AZURE, REGION, name, Capacity.SPOT)] = (spot or hourly)[name]
+        found[(AZURE, REGION, name, Capacity.REGULAR, System.LINUX)] = price
+        found[(AZURE, REGION, name, Capacity.SPOT, System.LINUX)] = (spot or hourly)[name]
     return found
 
 
@@ -354,7 +354,7 @@ class OfferTest(unittest.TestCase):
     def test_a_spot_part_is_compared_at_spot_prices(self) -> None:
         """Each part's candidates are priced as its machines are bought; a regular one keeps its spot price beside."""
         planned = Planned({part: tuple(each) for part, each in self.planned(TYPE).items()}, ())
-        keys = {(AZURE, REGION, TYPE, capacity) for capacity in Capacity}
+        keys = {(AZURE, REGION, TYPE, capacity, System.LINUX) for capacity in Capacity}
         self.assertEqual(candidate_keys(CLUSTER, planned), keys)
         room, attach, zones = (
             {"cpu": 4000, "memory": 16 * GIB, "pods": 110},
@@ -374,7 +374,7 @@ class OfferTest(unittest.TestCase):
         """The price list has no price for the F4s v2, so it can't be compared."""
         planned = Planned({part: tuple(each) for part, each in self.planned(TYPE, F4S).items()}, ())
         prices = prices_of({TYPE: 0.2})
-        prices.update({(AZURE, REGION, F4S, capacity): "not in the price list" for capacity in Capacity})
+        prices.update({(AZURE, REGION, F4S, capacity, System.LINUX): "not in the price list" for capacity in Capacity})
         found = offers_of(CLUSTER, self.before, planned, prices, Costs())
         self.assertEqual([each.machine_type for each in found[REGULAR]], [TYPE])
 
@@ -393,6 +393,10 @@ class ByPool:
     def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
         """Give what a new machine costs in a pool."""
         return self.by_pool[pool]
+
+    def system(self, machine: Machine) -> System:
+        """Give Linux, which every machine's price holds."""
+        return System.LINUX
 
 
 class OfferCostTest(unittest.TestCase):

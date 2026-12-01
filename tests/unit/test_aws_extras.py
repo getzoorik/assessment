@@ -20,12 +20,13 @@ from zoorik.kubernetes.aws_extras import AutoMode, AwsExtras, EksExtras, as_gp3
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
 from zoorik.kubernetes.model import ClusterId, ClusterRead, Machine
+from zoorik.kubernetes.placement import OS_LABEL
 from zoorik.kubernetes.steps import Pipeline
 from zoorik.kubernetes.steps.packed import SpareMachines
 from zoorik.pricing.aws_ebs import EbsRate, ebs_monthly
 from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.pricing.fees import AwsFees
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import Capacity, System
 
 REGION = "us-east-1"
 CLUSTER = ClusterId(AWS, "account-one", REGION, "cluster-one")
@@ -290,6 +291,48 @@ class HiddenTest(unittest.TestCase):
         self.assertEqual(found.notes, ("machine disks not readable: a machine or a volume no longer exists",))
 
 
+class WindowsTest(unittest.TestCase):
+    """What the price of an EKS cluster's Windows machines holds, by what is charged for their EC2 instances."""
+
+    def systems(self, cli: mock.Mock, machines: Sequence[Node]) -> Sequence[Union[System, str]]:
+        """Give what the price of each machine holds."""
+        found = read(cli, machines)
+        return [found.system(each) for each in machines_of(machines)]
+
+    def windows(self, operation: str) -> Ec2Instance:
+        """Make instance i-01 with its root, for which an operation is charged."""
+        made = instance(1, "vol-1")
+        return replace(made, facts=replace(made.facts, operation=operation))
+
+    def node(self) -> Node:
+        """Make the Windows machine on i-01."""
+        (made,) = nodes(1, "win")
+        return replace(made, labels={**made.labels, OS_LABEL: "windows"})
+
+    def test_windows_alone_has_a_price_and_another_licence_has_none(self) -> None:
+        """RunInstances:0002 is Windows; 0800 is a licence of the customer's, 0006 SQL Server's beside it."""
+        unpriced = "its licence isn't priced"
+        operations = {"RunInstances:0002": System.WINDOWS, "RunInstances:0800": unpriced, "RunInstances": unpriced}
+        for operation, system in {**operations, "RunInstances:0006": unpriced, "": unpriced}.items():
+            with self.subTest(operation):
+                self.assertEqual(self.systems(made_cli([self.windows(operation)]), [self.node()]), [system])
+
+    def test_a_linux_machine_pays_for_linux(self) -> None:
+        """Whatever is charged for its instance."""
+        cli = made_cli([self.windows("RunInstances:0800")])
+        self.assertEqual(self.systems(cli, nodes(1)), [System.LINUX])
+
+    def test_a_machine_whose_instance_is_not_known_says_why(self) -> None:
+        """EC2 doesn't list it, its node doesn't name it, or the list can't be read."""
+        missing = "its EC2 instance was not found"
+        self.assertEqual(self.systems(made_cli([]), [self.node()]), [missing])
+        unnamed = replace(self.node(), provider_id=None)
+        self.assertEqual(self.systems(made_cli(), [unnamed]), [missing])
+        self.assertEqual(
+            self.systems(made_cli(DENIED), [self.node()]), ["could not read its EC2 instance: access denied"]
+        )
+
+
 class UnknownTest(unittest.TestCase):
     """A machine whose own volumes, or their cost, the run doesn't know."""
 
@@ -339,7 +382,7 @@ class UnknownTest(unittest.TestCase):
         """A node that doesn't say how it is bought has no price, so its volumes don't count."""
         cli = made_cli()
         unpriced = [node("eks-1", karpenter("burst", None), provider(1))]
-        self.assertEqual(read(cli, unpriced), EksExtras((), AutoMode(frozenset(), {}, {"eks-1": 4}), {}, {}))
+        self.assertEqual(read(cli, unpriced), EksExtras((), AutoMode(frozenset(), {}, {"eks-1": 4}), {}, {}, {}))
         cli.instances.assert_not_called()
         cli.volumes.assert_not_called()
 
@@ -394,7 +437,7 @@ class StepTest(unittest.TestCase):
         before = collect(CLUSTER, found).state
         extras = AwsExtras(made_cli(volumes=roots), Prices(), fees_of(DENIED)).read(CLUSTER, found, before, {})
         prices: Dict[str, float] = {"regular": 0.096, "spot": 0.04}
-        keys = {(AWS, REGION, TYPE, Capacity(capacity)): price for capacity, price in prices.items()}
+        keys = {(AWS, REGION, TYPE, Capacity(capacity), System.LINUX): price for capacity, price in prices.items()}
         _, (step,) = Pipeline([SpareMachines()]).run(rated(CLUSTER, before, keys, extras))
         return [step.before, step.after]
 

@@ -100,11 +100,15 @@ def read_labels(pod: ApiPod) -> FrozenSet[str]:
     return frozenset(keys)
 
 
+def has_gpu(machine: Machine, types: Mapping[str, MachineType]) -> bool:
+    """Tell whether a machine has a GPU."""
+    kind = None if machine.machine_type is None else types.get(machine.machine_type.lower())
+    return (kind is not None and kind.gpu) or any(machine.allocatable.get(resource) for resource in GPU_RESOURCES)
+
+
 def special(machine: Machine, types: Mapping[str, MachineType]) -> bool:
     """Tell whether a machine has a GPU, or runs another OS than Linux."""
-    kind = None if machine.machine_type is None else types.get(machine.machine_type.lower())
-    gpu = (kind is not None and kind.gpu) or any(machine.allocatable.get(resource) for resource in GPU_RESOURCES)
-    return machine.labels.get(OS_LABEL) != LINUX or gpu
+    return machine.labels.get(OS_LABEL) != LINUX or has_gpu(machine, types)
 
 
 def closed(machine: Machine, types: Mapping[str, MachineType]) -> bool:

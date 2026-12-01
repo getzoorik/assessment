@@ -144,7 +144,7 @@ class MonthTest(unittest.TestCase):
     def test_a_machine_on_spot_is_a_line_of_its_own_and_keeps_its_fee_and_disk(self) -> None:
         """One of two on spot: 158.30 is $158, and 730 x (0.05 + 0.01) + 5 = 48.80 is $49: $207."""
         both = FirstOnSpot().apply(fleet(2, WHOLE))
-        lines = {(pool().id, TYPE, Capacity.REGULAR): 158, (pool().id, TYPE, Capacity.SPOT): 49}
+        lines = {(pool().id, TYPE, Capacity.REGULAR, ""): 158, (pool().id, TYPE, Capacity.SPOT, ""): 49}
         self.assertEqual((line_months(both), month(both)), (lines, 207))
 
     def test_a_stopped_machine_whose_disk_stays_costs_the_disk(self) -> None:
@@ -161,7 +161,7 @@ class MonthTest(unittest.TestCase):
             machine("m2", pool=pool("gpu").id, hourly=None, note="no list price"),
         ]
         costs = line_months(state([pool(), pool("gpu")], machines, []))
-        self.assertEqual(costs, {(pool().id, TYPE, Capacity.REGULAR): 1})
+        self.assertEqual(costs, {(pool().id, TYPE, Capacity.REGULAR, ""): 1})
 
 
 class TailTest(unittest.TestCase):

@@ -21,7 +21,7 @@ from zoorik.errors import ApiUnreachable, AssessmentError
 from zoorik.kubectl.api import KubeApi
 from zoorik.kubectl.direct import UNREACHABLE, Kubeconfig
 from zoorik.kubectl.usage import SampleWindow
-from zoorik.kubernetes.collect import unmarked
+from zoorik.kubernetes.collect import not_read, unmarked
 from zoorik.kubernetes.model import ClusterId, ClusterRead, NotAssessed, Unread
 from zoorik.system.workers import parallel
 
@@ -104,7 +104,7 @@ class AksDirect:
         """Write the cluster's kubeconfig, then read the cluster with kubectl."""
         path = self.cli.write_kubeconfig(self.record)
         snapshot = self.readers.direct(Kubeconfig(path, self.record.entra_id)).read(window)
-        return ClusterRead(snapshot, {}, self.record.automatic)
+        return ClusterRead(snapshot, {}, self.record.automatic, self.record.licence)
 
 
 @dataclass(frozen=True)
@@ -121,7 +121,8 @@ class AksInvoke:
 
     def read(self, window: SampleWindow) -> ClusterRead:
         """Read the cluster through command invoke."""
-        return ClusterRead(self.readers.invoke(self.record).read(window), {}, self.record.automatic)
+        snapshot = self.readers.invoke(self.record).read(window)
+        return ClusterRead(snapshot, {}, self.record.automatic, self.record.licence)
 
 
 class AksSource:
@@ -203,7 +204,7 @@ class EksDirect:
         try:
             instances = self.cli.instances(self.record.region)
         except AssessmentError as error:
-            return ClusterRead(snapshot, f"could not read its EC2 instance: {error}")
+            return ClusterRead(snapshot, not_read(error))
         return ClusterRead(snapshot, {instance.id: instance for instance in instances.read})
 
 

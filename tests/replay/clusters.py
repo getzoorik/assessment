@@ -63,6 +63,7 @@ AKS = AksCluster(
     node_group="nodes-one",
     stopping_pools=frozenset(),
     spot_pools=frozenset(),
+    licence="",
 )
 # The API server adds these to every pod that doesn't tolerate the two taints itself.
 DEFAULT_TOLERATIONS = [

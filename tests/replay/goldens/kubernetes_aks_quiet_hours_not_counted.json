@@ -63,6 +63,13 @@
       "row": "Autoscalers in Git, Helm or KEDA",
       "todo": "Set each minimum to 2 in its own file. Let an autoscaler that is told never to scale down do so, and leave an app that two of them hold only one.",
       "unread": []
+     },
+     {
+      "assumption": "",
+      "items": [],
+      "row": "Spare Windows machines",
+      "todo": "Scale the Windows pools down.",
+      "unread": []
      }
     ],
     "not_machines": 0,
@@ -158,6 +165,7 @@
     ],
     "usage": null,
     "volumes": null,
+    "windows_machines": 0,
     "workloads": [
      {
       "cpu": 2040,

@@ -56,11 +56,12 @@ from tests.replay.scenarios import (
     instances_args,
 )
 from zoorik.cloud.aws import AWS, AwsScope
-from zoorik.cloud.azure import AZURE, SET_VM_QUERY, AzureScope
+from zoorik.cloud.azure import AZURE, CONTAINERS_QUERY, SET_VM_QUERY, AzureScope
 from zoorik.kubectl.api import PAGE_SIZE
 from zoorik.kubectl.objects import AUTOSCALERS, VOLUMES, Json, Kind
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.pricing.fees import AUTO_MODE_USAGE, DEFENDER, DEFENDER_VCPU
+from zoorik.pricing.machines import ON_DEMAND_TERMS, System
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 
 # One sample, at the start, so a cluster read directly answers one kubectl top.
@@ -443,6 +444,30 @@ def own_steps() -> Cluster:
     return Cluster(objects, (top(*(f"shop  {name}  app  2700m  1000Mi" for _, name in names)),))
 
 
+def sites(nodes: Sequence[Json], pods: Mapping[str, str]) -> Cluster:
+    """Make a cluster of nodes, with a StatefulSet's pod on each, which asks 1 CPU and 1 GiB and peaks at 900m and MiB.
+
+    pods names each node's, whose StatefulSet is called as it is, without its number.
+    """
+    made = [
+        app_pod("shop", name, machine, ("1", "1Gi"), ("StatefulSet", name[: name.index("-")]))
+        for machine, name in pods.items()
+    ]
+    objects: Dict[str, List[Json]] = {
+        "nodes": list(nodes),
+        "pods": made,
+        "replicasets": [],
+        "jobs": [],
+        "persistentvolumeclaims": [],
+        "persistentvolumes": [],
+        "csinodes": [],
+        "limitranges": [],
+        "horizontalpodautoscalers": [],
+        "cronjobs": [],
+    }
+    return Cluster(objects, (top(*(f"shop  {name}  app  900m  900Mi" for name in pods.values())),))
+
+
 def with_disks() -> Cluster:
     """Make a System pool of four machines, with a db pod that has a disk on two of them and a web pod on the others.
 
@@ -605,6 +630,29 @@ def aks_volumes_not_read() -> KubernetesScenario:
     """
     calls = with_answers(d4s_reads("cluster-disks", with_disks(), (VOLUMES, REFUSED_VOLUMES)), PLAN_ON)
     return azure_scenario("aks-volumes-not-read", calls, (*D4S_PRICES, DEFENDER_PRICES))
+
+
+def aks_windows(licence: str, offer: Optional[str], hourly: Optional[float]) -> KubernetesScenario:
+    """Read a cluster with a Windows licence: a System pool of one Linux machine, and a pool win of three Windows ones.
+
+    Its subscription is on an offer, which isn't read when that is None. A D4s v5 with Windows costs hourly, or has no
+    list price.
+    """
+    name = "cluster-win"
+    machines = {"system-1": "web-1", "win-1": "site-1", "win-2": "site-2", "win-3": "site-3"}
+    nodes = [aks_node(machine, machine[: machine.index("-")]) for machine in machines]
+    for each in nodes[1:]:
+        build = {"kubernetes.io/os": "windows", "node.kubernetes.io/windows-build": "10.0.20348"}
+        each["metadata"]["labels"].update(build)
+    calls = d4s_reads(name, sites(nodes, machines), None)
+    public = {"enablePrivateCluster": False}
+    record = aks_record(name, apiServerAccessProfile=public, windowsProfile={"licenseType": licence})
+    row = {"type": "microsoft.resources/subscriptions", "subscriptionId": SUB, "name": "subscription-one"}
+    offers = [] if offer is None else [az_call(graph_args(CONTAINERS_QUERY), {"data": [{**row, "offer": offer}]})]
+    windows = "Virtual Machines Dsv5 Series Windows"
+    items = [] if hourly is None else [machine_item(D4S, windows, "D4s v5", hourly)]
+    prices = (machine_prices(*D4S_ITEMS, *items), AZURE_PRICES)
+    return azure_scenario("aks-windows", [*with_answers(calls, aks_list(record)), *offers], prices)
 
 
 def aks_private() -> KubernetesScenario:
@@ -1014,6 +1062,37 @@ def eks_auto_mode() -> KubernetesScenario:
         auto_mode_fees(),
     ]
     return aws_scenario("eks-auto-mode", calls)
+
+
+def eks_windows() -> KubernetesScenario:
+    """Read a cluster of three Windows m6i.xlarge: for two Windows alone is charged, and for one SQL Server too."""
+    name, zone = "cluster-win", "eu-west-1a"
+    charged = {1: "RunInstances:0002", 2: "RunInstances:0002", 3: "RunInstances:0006"}
+    labels = {
+        TYPE_LABEL: "m6i.xlarge",
+        "eks.amazonaws.com/nodegroup": "win",
+        "eks.amazonaws.com/capacityType": "ON_DEMAND",
+        "kubernetes.io/os": "windows",
+    }
+    nodes = [eks_node(f"win-{number}", zone, f"aws:///{zone}/i-0{number}", labels) for number in charged]
+    cluster = sites(nodes, {f"win-{number}": f"site-{number}" for number in charged})
+    instances = [{**instance(number, "m6i.xlarge", []), "UsageOperation": each} for number, each in charged.items()]
+    machines, _ = ec2_prices()
+    terms = [("regionCode", EU), *ON_DEMAND_TERMS[System.WINDOWS]]
+    calls = [
+        cluster_list([name]),
+        eks_cluster(name),
+        update_kubeconfig(name),
+        *direct_calls(cluster, kubeconfig=kubeconfig("eks", EU, name)),
+        aws_call(instances_args(EU), {"Reservations": [{"Instances": instances}]}),
+        region_volumes(),
+        *ebs_prices(),
+        instance_types(*EC2_TYPES),
+        type_offerings(),
+        machines,
+        price_list("AmazonEC2", terms, [product("m6i.xlarge", "0.4000000000")]),
+    ]
+    return aws_scenario("eks-windows", calls)
 
 
 def eks_instances_refused() -> KubernetesScenario:

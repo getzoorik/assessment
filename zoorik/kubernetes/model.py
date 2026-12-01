@@ -26,8 +26,8 @@ UNBOUNDED = 2**31 - 1
 
 # A resource list, such as a pod's request, in scheduler units.
 Resources = Mapping[str, int]
-# A line: a pool's id, a machine type and how it is bought.
-LineKey = Tuple[str, Optional[str], Optional[Capacity]]
+# A line: a pool's id, a machine type, how it is bought, and why it has no price; "" for one that has one.
+LineKey = Tuple[str, Optional[str], Optional[Capacity], str]
 
 
 @dataclass(frozen=True)
@@ -50,6 +50,8 @@ class ClusterRead:
     instances: Union[Mapping[str, Ec2Instance], str]
     # Each vCPU of its machines has a fee that has no price here.
     vcpu_fee: bool = False
+    # An AKS cluster's Windows licence, such as Windows_Server for one of the customer's own; "" for none.
+    licence: str = ""
 
 
 @dataclass(frozen=True)
@@ -147,9 +149,10 @@ class Pod:
     # The volumes its claims are bound to, and the kinds of Azure disk a machine must take for them.
     volumes: Tuple[PersistentVolume, ...]
     needs: FrozenSet[str]
-    # The operating system and CPU architecture of its machine today, which its images run on.
+    # The operating system, CPU architecture and Windows build of its machine today, which its images run on.
     os: Optional[str]
     arch: Optional[str]
+    build: Optional[str]
     # Why it stays on its node, such as a pod nothing would recreate; None for a pod that may move.
     stays: Optional[str]
     # Smaller pods gave each of its running containers a request for what it uses.
@@ -174,7 +177,7 @@ class Pod:
 
 def line_of(machine: Machine) -> LineKey:
     """Give the line a machine is in."""
-    return (machine.pool, machine.machine_type, machine.capacity)
+    return (machine.pool, machine.machine_type, machine.capacity, machine.note)
 
 
 @dataclass(frozen=True)
@@ -280,8 +283,9 @@ class ClusterResult:
     steps: Tuple[StepResult, ...]
     workloads: Tuple[WorkloadResult, ...]
     apps: Tuple[AppResult, ...]
-    # The priced machines that have a GPU, which stay as they are.
+    # The priced machines that have a GPU, and those without one that run Windows, which stay as they are.
     gpu_machines: int
+    windows_machines: int
     # Fargate, virtual and AKS-hosted nodes, and nodes that give pods no room: not machines the run counts.
     not_machines: int
     # Why the cluster's usage wasn't read, so its pods keep today's requests; None when it was.
