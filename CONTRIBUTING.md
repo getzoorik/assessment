@@ -82,8 +82,8 @@ zoorik/
                    scheduled_machines.py (VMs off at nights and weekends), commitment.py, billing.py (the bills, and
                    the saving with their discounts), azure_billing.py, aws_billing.py, unused.py, azure_unused.py and
                    aws_unused.py (what is charged for though nothing uses it), model.py and assessment.py
-  report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), parts.py (both parts' rows),
-                   part_one.py (page 1 and what the products save), part_two.py (the manual steps),
+  report/          the PDF: pdf.py and blocks.py (the engine), summary.py (what the cost today holds), parts.py (both
+                   parts' rows), part_one.py (page 1 and what the products save), part_two.py (the manual steps),
                    kubernetes_pages.py, disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py,
                    names.py (--anonymize) and document.py
 tests/

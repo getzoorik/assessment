@@ -359,20 +359,20 @@ class WholeEstateTest(unittest.TestCase):
     """Page 1 of the whole estate, against the figures its estate works out by hand."""
 
     def test_page_one_adds_both_parts(self) -> None:
-        """$1,239 of machines and $250 of disks are $1,489 today and $310 after: a saving of $1,179, 79%, in nine rows.
+        """$1,239 of machines and $250 of disks are $1,489 today and $310 after: a saving of $1,179, 79%, in six rows.
 
         Page 1's figures, in the order it draws them: the headline's saving and share, the four figures with the
-        saving a year, the rows and their total; page 2 starts with what the cost today holds. These clusters have no
-        start-up container, no bare pod and no autoscaler. The 20% is of what spot's row rests on.
+        saving a year, what the cost today holds, the rows and their total. These clusters have no start-up container,
+        no bare pod and no autoscaler, so those rows aren't there. The 20% is of what spot's row rests on.
         """
-        first, second = finished(whole_estate()).pages[:2]
+        first = finished(whole_estate()).pages[0]
         figure = re.compile(r"\(?\u2212?\$[\d,]+\)?,?|\(?\d+%\)?")
-        figures = [line for line in [*first, *second] if figure.fullmatch(line)]
-        expected = ["$1,179", "(79%)", "$1,489", "$310", "\u2212$1,179", "$14,148", "79%"]
-        spot = ["20%", "\u2212$44"]
-        rows = ["\u2212$707", "\u2212$66", "$0", "$0", "\u2212$144", "$0", "\u2212$1", *spot, "\u2212$217"]
-        expected = [*expected, *rows, "\u2212$1,179", "($1,239)", "($250),"]
-        self.assertEqual(figures[: len(expected)], expected)
+        figures = [line for line in first if figure.fullmatch(line)]
+        headline = "$1,179\u00a0a\u00a0month\u00a0(79%)"
+        self.assertIn(headline, first)
+        expected = ["$1,489", "$310", "\u2212$1,179", "$14,148", "79%", "($1,239)", "($250),"]
+        rows = ["\u2212$707", "\u2212$66", "\u2212$144", "\u2212$1", "20%", "\u2212$44", "\u2212$217", "\u2212$1,179"]
+        self.assertEqual(figures[: len(expected) + len(rows)], [*expected, *rows])
 
 
 class AnonymizeTest(unittest.TestCase):

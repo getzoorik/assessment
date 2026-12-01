@@ -221,7 +221,8 @@ Nothing. There is no upload and no telemetry, and you send the report yourself. 
 
 - It goes in the current folder, or in the folder `--out` names, made if it is missing. The run checks that it can write there before it reads anything.
 - It never overwrites an earlier report: a second report in the same minute gets `-2`, `-3` and so on.
-- Page 1 shows the monthly cost today of everything the run read, the cost after, the saving and its share of the cost today, and where the saving comes from, with the assumption beside each figure that rests on one. The Kubernetes pages show each cluster's steps, node pools, workloads and the apps that run fewer copies at quiet times; the Disks pages show each account's VMs. Then Not in the saving yet lists everything the run couldn't read or count, with the reason.
+- Page 1 shows the monthly cost today, the cost after, the saving and its share of the Kubernetes and disk cost, and one table with a line for each saving: which product makes it, whether it makes the change itself (direct) or the cost goes with a change it makes (indirect), and the assumption the figure rests on.
+- The Kubernetes pages show each cluster's steps, node pools, workloads and the apps that run fewer copies at quiet times; the Disks pages show each account's VMs. Then Not in the saving yet lists everything the run couldn't read or count, with the reason.
 - It names your subscriptions, AWS account ids, clusters, node pools, namespaces, workloads and VMs, and in some reasons a mount point. `--anonymize` hides them.
 - When the run finds no cluster machine or VM data disk with a list price, it writes no report, and it prints why.
 

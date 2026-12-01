@@ -30,7 +30,14 @@ from zoorik.format import count, usd
 from zoorik.kubectl.direct import DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow
-from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, PriceLists, aws_clusters, azure_clusters
+from zoorik.kubernetes.assessment import (
+    ClusterCloud,
+    KubernetesAssessment,
+    PriceLists,
+    aws_clusters,
+    azure_clusters,
+    part_one,
+)
 from zoorik.kubernetes.discovery import Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult, LineResult
 from zoorik.metrics.aws import AwsUse
@@ -44,7 +51,7 @@ from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
 from zoorik.report.closing import CloudUnread
 from zoorik.report.document import Run, report
 from zoorik.report.names import Names
-from zoorik.report.summary import Summary, summary
+from zoorik.report.parts import Parts, disks_saving, gather
 from zoorik.system.clock import SystemClock
 from zoorik.system.runtime import Runtime, real_runtime
 
@@ -251,17 +258,17 @@ def assess(chosen: Options, runtime: Runtime, started: StartedCommands) -> int:
         console.line(line)
     kubernetes, disks = run_parts(clouds, chosen, runtime, host)
     console.clear_status()
-    figures = summary(kubernetes, disks)
-    if figures.today == 0:
+    parts = gather((kubernetes.today, disks.today), part_one(kubernetes), [disks_saving(disks)], (), None)
+    if parts.today == 0:
         return nothing_found(console, clouds, kubernetes, disks)
     facts = Run(begun, chosen.sample_minutes, clouds.read, clouds.unread, clouds.elsewhere)
-    data = report(kubernetes, disks, facts, Names(runtime.salt, anonymize=chosen.anonymize))
+    data = report(kubernetes, disks, parts, facts, Names(runtime.salt, anonymize=chosen.anonymize))
     try:
         path = write_report(folder, data, runtime.clock.now())
     except ReportNotWritable as error:
         console.line(f"Cannot write the report: {error}")
         return 1
-    for line in end_lines(figures, path, shell):
+    for line in end_lines(parts, path, shell):
         console.line(line)
     return 0
 
@@ -360,12 +367,12 @@ def unpriced(cluster: ClusterResult) -> List[LineResult]:
     return [line for line in cluster.lines if line.hourly is None and line.today > 0]
 
 
-def end_lines(figures: Summary, path: str, shell: Optional[CloudShell]) -> List[str]:
+def end_lines(parts: Parts, path: str, shell: Optional[CloudShell]) -> List[str]:
     """Give the lines that end a run with a report: the cost today, the saving, where the report is and what next."""
     return [
         "",
-        f"Cost today: {usd(figures.today)} a month, at list prices",
-        f"Saving: {usd(figures.saving)} a month ({figures.share}%)",
+        f"Cost today: {usd(parts.today)} a month, at list prices",
+        f"Saving: {usd(parts.saving)} a month ({parts.share}%)",
         f"Report: {path}",
         *(line.format(path=path) for line in DOWNLOAD[shell]),
         f"Please email it to {CONTACT}.",
