@@ -35,7 +35,7 @@ def line(kind: str = D4S, count: int = 1, cloud: str = AZURE, region: str = "eas
 def bills(covered: float = 0.0, cloud: str = AZURE, unread: Sequence[str] = ()) -> Bills:
     """Make the bills of one subscription or account, whose commitments pay for covered dollars a month."""
     nothing = Paid(0.0, 0.0)
-    return Bills(DAYS, {(cloud, "one"): Billing(nothing, nothing, covered)}, tuple(unread))
+    return Bills(DAYS, {(cloud, "one"): Billing(nothing, nothing, covered)}, tuple(unread), {})
 
 
 def counted(
@@ -160,6 +160,38 @@ class CoveredTest(unittest.TestCase):
         reason = "1 machine not counted: no 1-year price for Standard_X in eastus"
         self.assertEqual((dollars(row), row.unread), ([53.66], (reason, text)))
         self.assertEqual(counted(covered=bills(unread=[text])).unread, ())
+
+
+class AssumptionTest(unittest.TestCase):
+    """What the row says it takes for granted of the commitments that the machines have today."""
+
+    def said(self, read: Sequence[str], missing: Mapping[str, int]) -> str:
+        """Give what the row of an Azure machine says, where a bill of these clouds was read and others weren't."""
+        bill = Billing(Paid(0.0, 0.0), Paid(0.0, 0.0), 0.0)
+        return counted(line(), covered=Bills(DAYS, {(cloud, "one"): bill for cloud in read}, (), missing)).assumption
+
+    def test_every_bill_was_read(self) -> None:
+        """AWS's bill is of no machine here."""
+        shown = "these machines run all year, and have no commitment where the last 7 days on the bill show none"
+        self.assertEqual(self.said([AZURE], {}), shown)
+        self.assertEqual(self.said([AZURE], {AWS: 1}), shown)
+
+    def test_some_bills_were_read(self) -> None:
+        """The others' machines are taken to have none."""
+        expected = (
+            "these machines run all year, and have no commitment where the last 7 days on the bill show none; "
+            "the bill of 2 subscriptions wasn't read, so the machines there are taken to have no commitment today"
+        )
+        self.assertEqual(self.said([AZURE], {AZURE: 2}), expected)
+
+    def test_no_bill_was_read(self) -> None:
+        """No bill shows anything, so none is spoken of; AWS's was read, and is of no machine here."""
+        expected = (
+            "these machines run all year; "
+            "the bill of 1 subscription wasn't read, so the machines there are taken to have no commitment today"
+        )
+        self.assertEqual(self.said([], {AZURE: 1}), expected)
+        self.assertEqual(self.said([AWS], {AZURE: 1}), expected)
 
 
 class AlwaysOnTest(unittest.TestCase):

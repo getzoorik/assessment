@@ -104,11 +104,21 @@ class Bills:
     days: Window
     read: Mapping[Owner, Billing]
     unread: Tuple[str, ...]
+    # How many of each cloud's bills say nothing of what is paid.
+    missing: Mapping[str, int]
 
     @property
     def last(self) -> datetime:
         """Give the last of the days they cover."""
         return self.days.end - timedelta(days=1)
+
+    def says(self, clouds: Iterable[str]) -> bool:
+        """Tell whether a bill of any of the clouds was read."""
+        return not {cloud for cloud, _ in self.read}.isdisjoint(clouds)
+
+    def silent(self, clouds: Iterable[str]) -> str:
+        """Count the clouds' bills that say nothing, such as 2 subscriptions and 1 AWS account; "" when all do."""
+        return " and ".join(count(self.missing[each], BILLED[each]) for each in sorted(clouds) if each in self.missing)
 
     def covered(self, cloud: str) -> float:
         """Give the regular price, for a month, of the machines that the cloud's commitments pay for today."""
@@ -176,7 +186,7 @@ def read_bills(
             bills[cloud, account] = bill
         else:
             gaps.append(Gap(cloud, "shows nothing with a list price", ""))
-    return Bills(days, bills, named(gaps))
+    return Bills(days, bills, named(gaps), Counter(gap.cloud for gap in gaps))
 
 
 def with_discounts(machines: Sequence[Saving], disks: Sequence[Saving], bills: Bills) -> Discounts:

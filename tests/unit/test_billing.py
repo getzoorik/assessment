@@ -40,7 +40,7 @@ def disks(place: Place, *dollars: float) -> Saving:
 
 def bills(read: Mapping[Tuple[str, str], Billing], *unread: str) -> Bills:
     """Make the bills of 14 October to 12 November."""
-    return Bills(DAYS, read, unread)
+    return Bills(DAYS, read, unread, {})
 
 
 def bill(machines: Paid, disk: Paid = NOTHING, covered: float = 0.0) -> Billing:
@@ -162,6 +162,8 @@ class ReadBillsTest(unittest.TestCase):
         )
         self.assertEqual(found.read, {("azure", "sub-4"): bill(Paid(40.0, 20.0))})
         self.assertEqual(found.covered("azure"), 0.0)
+        self.assertEqual(found.silent(("azure", "aws")), "1 AWS account and 3 subscriptions")
+        self.assertEqual((found.says(("azure",)), found.says(("aws",))), (True, False))
 
     def test_a_bill_with_nothing_that_has_a_list_price_counts_as_unread(self) -> None:
         """One figure is enough: sub-1 has machines, sub-2 disks, sub-3 what commitments pay for, and sub-4 nothing.
@@ -180,6 +182,7 @@ class ReadBillsTest(unittest.TestCase):
         self.assertEqual(
             found.unread, ("Billing of 1 subscription shows nothing with a list price: it counts with no discount",)
         )
+        self.assertEqual((found.silent(("azure", "aws")), found.silent(("aws",))), ("1 subscription", ""))
 
 
 class WithDiscountsTest(unittest.TestCase):

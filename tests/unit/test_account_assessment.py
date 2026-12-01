@@ -50,7 +50,7 @@ GP3 = spec("gp3", 100, iops=3000, mbps=125)
 
 WINDOW = metric_window(VirtualClock(FACTS.started))
 NOTHING = Uses({})
-NO_BILLS = Bills(DAYS, {}, ())
+NO_BILLS = Bills(DAYS, {}, (), {})
 NOTHING_PAID = Paid(0.0, 0.0)
 # A VM of 8 vCPUs and 32 GiB, and the half as large type that does what it did: 28% of its CPU and 9.5 GiB.
 LARGE, SMALL = vm_type("large", 8, 32), vm_type("small", 4, 16)

@@ -17,7 +17,9 @@ from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.workers import parallel
 
 ROW = "A 1-year commitment"
-ASSUMPTION = "these machines run all year, and have no commitment where the last 7 days on the bill show none"
+ASSUMPTION = "these machines run all year"
+NONE_SHOWN = "have no commitment where the last 7 days on the bill show none"
+NOT_READ = "the bill of {} wasn't read, so the machines there are taken to have no commitment today"
 TODO = (
     "Buy 1-year reservations (Azure; a savings plan for the sizes that have none) "
     "or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront."
@@ -75,7 +77,16 @@ def one_year(
             lines.setdefault(line.cloud, []).append(Line(line, price))
     saved = [each for cloud, found in lines.items() for each in after_cover(found, bills.covered(cloud))]
     unread = (*left_out_each(WHAT, reasons), *(bills.unread if lines else ()))
-    return Saving(ROW, ASSUMPTION, TODO, counted(item(line.machines, dollars) for line, dollars in saved), unread)
+    return Saving(
+        ROW, assumption(bills, lines), TODO, counted(item(line.machines, dollars) for line, dollars in saved), unread
+    )
+
+
+def assumption(bills: Bills, clouds: Iterable[str]) -> str:
+    """Say what the saving takes for granted of machines of the clouds: their commitments, where no bill was read."""
+    silent = bills.silent(clouds)
+    shown = f"{ASSUMPTION}, and {NONE_SHOWN}" if bills.says(clouds) or not silent else ASSUMPTION
+    return f"{shown}; {NOT_READ.format(silent)}" if silent else shown
 
 
 def together(machines: Iterable[AllDay]) -> List[AllDay]:
