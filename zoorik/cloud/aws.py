@@ -57,8 +57,9 @@ AWS_REASONS = (
 AWS = Tool(
     cloud="AWS",
     output=("--output", "json"),
-    # The pager would wait for a key press on long answers.
-    overrides={"AWS_PAGER": ""},
+    # The pager would wait for a key press on long answers. On Windows aws writes the ANSI code page unless told
+    # otherwise, and fails on a name with a character that isn't in it.
+    overrides={"AWS_PAGER": "", "AWS_CLI_OUTPUT_ENCODING": "utf-8"},
     reasons=AWS_REASONS,
     cmd_script=False,
 )

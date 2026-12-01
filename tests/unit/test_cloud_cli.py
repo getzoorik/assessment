@@ -19,7 +19,7 @@ class CallTest(CloudTestCase):
     """Every call: its options, its environment, the throttle retry and the typed failures."""
 
     def test_every_call_ends_with_the_output_options_and_gets_its_overrides(self) -> None:
-        """An az call ends with JSON output and no warnings, telemetry off; an aws call with JSON output, no pager."""
+        """An az call ends with JSON output and no warnings, no telemetry; an aws call with JSON in UTF-8, no pager."""
         host, runner = self.host([answer(az("account", "show"), {}), answer(aws("sts", "get-caller-identity"), {})])
         CloudCli(AZURE, host).read(["az", "account", "show"])
         CloudCli(AWS, host).read(["aws", "sts", "get-caller-identity"], timeout=30)
@@ -31,7 +31,11 @@ class CallTest(CloudTestCase):
                     120.0,
                     {"AZURE_CORE_COLLECT_TELEMETRY": "false"},
                 ),
-                (["aws", "sts", "get-caller-identity", "--output", "json"], 30.0, {"AWS_PAGER": ""}),
+                (
+                    ["aws", "sts", "get-caller-identity", "--output", "json"],
+                    30.0,
+                    {"AWS_PAGER": "", "AWS_CLI_OUTPUT_ENCODING": "utf-8"},
+                ),
             ],
         )
 
