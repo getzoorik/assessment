@@ -48,8 +48,9 @@ from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, Step, line_months
 from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.broken_apps import BrokenApps, broken_apps
-from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Planned, plans
+from zoorik.kubernetes.steps.cheaper_types import Candidate, CheaperTypes, Planned, plans
 from zoorik.kubernetes.steps.gp3_disks import Gp3Disks
+from zoorik.kubernetes.steps.gpu_machines import GpuMachines, gpu_plans, unread_gpus
 from zoorik.kubernetes.steps.managed_autoscalers import ManagedAutoscalers
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer, Part
@@ -189,7 +190,7 @@ class KubernetesAssessment:
         return dict(zip(regions, parallel(self._types, regions, self._console.progress("machine type lists"))))
 
     def _plans(self, assessed: Sequence[Reading], listed: TypeLists) -> Dict[ClusterId, Planned]:
-        """Plan the candidates of each part of each cluster, from its region's machine types.
+        """Plan the candidates of each part and each GPU machine of each cluster, from its region's machine types.
 
         A list of machine types that can't be read is named once for each cloud.
         """
@@ -203,7 +204,8 @@ class KubernetesAssessment:
                 planned[cluster] = Planned({}, (f"machine types not readable for {cluster.region}: {types}",))
                 unreadable.setdefault(cluster.cloud, []).append(str(types))
             elif types is not None:
-                planned[cluster] = plans(cluster_nodes(each), types)
+                nodes = cluster_nodes(each)
+                planned[cluster] = replace(plans(nodes, types), gpus=gpu_plans(nodes, types))
         for cloud in self._clouds:
             if cloud in unreadable:
                 self._console.line(f"Machine types: {min(unreadable[cloud])}")
@@ -238,6 +240,7 @@ class KubernetesAssessment:
         found: Set[PriceKey] = set()
         for each in assessed:
             found |= price_keys(each, extras[each.cluster]) | candidate_keys(each.cluster, planned[each.cluster])
+            found |= gpu_keys(each, planned[each.cluster], extras[each.cluster])
         found |= {
             (cloud, region, machine_type, Capacity.SPOT, system)
             for cloud, region, machine_type, capacity, system in found
@@ -357,6 +360,18 @@ def candidate_keys(cluster: ClusterId, planned: Planned) -> Set[PriceKey]:
     }
 
 
+def gpu_keys(reading: Reading, planned: Planned, extras: Extras) -> Set[PriceKey]:
+    """Give what each candidate of a cluster's GPU machines is priced by: its type, with all else the machine's."""
+    keys = ((each, price_key(reading.cluster, each, extras)) for each in reading.collected.state.machines)
+    return {as_type(key, each.kind) for machine, key in keys if key for each in planned.gpus.get(machine.name, ())}
+
+
+def as_type(key: PriceKey, kind: MachineType) -> PriceKey:
+    """Give what a machine priced by key would be priced by as one of another type."""
+    cloud, region, _, capacity, system = key
+    return (cloud, region, kind.name, capacity, system)
+
+
 def cluster_nodes(reading: Reading) -> ClusterNodes:
     """Give a cluster as its pools' models are made from it: its nodes and their attach limits by name."""
     snapshot = reading.source.snapshot
@@ -394,14 +409,42 @@ def offers_of(
         pools = sorted({machine.pool for machine in today.machines if part.has(machine)})
         found[part] = []
         for each in candidates:
-            name, room = each.kind.name, each.room
             extra = dearest([extras.new(pool, each.kind) for pool in pools])
-            # A candidate the price lists have no price for can't be compared, so it is not offered.
-            key = (cluster.cloud, cluster.region, name, part.capacity, System.LINUX)
-            cost = None if extra is None else rate(key, prices, extra)
-            if isinstance(cost, Rate):
-                found[part].append(Offer(name, cost, room.allocatable, room.attach, each.zones))
+            key = (cluster.cloud, cluster.region, each.kind.name, part.capacity, System.LINUX)
+            offer = offer_of(each, key, extra, prices)
+            if offer is not None:
+                found[part].append(offer)
     return found
+
+
+def gpu_offers(
+    cluster: ClusterId, today: ClusterState, planned: Planned, prices: Mapping[PriceKey, Price], extras: Extras
+) -> Dict[str, List[Offer]]:
+    """Give each GPU machine's offers: its candidates that have a price, bought as it is, in its pool."""
+    found: Dict[str, List[Offer]] = {}
+    for machine in today.machines:
+        key = price_key(cluster, machine, extras)
+        if key is None:
+            continue
+        for each in planned.gpus.get(machine.name, ()):
+            offer = offer_of(each, as_type(key, each.kind), extras.new(machine.pool, each.kind), prices)
+            if offer is not None:
+                found.setdefault(machine.name, []).append(offer)
+    return found
+
+
+def offer_of(
+    candidate: Candidate, key: PriceKey, extra: Optional[Extra], prices: Mapping[PriceKey, Price]
+) -> Optional[Offer]:
+    """Give a candidate that is priced by key and costs extra besides as an offer; None where one of them isn't known.
+
+    What has no known cost can't be compared, so it is not offered.
+    """
+    cost = None if extra is None else rate(key, prices, extra)
+    room = candidate.room
+    if not isinstance(cost, Rate):
+        return None
+    return Offer(candidate.kind.name, cost, room.allocatable, room.attach, candidate.zones)
 
 
 def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Price], extras: Extras) -> ClusterState:
@@ -517,6 +560,7 @@ def assess(
         ScheduledJobs(job_hours(snapshot), unread_jobs(snapshot), search),
         ManagedAutoscalers(held),
         WindowsMachines(windows, unread_windows(today)),
+        GpuMachines(gpu_offers(reading.cluster, today, planned, prices, extras), unread_gpus(today, types)),
     ]
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)

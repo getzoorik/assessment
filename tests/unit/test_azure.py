@@ -56,6 +56,7 @@ from zoorik.cloud.azure import (
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
+from zoorik.cloud.gpus import Gpus
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, AssessmentError, CommandFailed, CommandTimedOut, NotSignedIn, UnexpectedResponse
 
@@ -1434,6 +1435,50 @@ class ComputeSkusTest(CloudTestCase):
         }
         found = self.sizes(*(self.sku("virtualMachines", name) for name in names))
         self.assertEqual({name: found[name.lower()].confidential for name in names}, names)
+
+    def test_a_sizes_gpus_are_those_it_is_known_to_have_whole(self) -> None:
+        """Its name says which, in any letter case, and the list of sizes how many; one without a number has none known.
+
+        These are the sizes of Microsoft's pages. Those with a part of a GPU list one GPU too: an NV6ads A10 v5 has a
+        sixth, an NC36ds RTX PRO 6000 a quarter, and the V710 sizes parts of an AMD one.
+        """
+        t4, a10, rtx = ("NVIDIA", "T4", 16384), ("NVIDIA", "A10", 24576), ("NVIDIA", "RTX PRO 6000", 98304)
+        a100, h100 = ("NVIDIA", "A100", 81920), ("NVIDIA", "H100 NVL", 96256)
+        whole = {
+            "Standard_NC4as_T4_v3": (*t4, 1),
+            "standard_nc64as_t4_v3": (*t4, 4),
+            "Standard_NV36ads_A10_v5": (*a10, 1),
+            "Standard_NV36adms_A10_v5": (*a10, 1),
+            "Standard_NV72ads_A10_v5": (*a10, 2),
+            "Standard_NC24ads_A100_v4": (*a100, 1),
+            "Standard_NC96ads_A100_v4": (*a100, 4),
+            "Standard_NC40ads_H100_v5": (*h100, 1),
+            "Standard_NC80adis_H100_v5": (*h100, 2),
+            "Standard_NC144ds_xl_RTXPRO6000BSE_v6": (*rtx, 1),
+            "Standard_NC288lds_xl_RTXPRO6000BSE_v6": (*rtx, 2),
+            "Standard_ND96asr_v4": ("NVIDIA", "A100 SXM", 40960, 8),
+            "Standard_ND96amsr_A100_v4": ("NVIDIA", "A100 SXM", 81920, 8),
+            "Standard_ND96isr_H100_v5": ("NVIDIA", "H100 SXM", 81920, 8),
+            "Standard_ND96isr_H200_v5": ("NVIDIA", "H200 SXM", 144384, 8),
+            "Standard_ND96isr_MI300X_v5": ("AMD", "MI300X", 196608, 8),
+        }
+        parts = (
+            "Standard_NV6ads_A10_v5",
+            "Standard_NV18ads_A10_v5",
+            "Standard_NC36ds_xl_RTXPRO6000BSE_v6",
+            "Standard_NV4ads_V710_v5",
+            "Standard_NC6s_v3",
+            "Standard_NC4as_T4_v3_Promo",
+            "Standard_D4s_v5",
+        )
+        numbers = {**{name: gpus[3] for name, gpus in whole.items()}, **dict.fromkeys(parts, 1)}
+        listed = {name: [{"name": "GPUs", "value": str(number)}] for name, number in numbers.items()}
+        found = self.sizes(*(self.sku("virtualMachines", name, capabilities=said) for name, said in listed.items()))
+        expected = {name: Gpus(*whole[name]) if name in whole else None for name in numbers}
+        self.assertEqual({name: found[name.lower()].gpus for name in numbers}, expected)
+        for said in ([], [{"name": "GPUs", "value": "0"}]):
+            size = self.sizes(self.sku("virtualMachines", "Standard_NC4as_T4_v3", capabilities=said))
+            self.assertIsNone(size["standard_nc4as_t4_v3"].gpus)
 
     def test_a_size_says_what_it_holds(self) -> None:
         """Each from its own capability; the cache's throughput is the lower of its reads' and its writes'."""

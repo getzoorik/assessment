@@ -95,7 +95,12 @@ def read_labels(pod: ApiPod) -> FrozenSet[str]:
     """Name the node labels a pod's rules read: its node selection's, and what it must spread, join or keep apart by."""
     keys = set(pod.node_selector)
     keys.update(item.key for term in pod.node_affinity or () for item in term.match_expressions)
-    keys.update(item.topology_key for item in pod.spread if item.when_unsatisfiable == DO_NOT_SCHEDULE)
+    return topologies(pod).union(keys)
+
+
+def topologies(pod: ApiPod) -> FrozenSet[str]:
+    """Name the node labels by which a pod must spread, join other pods or keep apart from them."""
+    keys = {item.topology_key for item in pod.spread if item.when_unsatisfiable == DO_NOT_SCHEDULE}
     keys.update(item.topology_key for item in (*pod.affinity, *pod.anti_affinity))
     return frozenset(keys)
 

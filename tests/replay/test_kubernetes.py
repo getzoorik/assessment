@@ -21,10 +21,12 @@ from tests.replay.kubernetes import (
     VM_TYPES,
     WINDOW,
     KubernetesScenario,
+    aks_gpu,
     aks_node,
     aks_windows,
     azure_scenario,
     d4s_reads,
+    eks_gpu,
     eks_windows,
     own_steps,
     quiet_hours,
@@ -54,7 +56,7 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
-from zoorik.savings import DIRECT, INDIRECT, Kind
+from zoorik.savings import DIRECT, INDIRECT, Kind, Saving
 from zoorik.system.process import Completed
 
 PART = "Kubernetes"
@@ -301,6 +303,7 @@ class OwnStepsTest(unittest.TestCase):
                 ("Broken pods, and jobs for the hours they run", [old, report]),
                 ("Autoscalers in Git, Helm or KEDA", [api]),
                 ("Spare Windows machines", []),
+                ("Cheaper GPU machines", []),
             ],
         )
 
@@ -308,7 +311,7 @@ class OwnStepsTest(unittest.TestCase):
         """Step 7's reason says why, and nothing is counted: old's 332 and report's 152 stay."""
         calls = d4s_reads("cluster-one", own_steps(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
         rows = run(azure_scenario("own", calls, D4S_PRICES)).result.manual
-        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), (0, ()), (0, ())])
+        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), (0, ()), (0, ()), (0, ())])
 
     def test_unread_cron_jobs_leave_the_scheduled_jobs_as_they_are_and_say_why(self) -> None:
         """Old's 332 stays, and the row has the reason. A cluster with no scheduled job's pods has none."""
@@ -374,6 +377,40 @@ class ClosedMachinesTest(unittest.TestCase):
         self.assertEqual(outcome.unused, [])
         self.assertEqual((result.today, result.after, result.gpu_machines), (664, 664, 4))
         self.assertEqual((result.workloads, result.cheaper_types), ((), ()))
+
+
+class GpuTest(unittest.TestCase):
+    """A cluster with GPU machines, whose apps each ask for a GPU, 1 CPU and 1 GiB, and peak at 900m and MiB."""
+
+    def row(self, cluster: ClusterResult) -> Saving:
+        """Give the row of the GPU machines."""
+        return next(row for row in cluster.manual if row.row == "Cheaper GPU machines")
+
+    def test_they_become_the_cheapest_size_with_the_same_gpus(self) -> None:
+        """Two NC16as T4 v3 are 2 x (1,098.65 + 20) = 2,237.30 with their P10s, and the D4s v5 166: 2,403.
+
+        No step lowers that, with the one that has no GPU the System one. Two NC4as T4 v3 are 2 x (480.34 + 20) =
+        1,000.68: 2,237 - 1,001 = $1,236.
+        """
+        outcome = run(aks_gpu())
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, cluster.gpu_machines), (2403, 2403, 2))
+        found = [(item.name, item.change, item.dollars) for item in self.row(cluster).items]
+        self.assertEqual(found, [("gpu", "2 machines to Standard_NC4as_T4_v3", 1236)])
+        self.assertEqual(self.row(cluster).unread, ())
+
+    def test_an_eks_machine(self) -> None:
+        """A g5.2xlarge is 884.76 + 5 = 889.76, and 888.88 with its root on gp3, $4.12: 890 to 889.
+
+        A g5.xlarge is 734.38 + 4.12 = 738.50 then, $739: 889 - 739 = $150. Their spot prices aren't there.
+        """
+        outcome = run(eks_gpu())
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, cluster.gpu_machines), (890, 889, 1))
+        found = [(item.name, item.change, item.dollars) for item in self.row(cluster).items]
+        self.assertEqual(found, [("gpu", "1 machine to g5.xlarge", 150)])
 
 
 class WindowsTest(unittest.TestCase):

@@ -13,6 +13,7 @@ from tests.unit.ec2 import NO_TYPE_FACTS
 from tests.unit.fleet import disk
 from zoorik.cloud.aws import AwsCli, InstanceType
 from zoorik.cloud.azure import AzureCli, ComputeSku, RegionSkus
+from zoorik.cloud.gpus import Gpus
 from zoorik.kubectl.objects import PersistentVolume
 from zoorik.kubernetes.catalogue import (
     AUTO_MODE_NODE,
@@ -39,6 +40,7 @@ from zoorik.kubernetes.catalogue import (
 )
 
 REGION = "westeurope"
+T4 = Gpus("NVIDIA", "T4", 16384, 1)
 SIZE_CAPABILITIES = {
     "vCPUs": "4",
     "vCPUsAvailable": "4",
@@ -202,6 +204,13 @@ class AzureTypeTest(unittest.TestCase):
                 assert kind is not None
                 self.assertIs(kind.gpu, gpu)
 
+    def test_a_size_keeps_the_gpus_it_has_whole(self) -> None:
+        """An NC4as T4 v3 has a T4, and a size with a part of a GPU none that is known."""
+        for name, gpus in {"Standard_NC4as_T4_v3": T4, "Standard_NV6ads_A10_v5": None}.items():
+            kind = azure_type(REGION, size({**SIZE_CAPABILITIES, "GPUs": "1"}, name=name))
+            assert kind is not None
+            self.assertEqual((kind.gpu, kind.gpus), (True, gpus))
+
     def test_the_catalogue_keeps_the_sizes_that_give_their_figures(self) -> None:
         """The subscription's sizes in the region, by name in lowercase, without one that lacks its vCPUs."""
         cli = mock.create_autospec(AzureCli, instance=True)
@@ -245,9 +254,14 @@ class AwsTypeTest(unittest.TestCase):
         """An instance type with GPU details is a GPU type; one without isn't."""
         kinds = (aws_type(instance_type(gpu=gpu), "amd64", ("eu-west-1a",)) for gpu in (False, True))
         self.assertEqual([kind.gpu for kind in kinds], [False, True])
+        kinds = (aws_type(instance_type(gpu=True, gpus=gpus), "amd64", ()) for gpus in (T4, None))
+        self.assertEqual([kind.gpus for kind in kinds], [T4, None])
 
     def test_a_type_that_eks_takes_for_no_node_lacks_it(self) -> None:
-        """A type without HVM and the first Graviton can be no node; Auto Mode's are of its families and of 2 vCPUs."""
+        """A type without HVM and the first Graviton can be no node; Auto Mode's are of its families and of 2 vCPUs.
+
+        Its families are with GPUs too, except g6f, whose machines have parts of one.
+        """
         cases: Mapping[str, Tuple[InstanceType, Set[str]]] = {
             "m6i.large": (instance_type(), set()),
             "m5.metal": (instance_type("m5.metal", vcpus=96), set()),
@@ -256,6 +270,9 @@ class AwsTypeTest(unittest.TestCase):
             "m3.large": (instance_type("m3.large"), {AUTO_MODE_NODE}),
             "m7a.medium": (instance_type("m7a.medium", vcpus=1), {AUTO_MODE_NODE}),
             "t3.small": (instance_type("t3.small"), {AUTO_MODE_NODE}),
+            "g4dn.xlarge": (instance_type("g4dn.xlarge"), set()),
+            "p6-b300.48xlarge": (instance_type("p6-b300.48xlarge"), set()),
+            "g6f.large": (instance_type("g6f.large"), {AUTO_MODE_NODE}),
         }
         found = {name: aws_type(kind, "amd64", ()).lacks for name, (kind, _) in cases.items()}
         self.assertEqual(found, {name: lacks for name, (_, lacks) in cases.items()})

@@ -311,6 +311,8 @@ class AssessTest(unittest.TestCase):
         listed[(AZURE, REGION, TYPE, Capacity.SPOT, System.WINDOWS)] = 0.18
         result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()), Costs())
         self.assertEqual((result.gpu_machines, result.windows_machines), (2, 0))
+        (row,) = [row for row in result.manual if row.row == "Cheaper GPU machines"]
+        self.assertEqual(row.unread, ("GPU machines: their GPU isn't known to be whole",))
 
     def test_the_big_pool_is_packed_before_the_search_and_again_after_it(self) -> None:
         """A pod on a regular machine of 4 cores at $0.20, $146, and one on a spot machine of 4 at $0.10, $73.

@@ -13,6 +13,7 @@ from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tupl
 
 from zoorik.cloud.cli import DEFAULT_TIMEOUT, CloudCli, Host, Reason, Tool, Window, kubeconfig_file, parts, utc_text
 from zoorik.cloud.fields import Listed, Record, decimal, listed, records_of
+from zoorik.cloud.gpus import Gpus
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
     AccessDenied,
@@ -117,6 +118,23 @@ NODE_SUBSCRIPTION = re.compile(r"azure:///subscriptions/([^/]+)/", re.IGNORECASE
 BURSTABLE_FAMILY = "standardb"
 # Azure's GPU sizes are the N-series, whose names all start so; some of them list no GPUs.
 GPU_SERIES = "standard_n"
+# The sizes whose GPUs Microsoft's pages say are whole, by name, and the GPU: who makes it, its name and its GiB. The
+# list of sizes gives a size with a part of a GPU one GPU too, and names none.
+WHOLE_GPUS = tuple(
+    (re.compile(name, re.IGNORECASE), gpu)
+    for name, gpu in (
+        (r"standard_nc\d+as_t4_v3", ("NVIDIA", "T4", 16)),
+        (r"standard_nv(36adm?|72ad)s_a10_v5", ("NVIDIA", "A10", 24)),
+        (r"standard_nc\d+ads_a100_v4", ("NVIDIA", "A100", 80)),
+        (r"standard_nc\d+adi?s_h100_v5", ("NVIDIA", "H100 NVL", 94)),
+        (r"standard_nc(144|288)l?ds_xl_rtxpro6000bse_v6", ("NVIDIA", "RTX PRO 6000", 96)),
+        (r"standard_nd96asr_v4", ("NVIDIA", "A100 SXM", 40)),
+        (r"standard_nd96amsr_a100_v4", ("NVIDIA", "A100 SXM", 80)),
+        (r"standard_nd96isr_h100_v5", ("NVIDIA", "H100 SXM", 80)),
+        (r"standard_nd96isr_h200_v5", ("NVIDIA", "H200 SXM", 141)),
+        (r"standard_nd96isr_mi300x_v5", ("AMD", "MI300X", 192)),
+    )
+)
 # Azure's confidential sizes are the DC-series and the EC-series, whose names all start so.
 CONFIDENTIAL_SERIES = ("standard_dc", "standard_ec")
 # The year of the day Azure retires a size it doesn't retire.
@@ -778,6 +796,15 @@ class ComputeSku:
     def gpu(self) -> bool:
         """Tell whether the size has GPUs (the N-series)."""
         return self.name.lower().startswith(GPU_SERIES)
+
+    @property
+    def gpus(self) -> Optional[Gpus]:
+        """Give the size's GPUs where it has whole ones; None for a part of one, and where it isn't known."""
+        number = self._integer("GPUs")
+        if not number:
+            return None
+        kinds = (gpu for name, gpu in WHOLE_GPUS if name.fullmatch(self.name))
+        return next((Gpus(maker, gpu, gib * 1024, number) for maker, gpu, gib in kinds), None)
 
     @property
     def burstable(self) -> bool:

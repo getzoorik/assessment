@@ -82,7 +82,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **EKS nodes whose labels don't give their pool or how they are bought** (self-managed nodes): `aws ec2 describe-instances` gives each one's Auto Scaling group and whether it runs on spot.
 
-**Machine types,** for each region with a cluster whose machines can have a price, without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk, Ultra Disk and encryption-at-host support, room for an OS disk on local storage, data-disk slots and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, virtualization types, GPUs, network interfaces, instance store and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
+**Machine types,** for each region with a cluster whose machines can have a price, without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk, Ultra Disk and encryption-at-host support, room for an OS disk on local storage, data-disk slots, GPUs and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, virtualization types, GPUs, network interfaces, instance store and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
 
 **The machines' own disks:**
 - for AKS, Azure Resource Graph gives the OS disk of every VM and scale set instance in the subscriptions: its kind and size, whether it is local storage, and whether it is deleted with its VM;
@@ -407,6 +407,12 @@ No step above changes these. Each is its own row, at list prices over 730 hours 
 - Each pool's pods are packed onto as few of its Windows machines as hold them, and then those of all the pools onto as few of them all, as in steps 2 and 3. A pod runs on its own build of Windows only. One that may not move keeps its machine, and so does one that nothing recreates.
 - No Windows machine moves to another type or to spot, and none that has a GPU, or no price, is packed. One whose licence isn't priced is named.
 - The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with fewer Windows machines. Each pool's share goes by the CPU and memory of its machines that go.
+
+**Cheaper GPU machines.** The steps above leave a machine with GPUs as it is, so its type may have far more CPU and memory than its apps need beside the GPU. You can add a pool of a cheaper type with the same GPUs and move the apps there.
+- Each machine becomes the cheapest type that has the same GPUs, whole and as many of them, and the same CPU architecture, is offered where the machine is, and holds the machine's pods and DaemonSets. It stays in its pool, is bought as it is today, and keeps its pods and no others. On AKS, which GPUs a size has whole is as Microsoft's pages say it.
+- A machine keeps its type when a pod on it may not move, has a volume or a rule that the new type doesn't meet, has no measured usage and asks for no CPU or no memory, or uses more than it asks for. No machine of a cluster changes where a pod spreads, joins others or keeps apart by a label that comes with the machine's type.
+- A machine that gives pods another number of GPUs than its type has, because they are shared or split, keeps its type. One whose GPUs aren't known to be whole is named.
+- The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with the cheaper machines. Each pool's share goes by what its machines cost less.
 
 **Cluster fees.** The report states the assumption beside the figure: the standard or Free control plane is enough.
 - **AKS:** a non-production cluster on the Standard tier could be on the Free tier, once the cost analysis add-on, if it is on, is turned off. An Automatic cluster can't be on the Free tier, and neither can one of more than 1,000 machines. A cluster on the Premium tier is under support fees instead. A stopped cluster is under neither: Azure only lets it be started or deleted.

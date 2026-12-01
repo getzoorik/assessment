@@ -7,7 +7,7 @@ machine gives pods the least that any of the part's pools would leave on it, as 
 DaemonSet of the cluster.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from zoorik.kubernetes.allocatable import ClusterNodes, PoolModel, TypeRoom, part_room, pool_model
@@ -46,6 +46,8 @@ class Planned:
 
     candidates: Mapping[Part, Tuple[Candidate, ...]]
     reasons: Tuple[str, ...]
+    # The candidates of its GPU machines, for the customer's own step, by machine.
+    gpus: Mapping[str, Tuple[Candidate, ...]] = field(default_factory=dict)
 
 
 def part_of(machine: Machine, types: Mapping[str, MachineType]) -> Optional[Part]:

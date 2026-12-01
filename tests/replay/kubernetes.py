@@ -81,6 +81,10 @@ EKS_NODES = {
         {"cpu": "4", "memory": "15821160Ki", "pods": "58"},
         {"cpu": "3920m", "memory": "14804328Ki", "pods": "58"},
     ),
+    "g5.2xlarge": (
+        {"cpu": "8", "memory": f"{31 * 1024}Mi", "pods": "58", "nvidia.com/gpu": "1"},
+        {"cpu": "7910m", "memory": f"{31 * 1024 - 993}Mi", "pods": "58", "nvidia.com/gpu": "1"},
+    ),
 }
 EKS_KUBELET = "v1.30.4-eks-a737599"
 EKS_ZONES = ("eu-west-1a", "eu-west-1b", "eu-west-1c")
@@ -295,6 +299,8 @@ VM_TYPES = (
     vm_type("Standard_E8s_v5", "standardESv5Family", {**sized(8, 64), "MemoryGB": "n/a"}),
     {**vm_type("", "standardDSv5Family", sized(8, 32)), "name": None},
 )
+# Two VM sizes with a T4 each, with their vCPUs and GB.
+GPU_SIZES = (("Standard_NC16as_T4_v3", (16, 110)), ("Standard_NC4as_T4_v3", (4, 28)))
 
 
 def aks_node(name: str, pool: str = "system", taints: Sequence[Json] = ()) -> Json:
@@ -655,6 +661,31 @@ def aks_windows(licence: str, offer: Optional[str], hourly: Optional[float]) -> 
     return azure_scenario("aks-windows", [*with_answers(calls, aks_list(record)), *offers], prices)
 
 
+def aks_gpu() -> KubernetesScenario:
+    """Read a cluster with a System pool of one D4s v5 and a pool gpu of two NC16as T4 v3, with an app on each machine.
+
+    Beside 1 CPU and 1 GiB the apps of the pool gpu ask for a GPU. The region also has the NC4as T4 v3, with the same.
+    """
+    name, large, small = "cluster-gpu", "Standard_NC16as_T4_v3", "Standard_NC4as_T4_v3"
+    machines = {"system-1": "web-1", "gpu-1": "train-1", "gpu-2": "train-2"}
+    nodes = [aks_node(machine, machine[: machine.index("-")]) for machine in machines]
+    cluster = sites(nodes, machines)
+    for record, app in zip(nodes[1:], cluster.objects["pods"][1:]):
+        record["metadata"]["labels"][TYPE_LABEL] = large
+        record["status"]["capacity"].update({"cpu": "16", "memory": f"{109 * 1024}Mi", "nvidia.com/gpu": "1"})
+        record["status"]["allocatable"].update(
+            {"cpu": "15740m", "memory": f"{109 * 1024 - 2350}Mi", "nvidia.com/gpu": "1"}
+        )
+        app["spec"]["containers"][0]["resources"]["requests"]["nvidia.com/gpu"] = "1"
+    sizes = [vm_type(each, "Standard NCASv3_T4 Family", {**sized(*size), "GPUs": "1"}) for each, size in GPU_SIZES]
+    prices = [
+        machine_item(each, "Virtual Machines NCasT4 v3 Series", meter, hourly)
+        for each, meter, hourly in ((large, "NC16asT4 v3", 1.505), (small, "NC4as T4 v3", 0.658))
+    ]
+    calls = with_answers(d4s_reads(name, cluster, None), skus(VM_TYPES[0], *sizes))
+    return azure_scenario("aks-gpu", calls, (machine_prices(*D4S_ITEMS, *prices), AZURE_PRICES))
+
+
 def aks_private() -> KubernetesScenario:
     """Read a private cluster through command invoke."""
     return invoked("aks-private", "cluster-private", PRIVATE, "Base")
@@ -875,11 +906,11 @@ def instance_types(*kinds: Json) -> Call:
     return aws_call(["ec2", "describe-instance-types", "--region", EU], {"InstanceTypes": list(kinds)})
 
 
-def type_offerings() -> Call:
-    """Make the zones that offer each of EC2_TYPES: every zone of the region, but r6i.large only eu-west-1c."""
+def type_offerings(*kinds: Json) -> Call:
+    """Make the zones that offer each of EC2_TYPES and kinds: all the region's, but of r6i.large eu-west-1c alone."""
     offers = [
         {"InstanceType": kind["InstanceType"], "LocationType": "availability-zone", "Location": zone}
-        for kind in EC2_TYPES
+        for kind in (*EC2_TYPES, *kinds)
         for zone in EKS_ZONES
         if kind["InstanceType"] != "r6i.large" or zone == "eu-west-1c"
     ]
@@ -1093,6 +1124,39 @@ def eks_windows() -> KubernetesScenario:
         price_list("AmazonEC2", terms, [product("m6i.xlarge", "0.4000000000")]),
     ]
     return aws_scenario("eks-windows", calls)
+
+
+def eks_gpu() -> KubernetesScenario:
+    """Read a cluster of one g5.2xlarge at $1.212, with an app that asks for a GPU; a g5.xlarge costs $1.006."""
+    name, zone, types = "cluster-gpu", "eu-west-1a", ("g5.2xlarge", "g5.xlarge")
+    labels = {
+        TYPE_LABEL: "g5.2xlarge",
+        "eks.amazonaws.com/nodegroup": "gpu",
+        "eks.amazonaws.com/capacityType": "ON_DEMAND",
+    }
+    cluster = sites([eks_node("gpu-1", zone, f"aws:///{zone}/i-01", labels)], {"gpu-1": "train-1"})
+    cluster.objects["pods"][0]["spec"]["containers"][0]["resources"]["requests"]["nvidia.com/gpu"] = "1"
+    gpus = {"Gpus": [{"Name": "A10G", "Manufacturer": "NVIDIA", "Count": 1, "MemoryInfo": {"SizeInMiB": 24576}}]}
+    kinds = [ec2_type(each, size, (4, 15), GpuInfo=gpus) for each, size in zip(types, ((8, 32768), (4, 16384)))]
+    _, spot = ec2_prices()
+    calls = [
+        cluster_list([name]),
+        eks_cluster(name),
+        update_kubeconfig(name),
+        *direct_calls(cluster, kubeconfig=kubeconfig("eks", EU, name)),
+        aws_call(instances_args(EU), {"Reservations": [{"Instances": [instance(1, "g5.2xlarge", [])]}]}),
+        region_volumes(),
+        *ebs_prices(),
+        instance_types(*kinds),
+        type_offerings(*kinds),
+        price_list(
+            "AmazonEC2",
+            [("regionCode", EU), *ON_DEMAND_TERMS[System.LINUX]],
+            [product("g5.2xlarge", "1.2120000000"), product("g5.xlarge", "1.0060000000")],
+        ),
+        spot,
+    ]
+    return aws_scenario("eks-gpu", calls)
 
 
 def eks_instances_refused() -> KubernetesScenario:

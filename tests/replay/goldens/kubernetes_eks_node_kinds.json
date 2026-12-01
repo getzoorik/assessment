@@ -92,6 +92,13 @@
       "row": "Spare Windows machines",
       "todo": "Scale the Windows pools down.",
       "unread": []
+     },
+     {
+      "assumption": "",
+      "items": [],
+      "row": "Cheaper GPU machines",
+      "todo": "Add a pool of the cheaper type and move the GPU apps to it.",
+      "unread": []
      }
     ],
     "not_machines": 1,
