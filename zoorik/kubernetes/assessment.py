@@ -3,10 +3,10 @@
 Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a machine that
 may have a price are read once, the candidates of each part of a cluster are planned, and what its machines cost besides
 their price is read. Machines and candidates are priced at list prices, at spot for a part on spot today, and at spot
-too for the quiet hours of step 9. Then each cluster becomes one big pool, and the steps run on it in order: first those
-that change its pods and machines, then the tail, which goes by the whole fleet they leave. A cluster that can't be
-read, a machine that can't be priced, and a cluster whose usage, volumes, machine disks or autoscalers can't be read or
-whose cheaper machine types can't be counted are named with the reason.
+too for the quiet hours of step 10. Then each cluster becomes one big pool, and the steps run on it in order: first
+those that change its pods and machines, then the tail, which goes by the whole fleet they leave. A cluster that can't
+be read, a machine that can't be priced, and a cluster whose usage, volumes, machine disks or autoscalers can't be read
+or whose cheaper machine types can't be counted are named with the reason.
 """
 
 from collections import Counter
@@ -47,6 +47,7 @@ from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, Step, line_months
 from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Planned, plans
+from zoorik.kubernetes.steps.gp3_disks import Gp3Disks
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.quiet_times import Autoscalers, FewerCopies
@@ -224,7 +225,7 @@ class KubernetesAssessment:
     def _prices(self, assessed: Sequence[Reading], planned: Mapping[ClusterId, Planned]) -> Dict[PriceKey, Price]:
         """Price each machine type, and each candidate, once per region and capacity, a few at a time.
 
-        A type bought at the regular price is priced at spot too, for step 9. Each region's price list is read first,
+        A type bought at the regular price is priced at spot too, for step 10. Each region's price list is read first,
         once. A price list that can't be read is named once for each cloud.
         """
         found: Set[PriceKey] = set()
@@ -339,7 +340,7 @@ def rate(key: PriceKey, prices: Mapping[PriceKey, Price], extra: Extra) -> Union
         return price
     spot = prices[(cloud, region, machine_type, Capacity.SPOT)]
     at_spot = None if capacity is Capacity.SPOT or isinstance(spot, str) else spot
-    return Rate(price, extra.fee, extra.disk, at_spot, extra.uncounted)
+    return Rate(price, extra.fee, extra.disk, at_spot, extra.uncounted, extra.cheaper_disk)
 
 
 def offers_of(
@@ -480,7 +481,8 @@ def assess(
         ]
     )
     held = autoscaled(snapshot.scaling.autoscalers)
-    tail: List[Step] = [FewerCopies(held if snapshot.scaling.reason is None else None), Autoscalers(held), Spot()]
+    fewer_copies = FewerCopies(held if snapshot.scaling.reason is None else None)
+    tail: List[Step] = [fewer_copies, Autoscalers(held), Gp3Disks(), Spot()]
     fleet, first_steps = first.run(today)
     after, last_steps = Pipeline(tail).run(fleet)
     steps = (*first_steps, *last_steps)

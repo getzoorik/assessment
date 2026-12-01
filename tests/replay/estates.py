@@ -151,10 +151,10 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     """Make both clouds, read over the default window: two clusters and two VMs, a yes for each cloud's VMs.
 
     Kubernetes: the public AKS cluster's $830 to $498, then $432, then $288, and the EKS cluster's $409 to $297, then
-    $34: $1,239 to $322, a saving of $707 from smaller pods, spare machines and one big pool, $66 from cheaper machine
-    types and $144 from fewer copies at quiet times. Disks: the Azure VM's $200 to $24 and the instance's $50 to $9, so
-    $250 to $33, a saving of $217. Page 1: $1,489 to $355, a saving of $1,134, 76% of the cost today. Both parts read
-    the region's VM sizes, volumes, instance types and disk prices once.
+    $34, then $33: $1,239 to $321, a saving of $707 from smaller pods, spare machines and one big pool, $66 from cheaper
+    machine types, $144 from fewer copies at quiet times and $1 from machine disks on gp3. Disks: the Azure VM's $200 to
+    $24 and the instance's $50 to $9, so $250 to $33, a saving of $217. Page 1: $1,489 to $354, a saving of $1,135, 76%
+    of the cost today. Both parts read the region's VM sizes, volumes, instance types and disk prices once.
     """
     clusters_azure = aks_public(FIVE_MINUTES)
     clusters_aws = eks_node_kinds(FIVE_MINUTES, [DISK_INSTANCE])

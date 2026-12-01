@@ -443,7 +443,7 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     3 saves nothing more. Step 4: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve need three F4s
     v2: $432, a saving of $66. Step 7: at quiet times A and B run 2 copies each, and the four fit one F4s v2: (0.5 x 3 +
     0.5 x 1) x 144.10 is $288, a saving of $144. Step 8 saves nothing, as no app has an autoscaler, and neither does
-    step 9, as a System pool stays regular. The subscription's other clusters are others.
+    step 10, as a System pool stays regular. The subscription's other clusters are others.
     """
     name = "cluster-public"
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
@@ -834,9 +834,10 @@ def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -
     spot, and $151 an m6i.xlarge, so 156 + 68 + 34 + 151 = $409. web's and worker's pods each fit one machine of their
     group after step 1, so each group drops one: $78 and $34 a month, so $409 goes to $297. Step 3: the pods ask 1910m
     in all, which one spot machine, the cheapest per share, holds of its 1930m, so every other machine goes: $297 to
-    $34. Step 4 saves nothing: at spot prices no other type costs less than an m6i.large. The Fargate node is counted,
-    and its pod left out. Only the self-managed node's labels leave out its pool and how it is bought, so its instance
-    says: it is spot, in the Auto Scaling group workers-self. The region's other instances are others.
+    $34. Step 4 saves nothing: at spot prices no other type costs less than an m6i.large. Step 9: its root on gp3 costs
+    50 x 0.08 + 3 x 0.04 = $4.12, so $34.20 goes to $33.32, $33. The Fargate node is counted, and its pod left out. Only
+    the self-managed node's labels leave out its pool and how it is bought, so its instance says: it is spot, in the
+    Auto Scaling group workers-self. The region's other instances are others.
     """
     worker = {
         **instance(1, "m6i.large", [], {"aws:autoscaling:groupName": "workers-self"}),
@@ -889,14 +890,14 @@ def auto_mode() -> Cluster:
 
 
 def eks_auto_mode() -> KubernetesScenario:
-    """Read a cluster whose machines EKS Auto Mode runs: $331 a month to $166, $85, then $63 with spot.
+    """Read a cluster whose machines EKS Auto Mode runs: $331 a month to $166, $85, $84, then $63 with spot.
 
     Its fee is $0.02 an hour on an m6i.xlarge and $0.01 on an m6i.large, so one is 730 x 0.22 + 5 = $165.60 with its
     root volume, and the other 730 x 0.11 + 5 = $85.30. Each pod asks 495m and 990 MiB after step 1, but reserves the 1
     CPU it starts with, so one machine holds both, 331.20 to 165.60, and an m6i.large, which gives 1930m, doesn't. Step
-    5: at 495m each it does. Step 9: at quiet times it runs spot, 730 x (0.04 + 0.01) + 5 = $41.50, as the fee stays:
-    0.5 x 85.30 + 0.5 x 41.50 is $63. EC2's lists leave both machines and their volumes out, so they are read by their
-    ids.
+    5: at 495m each it does. Step 9: its root on gp3 costs 50 x 0.08 + 3 x 0.04 = $4.12, so it is 84.42. Step 10: at
+    quiet times it runs spot, 730 x (0.04 + 0.01) + 4.12 = $40.62, as the fee stays: 0.5 x 84.42 + 0.5 x 40.62 is $63.
+    EC2's lists leave both machines and their volumes out, so they are read by their ids.
     """
     name = "cluster-auto"
     machines = [instance(number, "m6i.xlarge", []) for number in (1, 2)]

@@ -74,13 +74,13 @@ class RatedTest(unittest.TestCase):
         self.assertEqual([each.rate for each in found.machines], [Rate(0.2, spot=0.08), Rate(0.08)])
 
     def test_a_machine_costs_its_own_disk_and_its_fee_too(self) -> None:
-        """A P10 of $21.68 a month, a fee of 4 x 0.00941 an hour, and one that has no price on its 4 vCPUs.
+        """A disk of $21.68 a month, 19.50 on gp3, a fee of 4 x 0.00941 an hour, and one with no price on its 4 vCPUs.
 
         730 x (0.20 + 0.03764) + 21.68 = 173.4772 + 21.68 = $195.1572.
         """
-        costs = Costs({TYPE: Extra(21.68, 0.03764, (0, 4))})
+        costs = Costs({TYPE: Extra(21.68, 0.03764, (0, 4), 19.5)})
         (found,) = rated(CLUSTER, state([pool()], [machine("m1", hourly=None)], []), prices(0.2, 0.08), costs).machines
-        self.assertEqual(found.rate, Rate(0.2, 0.03764, 21.68, 0.08, (0, 4)))
+        self.assertEqual(found.rate, Rate(0.2, 0.03764, 21.68, 0.08, (0, 4), 19.5))
         assert found.rate is not None
         self.assertAlmostEqual(found.rate.month, 195.1572)
 

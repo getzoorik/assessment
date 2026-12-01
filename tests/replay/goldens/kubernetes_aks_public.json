@@ -140,6 +140,14 @@
      },
      {
       "after": 288,
+      "assumption": "",
+      "before": 288,
+      "name": "Machine disks on gp3",
+      "row": "machine disks on gp3",
+      "todo": "Direct."
+     },
+     {
+      "after": 288,
       "assumption": "the machines running at quiet times, 12 h a day, on spot",
       "before": 288,
       "name": "Spot",

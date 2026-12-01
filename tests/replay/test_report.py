@@ -9,7 +9,7 @@ from tests.replay.test_kubernetes import result_of as clusters_of
 from zoorik.cloud.keys import AZURE
 from zoorik.kubernetes.discovery import NO_NAME
 from zoorik.kubernetes.model import KubernetesResult, WorkloadResult
-from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, bare_pods, quiet_times, spot, startup
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, bare_pods, gp3_disks, quiet_times, spot, startup
 from zoorik.report.blocks import Cell
 from zoorik.report.closing import LeftOut, cluster_issues, left_out
 from zoorik.report.figures import saving_cell
@@ -50,7 +50,7 @@ class PageOneTest(unittest.TestCase):
         self.assertEqual(figures.rows, (Row(DISKS_ROW, 176, ""),))
 
     def test_the_rows_that_rest_on_an_assumption_state_it(self) -> None:
-        """One big pool and steps 5 to 9 rest on an assumption each, which their rows carry; the others on none."""
+        """One big pool, steps 5 to 8 and step 10 rest on an assumption each, which their rows carry; no other does."""
         figures = summary(clusters_of("aks-quiet-hours"), disks_of("linux-vm"))
         self.assertEqual(
             figures.rows,
@@ -61,6 +61,7 @@ class PageOneTest(unittest.TestCase):
                 Row(bare_pods.ROW, 0, bare_pods.ASSUMPTION),
                 Row(quiet_times.COPIES_ROW, 83, quiet_times.COPIES_ASSUMPTION),
                 Row(quiet_times.AUTOSCALERS_ROW, 83, quiet_times.AUTOSCALERS_ASSUMPTION),
+                Row(gp3_disks.ROW, 0, ""),
                 Row(spot.ROW, 58, spot.ASSUMPTION),
                 Row(DISKS_ROW, 176, ""),
             ),

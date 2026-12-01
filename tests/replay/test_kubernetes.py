@@ -53,6 +53,7 @@ from zoorik.system.process import Completed
 PART = "Kubernetes"
 BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 FEWER = "Fewer copies at quiet times"
+GP3 = "Machine disks on gp3"
 ACCESS_DENIED = f"access denied (it needs cluster-wide read access; {DOCS})"
 
 
@@ -139,7 +140,7 @@ class WorkedFigureTest(unittest.TestCase):
         Step 3 saves $0, since the pods are on as few of the cluster's machines as hold them already, and so do step 3
         again, step 5, as no pod has a start-up container, and step 6: every pod has a controller. Step 7 saves $144:
         A's 8 copies and B's 4 drop to 2 each at quiet times, on one F4s v2. Step 8 saves $0, as no app has an
-        autoscaler, and so does step 9: System machines stay regular.
+        autoscaler, and so do step 9, which is EKS's, and step 10: System machines stay regular.
         """
         cluster = only_cluster("aks-public")
         figures = [(step.name, step.before, step.after, step.saving) for step in cluster.steps]
@@ -155,6 +156,7 @@ class WorkedFigureTest(unittest.TestCase):
                 ("Pods that nothing recreates", 432, 432, 0),
                 ("Fewer copies at quiet times", 432, 288, 144),
                 ("Autoscalers at quiet times", 288, 288, 0),
+                (GP3, 288, 288, 0),
                 ("Spot", 288, 288, 0),
             ],
         )
@@ -193,7 +195,7 @@ class WorkedFigureTest(unittest.TestCase):
 
 
 class QuietHoursTest(unittest.TestCase):
-    """Steps 7 to 9 on a cluster read with kubectl, with its autoscalers."""
+    """Steps 7 to 10 on a cluster read with kubectl, with its autoscalers."""
 
     def test_one_big_pool_quiet_times_and_spot_take_830_to_664_to_581_to_498_then_to_440(self) -> None:
         """The System machine takes three pods, so apps needs three machines; api keeps its autoscaler's 4 copies.
@@ -215,6 +217,7 @@ class QuietHoursTest(unittest.TestCase):
                 ("Pods that nothing recreates", 664, 664, 0),
                 ("Fewer copies at quiet times", 664, 581, 83),
                 ("Autoscalers at quiet times", 581, 498, 83),
+                (GP3, 498, 498, 0),
                 ("Spot", 498, 440, 58),
             ],
         )
@@ -230,7 +233,7 @@ class QuietHoursTest(unittest.TestCase):
         """With its autoscalers refused, no app runs fewer copies; with no spot price, machines stay regular."""
         cluster = only_cluster("aks-quiet-hours-not-counted")
         steps = [(step.name, step.saving) for step in cluster.steps[7:]]
-        self.assertEqual(steps, [(FEWER, 0), ("Autoscalers at quiet times", 0), ("Spot", 0)])
+        self.assertEqual(steps, [(FEWER, 0), ("Autoscalers at quiet times", 0), (GP3, 0), ("Spot", 0)])
         self.assertEqual(cluster.fewer_copies, f"cannot list horizontalpodautoscalers.autoscaling: {ACCESS_DENIED}")
         self.assertEqual(cluster.apps, ())
         refused = ("machine disks not readable: access denied", "Defender for Containers fee not known: access denied")
@@ -275,6 +278,7 @@ class PartOneTest(unittest.TestCase):
                 ),
                 ("fewer copies at quiet times", copies, "Direct.", 83),
                 ("autoscalers at quiet times", minimum, "Direct.", 83),
+                ("machine disks on gp3", "", "Direct.", 0),
                 ("spot", spot, "Direct.", 58),
             ],
         )
@@ -423,15 +427,15 @@ class ReadMethodTest(unittest.TestCase):
 class AutoModeTest(unittest.TestCase):
     """A cluster whose machines EKS Auto Mode runs, which EC2's lists leave out."""
 
-    def test_its_machines_cost_its_fee_too_on_spot_too_and_go_from_331_to_166_to_85_to_63(self) -> None:
-        """An m6i.xlarge is $165.60 with its fee and its root volume, and an m6i.large $85.30, on spot $41.50.
+    def test_its_machines_cost_its_fee_too_on_spot_too_and_go_from_331_to_166_to_85_to_84_to_63(self) -> None:
+        """An m6i.xlarge is $165.60 with its fee and its gp2 root, and an m6i.large $85.30; with a gp3 root 84.42.
 
-        An m6i.large holds both pods once they reserve no more than they run with. The workload table goes by step 1,
-        which frees nothing of the CPU they reserve to start.
+        On spot that is $40.62. An m6i.large holds both pods once they reserve no more than they run with. The workload
+        table goes by step 1, which frees nothing of the CPU they reserve to start.
         """
         cluster = only_cluster("eks-auto-mode")
         figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
-        expected = [("Spare machines", 331, 166), ("Start-up containers", 166, 85), ("Spot", 85, 63)]
+        expected = [("Spare machines", 331, 166), ("Start-up containers", 166, 85), (GP3, 85, 84), ("Spot", 84, 63)]
         self.assertEqual(figures, expected)
         self.assertEqual([(each.name, each.cpu, each.share) for each in cluster.workloads], [("web", 0, 165)])
         self.assertEqual(cluster.cost_notes, ())
@@ -444,8 +448,9 @@ class NodeKindsTest(unittest.TestCase):
         """Spot lines take the zones' average spot price; each node group drops a machine, and then every pod fits one.
 
         It is a spot machine, the cheapest per share: the other machines go, and neither spot pool gains one. At spot
-        prices no other type costs less. No app has 3 copies, and the machine left runs spot already, so steps 4 to 9
-        save nothing. Smaller pods, spare machines and one big pool save 409 - 34 = 375, split 218 and 157.
+        prices no other type costs less. No app has 3 copies, and the machine left runs spot already, so steps 4 to 8
+        and 10 save nothing; its root volume costs 88 cents less on gp3. Smaller pods, spare machines and one big pool
+        save 409 - 34 = 375, split 218 and 157.
         """
         cluster = only_cluster("eks-node-kinds")
         lines = [
@@ -472,10 +477,11 @@ class NodeKindsTest(unittest.TestCase):
                 ("Pods that nothing recreates", 34, 34),
                 (FEWER, 34, 34),
                 ("Autoscalers at quiet times", 34, 34),
-                ("Spot", 34, 34),
+                (GP3, 34, 33),
+                ("Spot", 33, 33),
             ],
         )
-        self.assertEqual((cluster.today, cluster.after, cluster.not_machines), (409, 34, 1))
+        self.assertEqual((cluster.today, cluster.after, cluster.not_machines), (409, 33, 1))
         shares = {each.name: each.share for each in cluster.workloads}
         self.assertEqual(shares, {"report": 0, "tools": 0, "web": 218, "worker": 157})
 

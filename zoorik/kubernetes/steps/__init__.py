@@ -10,8 +10,9 @@ A pipeline may have a tail: steps that read the whole fleet the others leave, su
 each step is settled, which is to run the tail on it, so a step is measured by what the fleet costs after the tail.
 """
 
+from dataclasses import replace
 from math import fsum
-from typing import Dict, Iterable, Protocol, Sequence, Tuple
+from typing import Callable, Dict, Iterable, Protocol, Sequence, Tuple
 
 from zoorik.format import half_up
 from zoorik.kubernetes.model import WEEK, ClusterState, LineKey, Machine, Rate, StepResult, line_of
@@ -67,6 +68,12 @@ def uncounted(machines: Iterable[Machine]) -> Tuple[int, int]:
 def grows(new: Iterable[Machine], old: Iterable[Machine]) -> bool:
     """Tell whether machines have more of a cost the run can't price than others do."""
     return any(more > less for more, less in zip(uncounted(new), uncounted(old)))
+
+
+def everywhere(state: ClusterState, change: Callable[[Machine], Machine]) -> ClusterState:
+    """Give the state with a change made to each of its machines, in every phase."""
+    phases = tuple(replace(each, machines=tuple(map(change, each.machines))) for each in state.phases)
+    return replace(state, machines=tuple(map(change, state.machines)), phases=phases)
 
 
 def line_months(state: ClusterState) -> Dict[LineKey, int]:

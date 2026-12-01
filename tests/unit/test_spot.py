@@ -1,4 +1,4 @@
-"""Step 9, spot: the figures worked out by hand, the machines that stay regular, and all the steps in order."""
+"""Step 10, spot: the figures worked out by hand, the machines that stay regular, and all the steps in order."""
 
 import unittest
 from dataclasses import replace

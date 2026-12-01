@@ -27,6 +27,18 @@ class DearestTest(unittest.TestCase):
         """A fee of $0.0128 with a $5 disk in one pool, none with a $10 disk in the other: $0.0128 and $10."""
         self.assertEqual(dearest([Extra(5.0, 0.0128), Extra(10.0)]), Extra(10.0, 0.0128))
 
+    def test_on_gp3_the_dearest_disk_of_them_all_counts(self) -> None:
+        """A gp2 disk of $10, 8.12 on gp3, and one of $9 that stays in the other pool: $10, then $9.
+
+        Beside one of $8: $10, then 8.12. Beside one of $10 that stays, gp3 makes the dearest no cheaper.
+        """
+        on_gp2 = Extra(10.0, cheaper_disk=8.12)
+        for other, on_gp3 in ((9.0, 9.0), (8.0, 8.12), (10.0, None)):
+            with self.subTest(other):
+                self.assertEqual(dearest([on_gp2, Extra(other)]), Extra(10.0, cheaper_disk=on_gp3))
+        two = Extra(12.0, cheaper_disk=9.72)
+        self.assertEqual(dearest([on_gp2, two]), two)
+
 
 class TogetherTest(unittest.TestCase):
     """together gives what a machine costs with a disk and a fee."""
@@ -36,3 +48,9 @@ class TogetherTest(unittest.TestCase):
         self.assertEqual(together(Extra(10.0), Extra(fee=0.0128)), Extra(10.0, 0.0128))
         unknown = together(Extra(uncounted=(1, 0)), Extra(uncounted=(0, 4)))
         self.assertEqual(unknown, Extra(uncounted=(1, 4)))
+
+    def test_a_disk_that_gp3_makes_cheaper_is_so_with_a_fee(self) -> None:
+        """A gp2 disk of $10, 8.12 on gp3, with a fee of $0.0128."""
+        self.assertEqual(
+            together(Extra(10.0, cheaper_disk=8.12), Extra(fee=0.0128)), Extra(10.0, 0.0128, cheaper_disk=8.12)
+        )

@@ -63,6 +63,8 @@ class Rate:
     spot: Optional[float] = None
     # What it costs besides that has no price here: 1 for its disk, and its vCPUs for a fee on them.
     uncounted: Tuple[int, int] = (0, 0)
+    # What its own disk costs a month on gp3; None when that isn't less.
+    cheaper_disk: Optional[float] = None
 
     @property
     def month(self) -> float:

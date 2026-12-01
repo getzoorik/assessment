@@ -15,13 +15,14 @@ from zoorik.errors import AccessDenied, AssessmentError, CommandFailed, PriceNot
 from zoorik.kubectl.api import Storage
 from zoorik.kubectl.objects import Node, PersistentVolume
 from zoorik.kubernetes.assessment import rated
-from zoorik.kubernetes.aws_extras import AutoMode, AwsExtras, EksExtras
+from zoorik.kubernetes.aws_extras import AutoMode, AwsExtras, EksExtras, as_gp3
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
 from zoorik.kubernetes.model import ClusterId, ClusterRead, Machine
 from zoorik.kubernetes.steps import Pipeline
 from zoorik.kubernetes.steps.packed import SpareMachines
-from zoorik.pricing.disks import DiskSpec
+from zoorik.pricing.aws_ebs import EbsRate, ebs_monthly
+from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.pricing.fees import AwsFees
 from zoorik.pricing.machines import Capacity
 
@@ -36,7 +37,10 @@ AUTO_FEES = {TYPE: 0.02568, "m6i.xlarge": 0.02304}
 
 
 class Prices:
-    """A DiskPrices of gp2 at $0.10 a GiB and gp3 at $0.08, with nothing above what gp3 includes."""
+    """A DiskPrices of gp2 at $0.10 a GiB and gp3 at $0.08, with nothing above what gp3 includes.
+
+    A gp3 volume that does all a gp2 one does costs as much as that.
+    """
 
     def monthly(self, region: str, disk: DiskSpec) -> float:
         """Price one volume."""
@@ -44,11 +48,32 @@ class Prices:
             DiskSpec("gp2", 100, "", 300, None): 10.0,
             DiskSpec("gp2", 20, "", 100, None): 2.0,
             DiskSpec("gp3", 50, "", 3000, 125): 4.0,
+            DiskSpec("gp3", 100, "", 3000, 128): 10.0,
+            DiskSpec("gp3", 20, "", 3000, 128): 2.0,
             DiskSpec("standard", 100, "", None, None): 5.0,
         }
         if disk not in prices:
             raise PriceNotFound(f"no {disk.sku} list price in {region}")
         return prices[disk]
+
+
+class ListPrices:
+    """The list prices of gp2, and of gp3 unless it has none: $0.10 and $0.08 a GiB.
+
+    gp3 costs $0.005 for each IOPS above 3,000, and $0.04 for each MiB/s above 125.
+    """
+
+    def __init__(self, *, gp3: bool = True) -> None:
+        """Have a price for gp3, or none."""
+        self._rates = {"gp2": EbsRate(0.1)}
+        if gp3:
+            self._rates["gp3"] = EbsRate(0.08, {0: 0.005}, 3000, 0.04, 125)
+
+    def monthly(self, region: str, disk: DiskSpec) -> float:
+        """Price one volume."""
+        if disk.sku not in self._rates:
+            raise PriceNotFound(f"no {disk.sku} list price in {region}")
+        return ebs_monthly(self._rates[disk.sku], disk)
 
 
 def nodes(count: int = 2, group: str = "apps") -> List[Node]:
@@ -113,10 +138,12 @@ def fees_of(found: Union[Mapping[str, float], AssessmentError]) -> mock.Mock:
     return fees
 
 
-def read(cli: mock.Mock, machines: Sequence[Node], storage: Optional[Storage] = None) -> EksExtras:
-    """Read what a cluster's machines cost besides their price, through cli."""
+def read(
+    cli: mock.Mock, machines: Sequence[Node], storage: Optional[Storage] = None, prices: Optional[DiskPrices] = None
+) -> EksExtras:
+    """Read what a cluster's machines cost besides their price, through cli, at prices."""
     found, fees = source(machines, storage), fees_of(DENIED)
-    extras = AwsExtras(cli, Prices(), fees).read(CLUSTER, found, collect(CLUSTER, found).state, {})
+    extras = AwsExtras(cli, prices or Prices(), fees).read(CLUSTER, found, collect(CLUSTER, found).state, {})
     # Only a cluster with a machine that EKS Auto Mode runs has its fees read.
     fees.auto_mode.assert_not_called()
     return extras
@@ -173,6 +200,61 @@ class OwnVolumesTest(unittest.TestCase):
         self.assertEqual(today(found, machines), [Extra(10.0), Extra(2.0), Extra(2.0)])
         self.assertEqual(found.new(APPS, NEW), Extra(10.0))
         self.assertEqual(found.new(BURST, NEW), Extra(2.0))
+
+
+class Gp3Test(unittest.TestCase):
+    """The machines' gp2 volumes as gp3, at list prices."""
+
+    def test_a_gp2_volume_becomes_a_gp3_one_that_does_as_much(self) -> None:
+        """gp2 gives 3 IOPS a GiB, 3,000 to 16,000 with its burst, and 128 MiB/s up to 170 GiB, 250 above."""
+        sizes = {8: (3000, 128), 170: (3000, 128), 171: (3000, 250), 1000: (3000, 250), 1001: (3003, 250)}
+        sizes.update({5333: (15999, 250), 5334: (16000, 250), 16384: (16000, 250)})
+        for size, (iops, mbps) in sizes.items():
+            with self.subTest(size):
+                self.assertEqual(as_gp3(size), DiskSpec("gp3", size, "", iops, mbps))
+
+    def test_the_root_of_a_machine_costs_less_on_gp3_where_it_does(self) -> None:
+        """GB x 0.10 against GB x 0.08, with 3 MiB/s more than gp3 includes up to 170 GiB, $0.12, and 125 above, $5.
+
+        And 3,000 IOPS more at 2,000 GiB, $15: 160 + 15 + 5 = 180. At the first five sizes gp3 costs no less.
+        """
+        stays = {5: 0.5, 6: 0.6, 171: 17.1, 200: 20.0, 250: 25.0}
+        cheaper = {7: (0.7, 0.68), 8: (0.8, 0.76), 20: (2.0, 1.72), 80: (8.0, 6.52), 100: (10.0, 8.12)}
+        cheaper.update({170: (17.0, 13.72), 251: (25.1, 25.08), 500: (50.0, 45.0), 1000: (100.0, 85.0)})
+        cheaper[2000] = (200.0, 180.0)
+        for size, (now, on_gp3) in {**{each: (month, None) for each, month in stays.items()}, **cheaper}.items():
+            with self.subTest(size):
+                found = read(made_cli(volumes=[volume("vol-1", 1, size=size)]), nodes(1), prices=ListPrices())
+                self.assertEqual(today(found, nodes(1)), [Extra(now, cheaper_disk=on_gp3)])
+                self.assertEqual(found.new(APPS, NEW), Extra(now, cheaper_disk=on_gp3))
+
+    def test_only_a_gp2_volume_that_costs_less_then_changes(self) -> None:
+        """A root of 100 GiB gp2, $10 and 8.12 then; 5 GiB gp2, $0.50 and 0.52 then; and 50 GiB gp3, which stays.
+
+        The gp3 one has 6,000 IOPS: 4 + 3000 x 0.005 = $19. So 10 + 0.50 + 19 = 29.50, and 8.12 + 0.50 + 19 = 27.62.
+        """
+        volumes = [ROOTS[0], volume("vol-2", 1, size=5), replace(volume("vol-3", 1, "gp3", 50), iops=6000)]
+        cli = made_cli([instance(1, "vol-1", "vol-2", "vol-3")], volumes)
+        (extra,) = today(read(cli, nodes(1), prices=ListPrices()), nodes(1))
+        self.assertEqual((extra.disk, round(extra.cheaper_disk or 0.0, 2)), (29.5, 27.62))
+
+    def test_a_volume_that_ec2_keeps_changes_in_a_new_machine_alone(self) -> None:
+        """Only what goes with a machine is in its cost: a gp2 root of $10, 8.12 on gp3, which EC2 keeps."""
+        found = read(made_cli(volumes=[volume("vol-1", 1, own=False)]), nodes(1), prices=ListPrices())
+        self.assertEqual(today(found, nodes(1)), [Extra()])
+        self.assertEqual(found.new(APPS, NEW), Extra(10.0, cheaper_disk=8.12))
+
+    def test_a_new_machine_on_gp3_costs_what_the_dearest_of_its_pool_does_then(self) -> None:
+        """Roots of 100 GiB gp2, $10 or 8.12 on gp3, and of 110 GiB gp3, $8.80: $10, then $8.80, not 8.12."""
+        volumes = [ROOTS[0], volume("vol-2", 2, "gp3", 110)]
+        found = read(made_cli(volumes=volumes), nodes(), prices=ListPrices())
+        self.assertEqual(found.new(APPS, NEW), Extra(10.0, cheaper_disk=8.8))
+
+    def test_gp3_with_no_list_price_leaves_the_disks_as_they_are_and_is_named(self) -> None:
+        """Each gp2 root still costs $10, and the reason is given once."""
+        found = read(made_cli(), nodes(), prices=ListPrices(gp3=False))
+        self.assertEqual((today(found, nodes()), found.new(APPS, NEW)), ([Extra(10.0)] * 2, Extra(10.0)))
+        self.assertEqual(found.notes, ("machine disks on gp3 not counted: no gp3 list price in us-east-1",))
 
 
 class HiddenTest(unittest.TestCase):

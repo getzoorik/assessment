@@ -3,7 +3,7 @@
   "Cluster cluster-eks (eu-west-1): 7 nodes, 7 pods"
  ],
  "result": {
-  "after": 34,
+  "after": 33,
   "clusters": [
    {
     "apps": [],
@@ -21,7 +21,7 @@
      {
       "after": 1,
       "capacity": "spot",
-      "cost_after": 34,
+      "cost_after": 33,
       "cost_today": 34,
       "hourly": 0.04,
       "kind": "Auto Scaling group",
@@ -154,9 +154,17 @@
       "todo": "Direct."
      },
      {
-      "after": 34,
-      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "after": 33,
+      "assumption": "",
       "before": 34,
+      "name": "Machine disks on gp3",
+      "row": "machine disks on gp3",
+      "todo": "Direct."
+     },
+     {
+      "after": 33,
+      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "before": 33,
       "name": "Spot",
       "row": "spot",
       "todo": "Direct."
@@ -209,7 +217,7 @@
    }
   ],
   "not_assessed": [],
-  "saving": 375,
+  "saving": 376,
   "subscriptions": {},
   "today": 409,
   "unread": []

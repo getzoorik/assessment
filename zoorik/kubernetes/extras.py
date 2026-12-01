@@ -25,6 +25,8 @@ class Extra:
     disk: float = 0.0
     fee: float = 0.0
     uncounted: Tuple[int, int] = (0, 0)
+    # What its own disk costs a month on gp3; None when that isn't less.
+    cheaper_disk: Optional[float] = None
 
 
 class Extras(Protocol):
@@ -73,17 +75,19 @@ def vcpus_of(source: ClusterRead) -> Dict[str, int]:
 def together(disk: Extra, fee: Extra) -> Extra:
     """Give what a machine costs with a disk and a fee."""
     (disks, _), (_, vcpus) = disk.uncounted, fee.uncounted
-    return Extra(disk.disk, fee.fee, (disks, vcpus))
+    return Extra(disk.disk, fee.fee, (disks, vcpus), disk.cheaper_disk)
 
 
 def dearest(each: Sequence[Optional[Extra]]) -> Optional[Extra]:
     """Give the most a new machine costs in any of a part's pools; None when one of them doesn't tell.
 
-    It has uncounted what it has in each of them: it can be a machine of the pool that has the least.
+    It has uncounted what it has in each of them: it can be a machine of the pool that has the least. On gp3 its disk
+    costs what the dearest of them all does then, which may be one that stays as it is.
     """
     known = [extra for extra in each if extra is not None]
     if not known or len(known) < len(each):
         return None
     disks, vcpus = zip(*(extra.uncounted for extra in known))
     disk, fee = max(extra.disk for extra in known), max(extra.fee for extra in known)
-    return Extra(disk, fee, (min(disks), min(vcpus)))
+    on_gp3 = max(extra.disk if extra.cheaper_disk is None else extra.cheaper_disk for extra in known)
+    return Extra(disk, fee, (min(disks), min(vcpus)), on_gp3 if on_gp3 < disk else None)

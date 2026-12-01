@@ -24,7 +24,7 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 3,
-   "sha256": "f331182aaaa0e3b87d669231d9802a3d2a2c4389112c7eabc7fc4920ad924d45",
+   "sha256": "6af5e8bf897e8da42cfa7e0cc69b94f7bfd406e8a5d0df83efb3cab69a52b1e3",
    "text": [
     [
      "Cloud cost assessment",
@@ -193,6 +193,11 @@
      "hours",
      "a",
      "day",
+     "$0",
+     "Machine",
+     "disks",
+     "on",
+     "gp3",
      "$0",
      "Spot",
      "Assumption:",
@@ -458,6 +463,13 @@
      "hours",
      "a",
      "day",
+     "$288",
+     "$288",
+     "$0",
+     "Machine",
+     "disks",
+     "on",
+     "gp3",
      "$288",
      "$288",
      "$0",
