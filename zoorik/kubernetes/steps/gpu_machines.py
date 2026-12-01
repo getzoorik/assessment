@@ -5,7 +5,8 @@ and is one that the cloud takes for a node of its pool. The new machine is of th
 keeps the machine's pods and no others, so each machine is looked at alone.
 
 A machine keeps its type where its GPUs are shared, so its node gives pods another number of them, where one of its pods
-may not move or reads what the new type changes, and where what a pod uses isn't known to be within what it asks for.
+may not move or reads what the new type changes, where what a pod uses isn't known to be within what it asks for, and
+where it is charged for all the same: on reserved capacity, or on a dedicated host.
 """
 
 from collections import Counter
@@ -185,7 +186,7 @@ class GpuMachines:
         overhead = overheads(state)
         machines = [
             self._cheapest(each, pods.get(each.name, ()), alike[likeness(each)], overhead[each.pool])
-            if each.name in self._offers
+            if each.name in self._offers and not each.charged_anyway
             else each
             for each in state.machines
         ]

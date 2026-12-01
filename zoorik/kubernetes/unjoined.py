@@ -1,9 +1,10 @@
 """What a cluster pays for that nobody uses: machines of its own pools that never joined it, and a cluster with no apps.
 
 A machine that never joined has run for an hour or more and has no node. It costs its own list price; its disk and any
-fee on it aren't counted. A cluster with no apps costs what its machines would cost a month, and its own fees. It runs
-only the platform's own pods, DaemonSets' pods and static ones, and keeps nothing an app would leave: no ReplicaSet or
-Job of a controller's, no autoscaler, no CronJob and no volume claim.
+fee on it aren't counted. A cluster with no apps costs what its machines would cost a month, and its own fees, less what
+is charged without them: reserved capacity, and dedicated hosts. It runs only the platform's own pods, DaemonSets' pods
+and static ones, and keeps nothing an app would leave: no ReplicaSet or Job of a controller's, no autoscaler, no CronJob
+and no volume claim.
 """
 
 from dataclasses import dataclass
@@ -146,7 +147,10 @@ def no_apps(snapshot: Snapshot) -> Union[bool, str]:
 
 
 def cluster_with_no_apps(cluster: ClusterId, snapshot: Snapshot, facts: Facts, month: float) -> Unused:
-    """Count a whole cluster that has no apps: what its machines would cost a month, and what it pays for itself."""
+    """Count a whole cluster that has no apps: what its machines would cost a month, and what it pays for itself.
+
+    Month is what of its machines' cost ends with them.
+    """
     empty = no_apps(snapshot)
     if isinstance(empty, str):
         return Unused((), (f"{CLUSTERS}: {empty}",))

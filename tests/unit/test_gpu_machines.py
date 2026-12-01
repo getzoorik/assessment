@@ -43,7 +43,7 @@ from zoorik.kubernetes.catalogue import (
 from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL
 from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.manual import fleet_rows
-from zoorik.kubernetes.model import JOBS_POOL, ClusterId, ClusterState, Machine, Pod, Rate, Workload
+from zoorik.kubernetes.model import JOBS_POOL, ClusterId, ClusterState, Hold, Machine, Pod, Rate, Workload
 from zoorik.kubernetes.one_pool import read_labels
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME
 from zoorik.kubernetes.shares import Freed
@@ -358,6 +358,14 @@ class StepTest(unittest.TestCase):
         jobs = replace(gpu("new/job/1", JOBS_POOL), rate=Rate(0.1))
         both = replace(today, machines=(*today.machines, jobs))
         self.assertEqual(step(today).apply(both).machines[1:], (jobs,))
+
+    def test_a_machine_that_is_charged_for_all_the_same_stays(self) -> None:
+        """One on reserved capacity or a dedicated host is paid for whatever else runs; of one not known, none is."""
+        for hold, stays in ((Hold.RESERVATION, True), (Hold.HOST, True), (Hold.UNKNOWN, False)):
+            with self.subTest(hold):
+                today = one()
+                held = replace(today, machines=tuple(replace(each, hold=hold) for each in today.machines))
+                self.assertEqual(step(today).apply(held) is held, stays)
 
     def test_other_machines_stay(self) -> None:
         """A Linux machine, a Windows one, and a GPU machine beside the one that changes."""

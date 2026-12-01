@@ -180,7 +180,7 @@ def state(pools: Sequence[Pool], machines: Sequence[Machine], pods: Sequence[Pod
 
 def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
     """Give what the part found on a cluster that went through steps, and nothing else of it."""
-    return ClusterResult(where, (), steps, (), (), 0, 0, 0, None, None, (), None, (), (), ())
+    return ClusterResult(where, (), steps, (), (), 0, 0, 0, None, None, (), None, (), (), (), 0.0)
 
 
 def peaks(pods: Sequence[Pod], cpu: int, memory: int, container: str = "app") -> Mapping[ContainerKey, Peak]:

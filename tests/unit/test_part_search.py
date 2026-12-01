@@ -25,7 +25,7 @@ from zoorik.kubectl.objects import (
 from zoorik.kubernetes import packing
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import AGENT_POOL_LABEL, NO_CONTROLLER, NODE_GROUP, NODE_POOL, TYPE_LABEL
-from zoorik.kubernetes.model import ONE_POOL, UNBOUNDED, ClusterState, Machine, Pod, Rate, Workload
+from zoorik.kubernetes.model import ONE_POOL, UNBOUNDED, ClusterState, Hold, Machine, Pod, Rate, Workload
 from zoorik.kubernetes.one_pool import one_pool, read_labels
 from zoorik.kubernetes.packing import Job, pack
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, ZONE_LABEL
@@ -223,6 +223,14 @@ class PartTest(unittest.TestCase):
         after = moved_to(before, offer(TYPE_A, 0.2, 4))
         self.assertEqual((month(before), month(after)), (438, 292))
         self.assertEqual(on_types(after), {"p0": TYPE_A, "p1": TYPE_A, "odd": "odd.metal"})
+
+    def test_a_machine_that_is_charged_for_all_the_same_keeps_its_type(self) -> None:
+        """Of two b.xlarge one is on reserved capacity or a dedicated host: only the other, $219, goes to $146."""
+        for hold, left in ((Hold.RESERVATION, TYPE_B), (Hold.HOST, TYPE_B), (Hold.TENANCY, TYPE_A)):
+            with self.subTest(hold):
+                machines = [renamed(replace(each, hold=hold), each.name) for each in on_b(1)]
+                before = state([pool()], [*machines, on_b(2)[1]], one_each(2))
+                self.assertEqual(types_of(moved_to(before, offer(TYPE_A, 0.2, 4))), sorted([TYPE_A, left]))
 
     def test_a_part_with_no_machine_is_left_as_it_is(self) -> None:
         """Its only machine has no price, so it is closed; or an earlier step has emptied it."""

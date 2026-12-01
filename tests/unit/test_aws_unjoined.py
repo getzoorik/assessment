@@ -107,6 +107,19 @@ class MachinesTest(unittest.TestCase):
         note = "capacity-block capacity is not priced"
         self.assertEqual(self.read([block]), [replace(DEFAULT, capacity=None, note=note)])
 
+    def test_an_instance_that_is_charged_for_all_the_same_isnt_there(self) -> None:
+        """One on reserved capacity or a dedicated host; on dedicated hardware alone it is charged for while it runs."""
+        for tenancy, reservation, there in (
+            ("default", "cr-01", False),
+            ("host", "", False),
+            ("dedicated", "cr-01", False),
+            ("dedicated", "", True),
+        ):
+            with self.subTest(tenancy, reservation=reservation):
+                facts = replace(PROVISIONED.facts, tenancy=tenancy, reservation=reservation)
+                found = self.read([replace(PROVISIONED, facts=facts), GROUPED])
+                self.assertEqual(found, [DEFAULT, APPS] if there else [APPS])
+
     def test_an_instance_started_less_than_an_hour_ago_may_be_joining(self) -> None:
         """At 09:00, one started at 08:01 has had 59 minutes."""
         late = instance("i-01", {**OWNED, "karpenter.sh/nodepool": "default"}, launched="2026-01-05T08:01:00+00:00")

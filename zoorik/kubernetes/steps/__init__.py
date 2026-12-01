@@ -75,14 +75,16 @@ def everywhere(state: ClusterState, change: Callable[[Machine], Machine]) -> Clu
 def without(state: ClusterState, keys: AbstractSet[str]) -> ClusterState:
     """Give the state without some pods, and without the priced closed machines that these leave with no app.
 
-    A closed machine takes no other pods, so it goes with its own, but for one of an AKS cluster's System pools.
+    A closed machine takes no other pods, so it goes with its own, but for one of an AKS cluster's System pools and one
+    that is charged for all the same.
     """
     freed = {pod.node for pod in state.pods if pod.key in keys and not pod.overhead}
     busy = {pod.node for pod in state.pods if pod.key not in keys and not pod.overhead}
     gone = {
         machine.name
         for machine in state.machines
-        if machine.name in freed - busy and not (machine.open or machine.system or machine.rate is None)
+        if machine.name in freed - busy
+        and not (machine.open or machine.system or machine.charged_anyway or machine.rate is None)
     }
     return replace(
         state,

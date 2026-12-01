@@ -21,7 +21,7 @@ from zoorik.kubernetes import packing
 from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM
 from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONTROLLER, TYPE_LABEL
-from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, Rate, StepResult, Workload
+from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Hold, Machine, Pod, Rate, StepResult, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, BUILD_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month, packed
@@ -523,6 +523,18 @@ class PoolsTest(unittest.TestCase):
         after = SpareMachines().apply(today)
         self.assertEqual((month(today), month(after)), (329, 183))
         self.assertEqual(where(after), {"app-1": "m1", "app-2": "m1", "app-3": "m3"})
+
+    def test_a_machine_that_is_charged_for_all_the_same_stays_and_takes_the_pods(self) -> None:
+        """M3, the dearest, is on reserved capacity or a dedicated host: m1 and m2, $146 each, go, and not its $292."""
+        pods = [placed(api_pod(f"app-{n}", 1000), f"m{n}") for n in (1, 2, 3)]
+        for hold, left in ((Hold.RESERVATION, ["m3"]), (Hold.HOST, ["m3"]), (Hold.UNKNOWN, ["m1"]), (None, ["m1"])):
+            with self.subTest(hold):
+                today = state([pool()], [machine("m1"), machine("m2"), machine("m3", hourly=0.4, hold=hold)], pods)
+                for after in (SpareMachines().apply(today), OneBigPool(today.machines).apply(today)):
+                    self.assertEqual(names(after), left)
+                    self.assertEqual(set(where(after).values()), set(left))
+        empty = [machine(f"m{n}", hold=Hold.RESERVATION) for n in (1, 2)]
+        self.assertEqual(names(SpareMachines().apply(state([pool()], empty, []))), ["m1", "m2"])
 
     def test_a_pod_of_another_pool_counts_in_affinity(self) -> None:
         """W needs cache in its zone, where another pool's m1 has it, so w may join y on q2, and q1 goes: $365 to $219.

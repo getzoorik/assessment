@@ -33,7 +33,10 @@ class AksMachines:
         self._record = record
 
     def unjoined(self, nodes: Sequence[Node]) -> Union[List[PoolMachine], str]:
-        """Read those that run, whose last change has ended, and that have none of nodes after an hour or more."""
+        """Read those that run, whose last change has ended, and that have none of nodes after an hour or more.
+
+        One of a pool on reserved capacity or dedicated hosts is charged for without running, so it isn't there.
+        """
         record, now = self._record, self._clock.now()
         if not record.node_group:
             return NO_NODE_GROUP
@@ -42,4 +45,5 @@ class AksMachines:
         except AssessmentError as error:
             return f"VMs not readable: {error}"
         up = [vm for vm in vms if vm.power == RUNNING and vm.state in ENDED and had_time(vm.created, now)]
-        return without_node([pool_machine(vm, record) for vm in up], nodes)
+        held = record.reserved_pools | record.host_pools
+        return without_node([pool_machine(vm, record) for vm in up if vm.pool not in held], nodes)

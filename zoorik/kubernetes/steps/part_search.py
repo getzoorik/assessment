@@ -63,14 +63,17 @@ WORK = 10_000_000
 
 @dataclass(frozen=True)
 class Part:
-    """A part of a cluster: its open machines of one CPU architecture that are bought one way."""
+    """A part of a cluster: its open machines of one CPU architecture that are bought one way.
+
+    One that is charged for without its pods is in none.
+    """
 
     capacity: Capacity
     architecture: str
 
     def has(self, machine: Machine) -> bool:
         """Tell whether a machine is in the part."""
-        bought = machine.capacity is self.capacity
+        bought = machine.capacity is self.capacity and not machine.charged_anyway
         return machine.open and bought and machine.labels.get(ARCH_LABEL) == self.architecture
 
 

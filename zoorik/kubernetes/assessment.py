@@ -80,7 +80,7 @@ from zoorik.kubernetes.unjoined import (
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.fargate_prices import FargatePrices
 from zoorik.pricing.fees import AwsFees, AzureFees
-from zoorik.pricing.machines import Capacity, MachinePrices, System
+from zoorik.pricing.machines import HOURS_PER_MONTH, Capacity, MachinePrices, System
 from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.clock import Clock
 from zoorik.system.workers import parallel, side_by_side
@@ -202,8 +202,8 @@ class KubernetesAssessment:
         for each in assessed:
             cluster = each.cluster
             clusters.append(assess(each, types_of(cluster, listed), prices, planned[cluster], extras[cluster]))
-            # What a cluster with no apps costs is what the steps leave of it.
-            left = clusters[-1].after
+            # What a cluster with no apps costs is what the steps leave of it, where that ends with its machines.
+            left = clusters[-1].after - clusters[-1].charged_anyway
             nobody_uses.append(cluster_with_no_apps(cluster, each.source.snapshot, each.facts, left))
         # A cluster with no apps is counted whole, with its fees.
         idle = tuple(each.cluster for each in assessed if no_apps(each.source.snapshot) is True)
@@ -678,7 +678,14 @@ def assess(
         cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices), *may_be_on_host(left)),
         manual=manual,
         all_day=all_day(reading.cluster, left),
+        charged_anyway=charged_anyway(today),
     )
+
+
+def charged_anyway(state: ClusterState) -> float:
+    """Give what a cluster's machines on reserved capacity and dedicated hosts cost a month, with and without them."""
+    machines = (each for each in state.machines if each.charged_anyway)
+    return sum(HOURS_PER_MONTH * each.rate.hourly for each in machines if each.rate is not None)
 
 
 def part_one(result: KubernetesResult) -> Tuple[Saving, ...]:

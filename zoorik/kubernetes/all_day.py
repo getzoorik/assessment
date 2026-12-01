@@ -2,7 +2,7 @@
 
 They are those of the cluster as the steps leave it, the customer's own steps too. Of a type and system, as many run all
 day as run in the hours that have the fewest of them. A machine on spot has no such price, one for a scheduled job isn't
-there all week, and one on a dedicated host is paid for by its host.
+there all week, one on a dedicated host is paid for by its host, and one on dedicated hardware has a price of its own.
 """
 
 from collections import Counter
@@ -22,11 +22,11 @@ def at_regular_price(machine: Machine) -> bool:
 
 
 def kinds(machines: Iterable[Machine]) -> List[Tuple[str, System]]:
-    """Give the type and system of each machine at its regular price, without those on a host or that may be."""
+    """Give the type and system of each machine at its type's regular price, without those that may have another."""
     return [
         (machine.machine_type or "", System.LINUX if machine.labels.get(OS_LABEL) == LINUX else System.WINDOWS)
         for machine in machines
-        if at_regular_price(machine) and machine.hold not in (Hold.HOST, Hold.UNKNOWN)
+        if at_regular_price(machine) and machine.hold in (None, Hold.RESERVATION)
     ]
 
 

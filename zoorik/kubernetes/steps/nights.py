@@ -161,7 +161,7 @@ def asleep(machine: Machine) -> Machine:
 
 def billed(machine: Machine) -> bool:
     """Tell whether a machine is charged for while its cluster is off, or has its hours from its scheduled job."""
-    return machine.hold is not None or machine.pool == JOBS_POOL
+    return machine.charged_anyway or machine.hold is Hold.UNKNOWN or machine.pool == JOBS_POOL
 
 
 def stopped(state: ClusterState) -> Tuple[Machine, ...]:
@@ -202,7 +202,7 @@ class Nights:
             return state
         left = phase(without(state, keys), OFF_HOURS)
         names = {machine.name for machine in left.machines}
-        # A machine that is charged for all the same stays, and takes no pods.
+        # A machine that may be charged for all the same stays, and takes no pods.
         kept = (machine for machine in state.machines if billed(machine) and machine.name not in names)
         machines = (*left.machines, *(replace(machine, open=False) for machine in kept))
         return replace(state, phases=(replace(left, machines=machines),))

@@ -112,7 +112,7 @@ def copy_of(machine: Machine, rate: Rate, job: Workload) -> Machine:
     """Give the machine that a job's pods have to themselves in a machine's place, at a rate."""
     name = f"job/{job.namespace}/{job.name}/{machine.name}"
     labels = {**machine.labels, HOSTNAME: name}
-    return replace(machine, name=name, pool=JOBS_POOL, labels=labels, system=False, open=False, rate=rate)
+    return replace(machine, name=name, pool=JOBS_POOL, labels=labels, system=False, open=False, rate=rate, hold=None)
 
 
 def apart(state: ClusterState, hours: Mapping[Workload, timedelta]) -> Dict[Workload, Apart]:

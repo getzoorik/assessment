@@ -17,7 +17,7 @@ from zoorik.kubectl.api import Schedules, Snapshot
 from zoorik.kubectl.objects import AffinityTerm, CronJob, LabelSelector, Owned, OwnerRef, Run, Toleration
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.manual import Changed, fleet_rows
-from zoorik.kubernetes.model import JOBS_POOL, ClusterId, ClusterState, Pod, Rate, Workload
+from zoorik.kubernetes.model import JOBS_POOL, ClusterId, ClusterState, Hold, Pod, Rate, Workload
 from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL
 from zoorik.kubernetes.shares import Freed
 from zoorik.kubernetes.steps import Pipeline, Step, month
@@ -202,14 +202,17 @@ class StepTest(unittest.TestCase):
         )
 
     def test_its_copy_is_the_machine_for_its_hours_and_takes_no_other_pod(self) -> None:
-        """At a twelfth: a price of 0.24 and a fee of 0.12 an hour, a disk of $24 that would be $12 on gp3."""
+        """At a twelfth: a price of 0.24 and a fee of 0.12 an hour, a disk of $24 that would be $12 on gp3.
+
+        It is a machine of its own, so nothing sets it apart that does the job's machine.
+        """
         rate = Rate(0.24, 0.12, 24.0, spot=0.06, uncounted=(1, 4), cheaper_disk=12.0)
-        found = machine("m1", "zone-2", rate=rate, system=True, attach={"disk": 4})
+        found = machine("m1", "zone-2", rate=rate, system=True, attach={"disk": 4}, hold=Hold.TENANCY)
         today = state([pool()], [found, machine("m2", system=True)], [self.job("m1"), self.web("a", "m2")])
         (copy, _) = self.run_on(today).machines
         name = "job/shop/report/m1"
         twelfth = Rate(0.24 / 12, 0.12 / 12, 2.0, spot=None, uncounted=(1, 4), cheaper_disk=1.0)
-        expected = replace(found, name=name, pool=JOBS_POOL, system=False, open=False, rate=copy.rate)
+        expected = replace(found, name=name, pool=JOBS_POOL, system=False, open=False, rate=copy.rate, hold=None)
         self.assertEqual(copy, replace(expected, labels={**found.labels, HOSTNAME: name}))
         assert copy.rate is not None
         self.assertEqual((copy.rate.uncounted, copy.rate.spot), (twelfth.uncounted, None))

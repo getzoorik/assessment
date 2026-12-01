@@ -10,7 +10,7 @@ from tests.unit.test_quiet_times import NOTHING, WEB, app
 from zoorik.kubectl.objects import AffinityTerm, LabelSelector, NodeSelectorTerm, Requirement, SpreadConstraint
 from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.collect import DEVICE_CLAIM, LOCAL_VOLUME, NO_CONTROLLER, NODE_GROUP, VOLUME_UNKNOWN
-from zoorik.kubernetes.model import ClusterState, Machine, Phase, Pod, Rate, Workload
+from zoorik.kubernetes.model import ClusterState, Hold, Machine, Phase, Pod, Rate, Workload
 from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL, empty_room, overheads
 from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.bare_pods import BarePods
@@ -193,6 +193,13 @@ class CountTest(unittest.TestCase):
         four = fleet(4)
         self.assertEqual(moved(replace(four, machines=(*closed, *four.machines))), ["m01", "m02"])
 
+    def test_a_machine_that_is_charged_for_all_the_same_counts_and_stays(self) -> None:
+        """Of five machines one moves: the second, when the first is on reserved capacity or on a dedicated host."""
+        for hold, name in ((Hold.RESERVATION, "m02"), (Hold.HOST, "m02"), (Hold.UNKNOWN, "m01")):
+            with self.subTest(hold):
+                (first, *others) = fleet(5).machines
+                self.assertEqual(moved(replace(fleet(5), machines=(replace(first, hold=hold), *others))), [name])
+
     def test_a_machine_whose_spot_price_is_not_lower_stays_regular(self) -> None:
         """One at its own price, one above it and one with none."""
         for spot in (0.2, 0.25, None):
@@ -356,6 +363,7 @@ class UnpricedTest(unittest.TestCase):
         self.assertEqual(unpriced(fleet(1, rate=Rate(0.2, spot=0.25))), frozenset())
         self.assertEqual(unpriced(fleet(1, rate=Rate(0.2), system=True)), frozenset())
         self.assertEqual(unpriced(fleet(1, rate=Rate(0.2), open=False)), frozenset())
+        self.assertEqual(unpriced(fleet(1, rate=Rate(0.2), hold=Hold.RESERVATION)), frozenset())
         self.assertEqual(unpriced(replace(fleet(1, rate=Rate(0.2)), pods=(on("m01", LOCAL_VOLUME),))), frozenset())
 
 

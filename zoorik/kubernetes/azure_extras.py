@@ -158,7 +158,7 @@ class AksExtras:
         return together(disk, self.fees.on(kind.vcpus))
 
     def hold(self, machine: Machine) -> Optional[Hold]:
-        """Give what keeps a machine charged for while it doesn't run; None when nothing does."""
+        """Give what sets a machine apart; None when nothing does."""
         return self.holds.get(machine.pool)
 
     def _disk(self, machine: Machine) -> Extra:

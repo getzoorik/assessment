@@ -106,7 +106,7 @@ def unreadable_aks(subscription: str, found: Unreadable) -> NotAssessed:
 
 
 def holds(record: AksCluster) -> Dict[str, Hold]:
-    """Give what keeps the machines of an AKS cluster's pools charged for, by the pool's id."""
+    """Give what sets the machines of an AKS cluster's pools apart, by the pool's id."""
     reserved = {f"{AGENT_POOL} {name}": Hold.RESERVATION for name in record.reserved_pools}
     return {**reserved, **{f"{AGENT_POOL} {name}": Hold.HOST for name in record.host_pools}}
 

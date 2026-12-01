@@ -97,6 +97,13 @@ class MachinesTest(unittest.TestCase):
             ],
         )
 
+    def test_a_machine_that_is_charged_for_all_the_same_isnt_there(self) -> None:
+        """Its pool is on reserved capacity, or on dedicated hosts; those of the other pools count."""
+        batch = frozenset({"batch"})
+        for record in (aks_record(reserved_pools=batch), aks_record(host_pools=batch)):
+            found = self.read([VM, replace(VM, id="/vm-1", pool="apps")], (), record)
+            self.assertEqual(found, [PoolMachine("/vm-1", "apps", D4S, Capacity.REGULAR, "")])
+
     def test_machines_that_cant_be_read_give_the_reason(self) -> None:
         """Azure's answer is in it."""
         self.cli.pool_vms.side_effect = AccessDenied("access denied")

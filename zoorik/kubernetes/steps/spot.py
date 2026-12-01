@@ -3,8 +3,9 @@
 A machine saves the difference of its two prices in the hours it runs; its disk and its fee stay. All of the cluster's
 machines count but those that a scheduled job has to itself, and those on spot today are among the 20%. Another machine
 takes the place of one that moves, so one with a pod that couldn't go there isn't chosen, nor is a closed one, one with
-no spot price below its own, or the last regular machine of an AKS cluster's System pools, at quiet times too. An app
-that has to spread, join or keep apart by how machines are bought keeps them all as they are.
+no spot price below its own, one that is charged for without running, or the last regular machine of an AKS cluster's
+System pools, at quiet times too. An app that has to spread, join or keep apart by how machines are bought keeps them
+all as they are.
 """
 
 from dataclasses import replace
@@ -40,13 +41,18 @@ class Spot:
         return everywhere(state, lambda machine: on_spot(machine) if machine.name in names else machine)
 
 
+def may_move(machine: Machine) -> bool:
+    """Tell whether a machine may move to spot: it is open, and charged for only while it runs."""
+    return machine.open and not machine.charged_anyway
+
+
 def worths(state: ClusterState) -> Dict[str, float]:
     """Give what each machine that has a lower spot price saves at it, over the hours of the week it runs."""
     found: Dict[str, float] = {}
     for phase in state.times():
         for machine in phase.machines:
             rate = machine.rate
-            if machine.open and rate is not None and rate.spot is not None and rate.spot < rate.hourly:
+            if may_move(machine) and rate is not None and rate.spot is not None and rate.spot < rate.hourly:
                 found[machine.name] = found.get(machine.name, 0.0) + phase.hours * (rate.hourly - rate.spot)
     return found
 
@@ -56,7 +62,7 @@ def unpriced(state: ClusterState) -> FrozenSet[str]:
     worth = {
         machine.name: 0.0
         for machine in state.machines
-        if machine.open and machine.rate is not None and machine.rate.spot is None
+        if may_move(machine) and machine.rate is not None and machine.rate.spot is None
     }
     return chosen(state, worth)
 

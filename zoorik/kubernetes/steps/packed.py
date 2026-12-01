@@ -5,7 +5,7 @@ open machines of the whole cluster, with those that an earlier step removed amon
 its machine, and so does one that finds no other. The pods are packed again with the dearest machine that opened as the
 last to open, for as long as that costs less. A packing that breaks the spread of a pod that an earlier one moved, and
 that it doesn't move again, is left out. A cluster with machines in System pools keeps at least one of them, which opens
-first.
+first. So does every machine that is charged for without its pods: on reserved capacity, or on a dedicated host.
 """
 
 from dataclasses import dataclass, replace
@@ -65,7 +65,8 @@ def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
     overhead = overheads(state)
     demand = demand_of(among.moving)
     ranked = sorted(machines, key=lambda each: per_share(each, empty_room(each, overhead[each.pool]).free, demand))
-    opened = first_opened(ranked, {placed.machine.name for placed in among.fixed}, among.others)
+    stay = {placed.machine.name for placed in among.fixed} | {each.name for each in machines if each.charged_anyway}
+    opened = first_opened(ranked, stay, among.others)
     first = {machine.name for machine in opened}
     packing = cheapest(
         Job(
@@ -124,7 +125,7 @@ def costs_less(new: Sequence[Machine], old: Sequence[Machine]) -> bool:
 
 
 def first_opened(ranked: Sequence[Machine], kept: AbstractSet[str], others: Sequence[Machine]) -> List[Machine]:
-    """Give the machines a packing has from the start: those kept for a pod, and a System one when no other is kept."""
+    """Give the machines a packing has from the start: those that are kept, and a System one when no other is."""
     opened = [machine for machine in ranked if machine.name in kept]
     if not any(machine.system for machine in (*opened, *others)):
         opened += [machine for machine in ranked if machine.system][:1]

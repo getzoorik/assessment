@@ -13,7 +13,7 @@ from zoorik.cloud.keys import AZURE, PLATFORM_NAMESPACES
 from zoorik.kubectl.objects import ADDON_MODE, Owned, OwnerRef, Waiting
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.manual import Changed, fleet_rows
-from zoorik.kubernetes.model import ClusterId, ClusterState, Machine, Pod, Workload
+from zoorik.kubernetes.model import ClusterId, ClusterState, Hold, Machine, Pod, Workload
 from zoorik.kubernetes.shares import Freed
 from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.broken_apps import CANT_START, BrokenApps, broken_apps, faults
@@ -219,12 +219,17 @@ class StepTest(unittest.TestCase):
         self.assertEqual(where(left), {"a": "m1"})
 
     def test_a_closed_machine_stays_where_its_price_or_its_pods_or_its_pool_keeps_it(self) -> None:
-        """One with no price saves nothing, one with another app's pod keeps that, and AKS keeps a System machine."""
+        """One with no price saves nothing, nor does one that is charged for all the same.
+
+        One with another app's pod keeps that, and AKS keeps a System machine.
+        """
         other = self.web("a", "g1", 500, pool=GPU)
         cases: Tuple[Tuple[Machine, Sequence[Pod]], ...] = (
             (machine("g1", pool=GPU, hourly=None, open=False), []),
             (machine("g1", pool=GPU, open=False), [other]),
             (machine("g1", pool=GPU, open=False, system=True), []),
+            (machine("g1", pool=GPU, open=False, hold=Hold.RESERVATION), []),
+            (machine("g1", pool=GPU, open=False, hold=Hold.HOST), []),
         )
         for closed, others in cases:
             with self.subTest(closed):

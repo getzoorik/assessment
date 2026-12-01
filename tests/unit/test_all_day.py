@@ -71,6 +71,7 @@ class AllDayTest(unittest.TestCase):
             {"hourly": 0.0},
             {"pool": JOBS_POOL},
             {"hold": Hold.HOST},
+            {"hold": Hold.TENANCY},
             {"hold": Hold.UNKNOWN},
         ):
             with self.subTest(changes):

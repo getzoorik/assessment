@@ -341,7 +341,7 @@ class WindowsTest(unittest.TestCase):
 
 
 class HoldTest(unittest.TestCase):
-    """What keeps a machine charged for while it doesn't run."""
+    """What sets a machine apart from one that is charged for while it runs, at its type's price."""
 
     def holds(self, cli: mock.Mock, machines: Sequence[Node]) -> List[Optional[Hold]]:
         """Give it for each of a cluster's machines, read through cli."""
@@ -349,17 +349,18 @@ class HoldTest(unittest.TestCase):
         return [found.hold(each) for each in machines_of(machines)]
 
     def test_the_instance_says_it(self) -> None:
-        """Its host is its own, whether dedicated to it or to the customer, or its capacity is reserved."""
+        """Its capacity is reserved, its host is dedicated, or its hardware is: with a reservation, as a host."""
         facts = (
             NO_FACTS,
             replace(NO_FACTS, tenancy="default", reservation=""),
             replace(NO_FACTS, tenancy="default", reservation="cr-1"),
             replace(NO_FACTS, tenancy="dedicated"),
+            replace(NO_FACTS, tenancy="dedicated", reservation="cr-1"),
             replace(NO_FACTS, tenancy="host", reservation="cr-1"),
         )
         instances = [replace(instance(number), facts=each) for number, each in enumerate(facts, 1)]
-        expected = [None, None, Hold.RESERVATION, Hold.HOST, Hold.HOST]
-        self.assertEqual(self.holds(made_cli(instances), nodes(5)), expected)
+        expected = [None, None, Hold.RESERVATION, Hold.TENANCY, Hold.HOST, Hold.HOST]
+        self.assertEqual(self.holds(made_cli(instances), nodes(6)), expected)
 
     def test_an_instance_the_list_hides_says_it_too(self) -> None:
         """I-02 is read by its id; where EC2 refuses that, it isn't known."""

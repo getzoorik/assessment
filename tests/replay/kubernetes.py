@@ -760,11 +760,15 @@ def no_apps() -> Cluster:
 def aks_no_apps() -> KubernetesScenario:
     """Read a cluster with no apps, of two machines with a P10 each, on the Standard tier: $332 a month to $166.
 
-    The steps drop the machine of apps, and the cluster counts with the $166 they leave and its fee: 166 + 73 = $239.
-    Its tags say it is non-production, but a cluster that nobody uses isn't counted on the Free tier too.
+    The steps drop the machine of apps. The System pool is on reserved capacity, which is charged for without it too: of
+    the $166 they leave, the cluster counts with its disk's 20, and with its fee: 20 + 73 = $93. Its tags say it is
+    non-production, but a cluster that nobody uses isn't counted on the Free tier too.
     """
     name = "cluster-idle"
-    record = aks_record(name, sku={"name": "Base", "tier": "Standard"}, tags={"env": "dev"})
+    group = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/capacityReservationGroups/one"
+    pools = [{"name": "system", "provisioningState": "Succeeded", "capacityReservationGroupId": group}]
+    tags = {"env": "dev"}
+    record = aks_record(name, sku={"name": "Base", "tier": "Standard"}, tags=tags, agentPoolProfiles=pools)
     calls = with_answers(d4s_reads(name, no_apps(), None), aks_list(record))
     return azure_scenario("aks-no-apps", calls, (*D4S_PRICES, CLUSTER_FEES))
 

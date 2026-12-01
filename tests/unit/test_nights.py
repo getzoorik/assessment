@@ -384,14 +384,22 @@ class WholeStepTest(unittest.TestCase):
         self.assertEqual(self.saved(four(WITH_DISK), Off.STOPPED, FewerCopies({})), 219)
 
     def test_a_machine_that_is_charged_for_all_the_same_stays(self) -> None:
-        """One of the four: 146 + 438 x 60 / 168 = 156.43. Both are one line: $302.43, so $302 of $584, $282 less."""
-        for hold in Hold:
+        """One of the four: 146 + 438 x 60 / 168 = 156.43. Both are one line: $302.43, so $302 of $584, $282 less.
+
+        One on dedicated hardware is charged for while it runs: 584 x 60 / 168 = $208.57, 375 less.
+        """
+        for hold, saved in (
+            (Hold.RESERVATION, 282),
+            (Hold.HOST, 282),
+            (Hold.UNKNOWN, 282),
+            (Hold.TENANCY, 375),
+        ):
             for off in (Off.STOPPED, Off.EMPTIED):
                 with self.subTest(hold, off=off):
                     today = four()
                     (first, *others) = today.machines
                     held = replace(today, machines=(replace(first, hold=hold), *others))
-                    self.assertEqual(self.saved(held, off), 282)
+                    self.assertEqual(self.saved(held, off), saved)
 
     def test_a_job_keeps_the_hours_it_has(self) -> None:
         """Report's machine costs 14 of 168 hours, $12.17, whether the cluster is on or off: 12 + 209 is 375 less."""
@@ -522,17 +530,27 @@ class AppsStepTest(unittest.TestCase):
         step = self.step(DEV)
         self.assertEqual(step.changed(shared, step.apply(shared)), {})
 
-    def test_a_machine_that_is_charged_for_all_the_same_stays_with_no_pod(self) -> None:
-        """Its reserved capacity is paid, so dev's going saves nothing."""
-        for hold in Hold:
+    def test_a_machine_that_may_be_charged_for_all_the_same_stays_with_no_pod(self) -> None:
+        """Dev's going saves nothing that is known."""
+        today = self.two()
+        held = replace(today, machines=(today.machines[0], replace(today.machines[1], hold=Hold.UNKNOWN)))
+        both = replace(today, machines=tuple(replace(each, hold=Hold.UNKNOWN) for each in today.machines))
+        for each in (held, both):
+            (off,) = self.step(DEV).apply(each).phases
+            self.assertEqual([(left.name, left.open) for left in off.machines], [("n1", True), ("n2", False)])
+            self.assertEqual(self.rows(each, DEV), [])
+
+    def test_a_machine_that_is_charged_for_all_the_same_takes_the_pods_that_stay(self) -> None:
+        """Dev's is, so web moves there and its own goes: 146 + 146 x 60 / 168 is 198.14, 94 less. Both are: nothing."""
+        for hold in (Hold.RESERVATION, Hold.HOST):
             with self.subTest(hold):
                 today = self.two()
                 held = replace(today, machines=(today.machines[0], replace(today.machines[1], hold=hold)))
+                (off,) = self.step(DEV).apply(held).phases
+                self.assertEqual([(each.name, each.open) for each in off.machines], [("n2", True)])
+                self.assertEqual([each[1:2] + each[4:] for each in self.rows(held, DEV)], [("dev", 94)])
                 both = replace(today, machines=tuple(replace(each, hold=hold) for each in today.machines))
-                for each in (held, both):
-                    (off,) = self.step(DEV).apply(each).phases
-                    self.assertEqual([(left.name, left.open) for left in off.machines], [("n1", True), ("n2", False)])
-                    self.assertEqual(self.rows(each, DEV), [])
+                self.assertEqual(self.rows(both, DEV), [])
 
     def test_a_job_keeps_the_hours_it_has(self) -> None:
         """Dev's job has a machine of its own for part of the week, whatever goes off."""

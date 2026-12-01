@@ -9,6 +9,7 @@
    {
     "all_day": [],
     "apps": [],
+    "charged_anyway": 0,
     "cheaper_types": [],
     "cluster": {
      "account": "123456789012",

@@ -18,7 +18,7 @@ Server's, has no price here, so neither has the machine.
 from dataclasses import dataclass
 from typing import AbstractSet, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
-from zoorik.cloud.aws import OWN_HARDWARE, WINDOWS_OPERATION, AwsCli, EbsVolume, Ec2Instance
+from zoorik.cloud.aws import ON_HOST, OWN_HARDWARE, WINDOWS_OPERATION, AwsCli, EbsVolume, Ec2Instance
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, NO_INSTANCE, instance_id, not_read
@@ -104,7 +104,7 @@ class EksExtras:
     pools: Mapping[str, Months]
     # By machine, those on Windows: what their price holds, or why that isn't known.
     windows: Mapping[str, Union[System, str]]
-    # By machine, what keeps it charged for.
+    # By machine, what sets it apart.
     holds: Mapping[str, Optional[Hold]]
 
     def machine(self, machine: Machine) -> Extra:
@@ -122,7 +122,7 @@ class EksExtras:
         return self.windows.get(machine.name, System.LINUX)
 
     def hold(self, machine: Machine) -> Optional[Hold]:
-        """Give what keeps a machine charged for while it doesn't run; None when nothing does."""
+        """Give what sets a machine apart; None when nothing does."""
         return self.holds.get(machine.name)
 
     def _volumes(self, machine: Machine) -> Extra:
@@ -267,11 +267,11 @@ def licence(instance: Optional[Ec2Instance], missed: Optional[AssessmentError]) 
 
 
 def hold_of(instance: Optional[Ec2Instance]) -> Optional[Hold]:
-    """Give what keeps an instance charged for while it doesn't run, unknown for one that wasn't found."""
+    """Give what sets an instance apart, unknown for one that wasn't found."""
     if instance is None:
         return Hold.UNKNOWN
     if instance.facts.tenancy in OWN_HARDWARE:
-        return Hold.HOST
+        return Hold.TENANCY if instance.facts.tenancy != ON_HOST and not instance.facts.reservation else Hold.HOST
     return Hold.RESERVATION if instance.facts.reservation else None
 
 

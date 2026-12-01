@@ -411,11 +411,14 @@ class UnusedTest(unittest.TestCase):
             self.assertEqual(first, sorted(first), name)
 
     def test_a_cluster_with_no_apps_counts_whole_and_in_no_other_row(self) -> None:
-        """The machine the steps leave, $166 with its P10, and its fee, $73; the Free tier isn't counted for it too."""
+        """Of the machine the steps leave, $166, its P10's 20, as its capacity is reserved; and its fee, 73.
+
+        The Free tier isn't counted for it too.
+        """
         result = result_of("aks-no-apps")
         self.assertEqual((result.today, after(result)), (332, 166))
         ((item,),) = [row.items for row in result.unused]
-        self.assertEqual((item.name, item.change, round(item.dollars, 2)), ("cluster-idle", "no apps", 239.0))
+        self.assertEqual((item.name, item.change, round(item.dollars, 2)), ("cluster-idle", "no apps", 93.0))
         self.assertEqual([row.items for row in result.fees], [(), ()])
         self.assertEqual((result.manual, result.all_day), ((), ()))
 

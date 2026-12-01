@@ -32,12 +32,18 @@ LineKey = Tuple[str, Optional[str], Optional[Capacity], str]
 
 
 class Hold(Enum):
-    """What keeps a machine charged for while it doesn't run."""
+    """What sets a machine apart from one that is charged for at its type's price, for the hours it runs."""
 
     RESERVATION = "its capacity is reserved"
     HOST = "its host is dedicated"
+    # It is charged for while it runs, at a price of its own.
+    TENANCY = "its hardware is dedicated"
     # The run can't tell whether something does.
     UNKNOWN = "not known"
+
+
+# What keeps a machine charged for while it doesn't run.
+CHARGED_ANYWAY = frozenset({Hold.RESERVATION, Hold.HOST})
 
 
 @dataclass(frozen=True)
@@ -66,7 +72,7 @@ class ClusterRead:
     no_arm: str = ""
     # An AKS cluster's Windows licence, such as Windows_Server for one of the customer's own; "" for none.
     licence: str = ""
-    # What keeps the machines of an AKS cluster's pools charged for, by the pool's id.
+    # What sets the machines of an AKS cluster's pools apart, by the pool's id.
     holds: Mapping[str, Hold] = field(default_factory=dict)
 
 
@@ -136,8 +142,13 @@ class Machine:
     open: bool = True
     # The labels that a machine a step makes may have or not, whatever labels holds; none on a node.
     unsure: FrozenSet[str] = frozenset()
-    # None when it is charged for only while it runs, as a machine a step makes is.
+    # None when nothing sets it apart, as nothing does a machine a step makes.
     hold: Optional[Hold] = None
+
+    @property
+    def charged_anyway(self) -> bool:
+        """Tell whether it is charged for without running: it is on reserved capacity or on a dedicated host."""
+        return self.hold in CHARGED_ANYWAY
 
 
 @dataclass(frozen=True)
@@ -322,6 +333,8 @@ class ClusterResult:
     manual: Tuple[Saving, ...]
     # The machines that run all day at their regular price, after all those steps.
     all_day: Tuple[AllDay, ...]
+    # What its machines cost a month that stays without them: reserved capacity, and dedicated hosts.
+    charged_anyway: float
 
     @property
     def today(self) -> int:

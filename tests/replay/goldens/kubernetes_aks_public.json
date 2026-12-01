@@ -40,6 +40,7 @@
       "quiet": 2
      }
     ],
+    "charged_anyway": 0,
     "cheaper_types": [],
     "cluster": {
      "account": "sub-one",

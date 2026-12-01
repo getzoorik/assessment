@@ -9,6 +9,7 @@
    {
     "all_day": [],
     "apps": [],
+    "charged_anyway": 146.0,
     "cheaper_types": [],
     "cluster": {
      "account": "sub-one",
@@ -210,7 +211,7 @@
     "items": [
      {
       "change": "no apps",
-      "dollars": 239.0,
+      "dollars": 93.0,
       "kind": "cluster-",
       "name": "cluster-idle",
       "place": {

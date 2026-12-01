@@ -6,7 +6,9 @@ from typing import FrozenSet, List, Mapping, Sequence, Set, Union
 from zoorik.cloud.aws import CLUSTER_TAG, EKS_TAG_KEYS, GROUP_TAG, POOL_TAGS, AwsCli, Ec2Instance, EksCluster
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.objects import Node
+from zoorik.kubernetes.aws_extras import hold_of
 from zoorik.kubernetes.collect import LIFECYCLES, priced_or_why
+from zoorik.kubernetes.model import CHARGED_ANYWAY
 from zoorik.kubernetes.unjoined import PoolMachine, had_time, without_node
 from zoorik.system.clock import Clock
 
@@ -41,14 +43,19 @@ class EksMachines:
     def unjoined(self, nodes: Sequence[Node]) -> Union[List[PoolMachine], str]:
         """Read those of this cluster alone that have none of nodes an hour or more after they started.
 
-        An Auto Scaling group's count only while in service: one in its warm pool has no node yet.
+        An Auto Scaling group's count only while in service: one in its warm pool has no node yet. One on reserved
+        capacity or a dedicated host is charged for without running, so it isn't there.
         """
         region, now = self._record.region, self._clock.now()
         try:
             instances = self._cli.pool_instances(region)
         except AssessmentError as error:
             return f"EC2 instances not readable for {region}: {error}"
-        own = [each for each in instances if clusters(each.tags or {}) == {self._record.name}]
+        own = [
+            each
+            for each in instances
+            if clusters(each.tags or {}) == {self._record.name} and hold_of(each) not in CHARGED_ANYWAY
+        ]
         found = without_node([pool_machine(each) for each in own if had_time(each.facts.launched, now)], nodes)
         grouped = {f"/{each.id}" for each in own if GROUP_TAG in (each.tags or {})}
         apart = [machine for machine in found if machine.id not in grouped]

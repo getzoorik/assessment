@@ -11,7 +11,7 @@ from tests.unit.test_quiet_times import WEB
 from zoorik.cloud.keys import AZURE
 from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.manual import fleet_rows
-from zoorik.kubernetes.model import JOBS_POOL, ClusterId, ClusterState, Machine, Pod, Rate, Workload
+from zoorik.kubernetes.model import JOBS_POOL, ClusterId, ClusterState, Hold, Machine, Pod, Rate, Workload
 from zoorik.kubernetes.placement import BUILD_LABEL, OS_LABEL
 from zoorik.kubernetes.shares import Freed
 from zoorik.kubernetes.steps import Pipeline, month
@@ -158,6 +158,11 @@ class StepTest(unittest.TestCase):
         today = self.three()
         pods = tuple(replace(pod, stays="it has no controller") if pod.node == "w2" else pod for pod in today.pods)
         self.assertEqual(names(packed(replace(today, pods=pods))), ["m1", "w2"])
+
+    def test_a_machine_that_is_charged_for_all_the_same_stays(self) -> None:
+        """W2 is on reserved capacity, so it takes the pods of the other two."""
+        today = self.three(machine("m1"), win("w1"), win("w2", hold=Hold.RESERVATION), win("w3"))
+        self.assertEqual(names(packed(today)), ["m1", "w2"])
 
     def test_a_pools_machines_that_are_not_packed_are_not_in_its_count(self) -> None:
         """Beside w1 to w3, which go to one, win has one machine with no price."""
