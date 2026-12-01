@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Callable, Dict, FrozenSet, Hashable, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
-from zoorik.cloud.keys import POOL_LABELS
 from zoorik.kubectl.objects import DO_NOT_SCHEDULE, Taint
 from zoorik.kubernetes.collect import TYPE_LABEL
 from zoorik.kubernetes.model import ONE_POOL, ClusterState, Machine, Pod, Rate, Resources
@@ -39,6 +38,7 @@ from zoorik.kubernetes.placement import (
     overheads,
     resources_fit,
     type_label,
+    zone_label,
 )
 from zoorik.kubernetes.steps import fleet_month, grows
 from zoorik.kubernetes.steps.packed import sides
@@ -162,23 +162,21 @@ def shared_labels(machines: Sequence[Machine]) -> Dict[str, str]:
 def zones_of(machines: Sequence[Machine], reads: FrozenSet[str]) -> Tuple[Zone, ...]:
     """Give a part's zones, each with the labels of a new machine there, for pods that read the labels reads.
 
-    A new machine has what the part's machines there all carry, less their names and their types' labels. It may have or
-    not what only some of them carry, a pool's name that only some machines of the part carry, a label that holds a
-    machine's name, and the labels of its type that pods read, but those that tell of a GPU, which it has not.
+    A new machine has the labels that all of the part's machines carry, and those of the zone that all of them there
+    carry, less the machines' names and their types' labels. It may have or not any other label of theirs, and the
+    labels of its type that pods read, but those that tell of a GPU, which it has not.
     """
     carried = {key for machine in machines for key in machine.labels}
-    pools = POOL_LABELS.intersection(carried - shared_labels(machines).keys())
-    types = {key for key in reads if type_label(key) and (key in carried or not gpu_label(key))}
+    types = {key for key in reads if type_label(key) and not gpu_label(key)}
     found = []
     for name in sorted({machine.zone for machine in machines}):
         here = [machine for machine in machines if machine.zone == name]
-        shared = shared_labels(here)
-        apart = {key for machine in here for key in machine.labels} - shared.keys()
+        located = {key: value for key, value in shared_labels(here).items() if zone_label(key)}
         named = {key for machine in here for key in name_labels(machine)}
-        unsure = frozenset({*apart, *pools, *types, *named} - NAME_LABELS)
-        own = {key for key in shared if key in NAME_LABELS or type_label(key)}
-        labels = {key: value for key, value in shared.items() if key not in unsure and key not in own}
-        found.append(Zone(name, labels, unsure))
+        shared = {**shared_labels(machines), **located}
+        own = {key for key in shared if key in named or key in NAME_LABELS or type_label(key)}
+        labels = {key: value for key, value in shared.items() if key not in own}
+        found.append(Zone(name, labels, frozenset({*carried, *types} - labels.keys() - NAME_LABELS)))
     return tuple(found)
 
 

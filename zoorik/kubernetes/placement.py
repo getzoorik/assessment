@@ -11,6 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import AbstractSet, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from zoorik.cloud.keys import TOPOLOGY_DOMAINS
 from zoorik.kubectl.objects import (
     DO_NOT_SCHEDULE,
     AffinityTerm,
@@ -55,6 +56,8 @@ GPU_LABELS = (
     "karpenter.azure.com/sku-gpu-name",
     "karpenter.azure.com/sku-gpu-manufacturer",
 )
+# What the names of the labels that say where a machine is start with, such as zone and zone-id.
+ZONE_NAMES = ("zone", "region")
 # Only these taint effects keep a pod off a machine; PreferNoSchedule is a preference.
 BLOCKING_EFFECTS = ("NoSchedule", "NoExecute")
 # The one field a node selector term's matchFields may name.
@@ -142,6 +145,12 @@ def type_label(key: str) -> bool:
 def gpu_label(key: str) -> bool:
     """Tell whether a label is one that only a machine with a GPU has."""
     return key.startswith(GPU_LABELS)
+
+
+def zone_label(key: str) -> bool:
+    """Tell whether a label says which zone or region a machine is in, the platform's way or a CSI driver's."""
+    domain, _, name = key.partition("/")
+    return domain.startswith(TOPOLOGY_DOMAINS) and name.startswith(ZONE_NAMES)
 
 
 def name_labels(machine: Machine) -> FrozenSet[str]:

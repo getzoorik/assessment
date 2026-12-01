@@ -454,32 +454,43 @@ class UnsureLabelTest(unittest.TestCase):
                 machines = [machine(f"m{rack}", labels={"example.test/rack": str(rack)}) for rack in (1, 2)]
                 self.assertEqual(month(moved_to(state([pool()], machines, pods), offer("S", 0.05, 2))), expected)
 
-    def test_each_zone_has_the_labels_its_machines_share(self) -> None:
-        """A label of one value is the zone's; names, the type's labels and what only some machines carry are not.
+    def test_a_new_machine_has_the_labels_all_of_its_part_carry_and_its_zones(self) -> None:
+        """It is unsure of the others: a hand-set label, a pool's, a rack, a type's that its machines or pods name.
 
-        A pool's name that only some of the part's machines carry is unsure in every zone.
+        A label of the platform's topology is the zone's when it tells a zone or a region.
         """
         type_key, pool_key = "karpenter.k8s.aws/instance-family", "karpenter.sh/nodepool"
-        own = {TYPE_LABEL: TYPE, type_key: "m5", "kubernetes.azure.com/sku-cpu": "4"}
+        disks, layer = "topology.disk.csi.azure.com/zone", "topology.k8s.aws/network-node-layer-1"
+        own = {TYPE_LABEL: TYPE, type_key: "m5", "env": "test"}
         machines = [
-            machine("m1", "zone-1", labels={**own, "team": "shop", "rack": "1", pool_key: "a"}),
-            machine("m2", "zone-1", labels={**own, "team": "shop", "rack": "2", pool_key: "a"}),
-            machine("m3", "zone-2", labels={"team": "pay", "ssd": "yes"}),
+            machine("m1", "zone-1", labels={**own, "team": "shop", "rack": "1", pool_key: "a", disks: "eastus-1"}),
+            machine("m2", "zone-1", labels={**own, "team": "shop", "rack": "2", pool_key: "a", disks: "eastus-1"}),
+            machine("m3", "zone-2", labels={"env": "test", "ssd": "yes", disks: "eastus-2", layer: "nn-1"}),
         ]
-        shared = {"kubernetes.io/os": "linux", ARCH_LABEL: "amd64"}
+        shared = {"kubernetes.io/os": "linux", ARCH_LABEL: "amd64", "env": "test"}
+        reads = frozenset({"karpenter.k8s.aws/instance-size", TYPE_LABEL, "kubernetes.azure.com/accelerator"})
+        unsure = frozenset({"team", "rack", "ssd", layer, pool_key, type_key, "karpenter.k8s.aws/instance-size"})
         self.assertEqual(
-            zones_of(machines, frozenset({type_key, TYPE_LABEL, "kubernetes.azure.com/accelerator"})),
+            zones_of(machines, reads),
             (
-                Zone(
-                    "zone-1", {**shared, ZONE_LABEL: "zone-1", "team": "shop"}, frozenset({"rack", pool_key, type_key})
-                ),
-                Zone(
-                    "zone-2",
-                    {**shared, ZONE_LABEL: "zone-2", "team": "pay", "ssd": "yes"},
-                    frozenset({pool_key, type_key}),
-                ),
+                Zone("zone-1", {**shared, ZONE_LABEL: "zone-1", disks: "eastus-1"}, unsure),
+                Zone("zone-2", {**shared, ZONE_LABEL: "zone-2", disks: "eastus-2"}, unsure),
             ),
         )
+
+    def test_a_label_set_by_hand_on_the_one_machine_of_a_zone_is_no_new_machines(self) -> None:
+        """One pool in two zones; only m0 carries the label that p0 asks for, so p0 and m0 stay: 219 + 146 = $365.
+
+        Without the rule two new machines, at 2 x 146 = $292, hold the pods, and p0's runs where the label isn't.
+        """
+        machines = on_b(2)
+        machines[0] = replace(machines[0], labels={**machines[0].labels, "disktype": "ssd"})
+        machines[1] = replace(machines[1], zone="zone-2", labels={**machines[1].labels, ZONE_LABEL: "zone-2"})
+        pods = one_each(2)
+        pods[0] = with_rules(pods[0], node_selector={"disktype": "ssd"})
+        after = moved_to(state([pool()], machines, pods), offer(TYPE_A, 0.2, 4, zones=("zone-1", "zone-2")))
+        self.assertEqual(month(after), 365)
+        self.assertEqual(on_types(after), {"p0": TYPE_B, "p1": TYPE_A})
 
     def test_a_label_that_holds_a_machines_name_is_not_another_machines(self) -> None:
         """Each machine is the only one of its zone, and a local volume driver's label holds its name.
