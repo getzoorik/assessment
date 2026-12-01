@@ -432,6 +432,25 @@ class OneBigPoolTest(unittest.TestCase):
                 self.assertEqual([(each.before, each.after) for each in results], [(657, 438), (438, expected)])
                 self.assertEqual(names(after), ["a1", "a2"] if machines else ["a1", "b1"])
 
+    def test_a_pod_that_an_earlier_step_moved_must_still_be_spread_as_it_must(self) -> None:
+        """M keeps q (1.8 cores), which needs web-1 and web-2 (1 each) there; k ($365) has web-3 (1) and big (3): $511.
+
+        S (2 cores, $73) and t ($146), which an earlier step removed, hold web-3 and big: $365. Web, spread over
+        machines, would be two on m, one on s and none on t. Web-2 may be there only when m is its node of today.
+        """
+        near = AffinityTerm(LabelSelector({"app": "web"}, ()), (), LabelSelector({"team": "one"}, ()), HOSTNAME, (), ())
+        machines = [machine("m"), machine("k", hourly=0.5, allocatable={"cpu": 8000, "memory": 32 * GIB, "pods": 110})]
+        removed = [machine("s", hourly=0.1, allocatable={"cpu": 2000, "memory": 8 * GIB, "pods": 110}), machine("t")]
+        for today, expected in (("old", 511), ("m", 365)):
+            with self.subTest(today):
+                q = placed(api_pod("q", 1800, affinity=(near,)), "m", stays=NAMESPACES_BY_LABEL)
+                webs = [web(name, node, cpu=1000) for name, node in (("web-1", "m"), ("web-2", today), ("web-3", "k"))]
+                webs[1] = replace(webs[1], node="m")
+                big = placed(api_pod("big", 3000), "k")
+                before = state([pool()], machines, [q, *webs, big])
+                after = OneBigPool([*machines, *removed]).apply(before)
+                self.assertEqual((month(before), month(after)), (511, expected))
+
     def test_a_packing_that_would_cost_more_is_not_applied(self) -> None:
         """Three pods of 2.5 cores on one machine of 8 at $161: three of 4 cores at $73, $137 a share, would cost $219.
 

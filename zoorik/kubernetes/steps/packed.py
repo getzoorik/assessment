@@ -2,8 +2,8 @@
 
 Spare machines packs each pool's pods onto its own machines. One big pool packs the pods of every open machine onto the
 open machines of the whole cluster, with those that an earlier step removed among them. A pod that may not move keeps
-its machine, and so does one that finds no other. A cluster with machines in System pools keeps at least one of them,
-which opens first.
+its machine, and so does one that finds no other; one that an earlier step moved must still be spread as it must be. A
+cluster with machines in System pools keeps at least one of them, which opens first.
 """
 
 from dataclasses import dataclass, replace
@@ -73,7 +73,7 @@ def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
             overheads=overhead,
         )
     )
-    if packing is None:
+    if packing is None or not packing.spread:
         return state
     left = (*among.others, *packing.machines)
     cheaper = fleet_month(left) < fleet_month(state.machines) and not grows(left, state.machines)

@@ -376,7 +376,8 @@ class PartSearch:
     def _pack(self, each: Try, base: Outcome) -> Optional[Outcome]:
         """Pack a try's pods onto its opened machines and new ones of its offer, as long as no uncounted cost grows.
 
-        A pod that finds no machine keeps the one it has in base. None when one grows, or it takes too many rounds.
+        A pod that finds no machine keeps the one it has in base. None when one grows, when a pod that stays would no
+        longer be spread as it must, or when it takes too many rounds.
         """
         self._packings += 1
         split, offer = each.split(), each.offer
@@ -395,7 +396,7 @@ class PartSearch:
         if packing is not None and not self._has_system((*split.closed, *packing.machines)):
             zone = next(zone for zone in self._search.zones if zone.name in offer.zones)
             packing = self._packed(replace(job, opened=(self._machine(offer, zone), *job.opened)), each.needed)
-        if packing is None:
+        if packing is None or not packing.spread:
             return None
         machines = (*split.closed, *packing.machines)
         if grows(machines, self._today):

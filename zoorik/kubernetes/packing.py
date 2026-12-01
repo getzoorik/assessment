@@ -59,6 +59,9 @@ class Packing:
     machines: Tuple[Machine, ...]
     where: Mapping[str, str]
     rounds: int
+    # Whether the pods that stay where an earlier step put them are still spread as they must be. Those that stay on
+    # their node of today run there whatever their spread.
+    spread: bool
 
 
 def largest_share(request: Resources, room: Resources) -> float:
@@ -157,7 +160,7 @@ def pack(job: Job) -> Optional[Packing]:
         attempt = Round(job, pods, stuck)
         found = attempt.run()
         if not found:
-            return Packing(attempt.machines(), attempt.where, rounds)
+            return Packing(attempt.machines(), attempt.where, rounds, attempt.spread)
         stuck += found
     return None
 
@@ -176,8 +179,9 @@ class Round:
         self._fixed = [*job.fixed, *(Placed(pod, job.homes[pod.key]) for pod in stuck)]
         self._opened = list(opened.values())
         self._opener = Opener(job.candidates, job.templates)
-        # Where each pod of the job is, once the round has placed them all.
+        # Once every pod is placed: where each of the job's is, and whether those that stay are spread as they must be.
         self.where = {pod.key: job.homes[pod.key].name for pod in stuck}
+        self.spread = True
 
     def run(self) -> List[Pod]:
         """Place every pod; give the pods that must stay on their machines instead, none when all are placed."""
@@ -190,6 +194,7 @@ class Round:
             found = self._place_all(board)
             if not found and len(self._opened) == before:
                 self.where.update((pod.key, board.where[pod.key]) for pod in self._pods)
+                self.spread = self._keeps_spread(board)
                 break
         return found
 
@@ -197,6 +202,11 @@ class Round:
         """Give the set: the machines in it from the start, and those that hold a pod."""
         used = {*self.where.values(), *(machine.name for machine in self._job.opened)}
         return tuple(machine for machine in self._opened if machine.name in used)
+
+    def _keeps_spread(self, board: Board) -> bool:
+        """Tell whether the pods that stay where an earlier step put them are spread as they must be."""
+        moved = (placed for placed in self._fixed if placed.machine.name != placed.pod.source.node)
+        return all(board.keeps_spread(placed) for placed in moved)
 
     def _board(self, machines: Sequence[Machine], waiting: AbstractSet[str]) -> Board:
         """Make a pass's board over machines and the cluster's others, with the pods that stay placed."""

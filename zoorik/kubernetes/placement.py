@@ -481,6 +481,10 @@ class Spread:
         value = labels.get(self.key)
         return value is not None and self.pods.get(value, 0) + self.own - self.lowest <= self.max_skew
 
+    def keeps(self, labels: Mapping[str, str]) -> bool:
+        """Tell whether a pod already counted on a machine with labels is within its maximum skew."""
+        return self.pods.get(labels[self.key], 0) - self.lowest <= self.max_skew
+
 
 @dataclass(frozen=True)
 class Affinity:
@@ -600,11 +604,12 @@ class Board:
 
     def rules(self, pod: Pod) -> Rules:
         """Work out the rules that count placed pods, as they stand now, for pod."""
-        constraints = [item for item in pod.source.spread if item.when_unsatisfiable == DO_NOT_SCHEDULE]
-        keys = tuple(sorted({item.topology_key for item in constraints}))
-        spreads = tuple(self._spread(pod.source, constraint, keys) for constraint in constraints)
         affinity = self._affinity(pod.source) if pod.source.affinity else None
-        return Rules(spreads, affinity, self._forbidden(pod.source))
+        return Rules(self._spread_rules(pod.source), affinity, self._forbidden(pod.source))
+
+    def keeps_spread(self, placed: Placed) -> bool:
+        """Tell whether a placed pod is spread as it must be, with every other pod that is placed."""
+        return all(spread.keeps(placed.machine.labels) for spread in self._spread_rules(placed.pod.source))
 
     def met(self, terms: Tuple[Term, ...]) -> AbstractSet[Tuple[str, str]]:
         """Give the domains, each with its topology key, where a placed pod matches every one of terms."""
@@ -664,6 +669,12 @@ class Board:
             machines = [machine for machine in self._universe.values() if accepts(machine)]
             self._eligible[key] = Eligible(accepts, machines)
         return key, self._eligible[key].machines
+
+    def _spread_rules(self, pod: ApiPod) -> Tuple[Spread, ...]:
+        """Give each of pod's DoNotSchedule constraints as it stands."""
+        constraints = [item for item in pod.spread if item.when_unsatisfiable == DO_NOT_SCHEDULE]
+        keys = tuple(sorted({item.topology_key for item in constraints}))
+        return tuple(self._spread(pod, constraint, keys) for constraint in constraints)
 
     def _spread(self, pod: ApiPod, constraint: SpreadConstraint, keys: Tuple[str, ...]) -> Spread:
         """Give one DoNotSchedule constraint's counts for pod, counting them from the placed pods the first time."""

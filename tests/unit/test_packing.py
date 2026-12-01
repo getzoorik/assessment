@@ -176,6 +176,21 @@ class PackTest(unittest.TestCase):
         webs = {"web-1": "new/1", "web-2": "new/2", "web-3": "new/3", "web-4": "new/1"}
         self.assertEqual(where(found), {**webs, "app-1": "new/2", "app-2": "new/1"})
 
+    def test_a_pod_that_an_earlier_step_moved_must_still_be_spread_as_it_must(self) -> None:
+        """Web-9, spread over machines, goes on new/1; the others stay on m1: 3 - 1 is over the skew of 1, 2 - 1 isn't.
+
+        Where m1 is their node of today they run there, whatever their spread is.
+        """
+        over = SpreadConstraint(1, HOSTNAME, "DoNotSchedule", LabelSelector({"app": "web"}, ()), None, None, None, ())
+        for number, today, expected in ((3, "old", False), (2, "old", True), (3, "m1", True)):
+            with self.subTest(number=number, today=today):
+                m1, m2, moving = machine("m1"), machine("m2"), app("web-9", "m2", spread=(over,))
+                webs = [app(f"web-{n}", today, spread=(over,)) for n in range(number)]
+                fixed = tuple(Placed(replace(pod, node="m1"), m1) for pod in webs)
+                new = (machine("new"),)
+                found = packed([moving], [m2], fixed=fixed, others=(m1,), candidates=(), templates=new)
+                self.assertEqual((where(found), found.spread), ({"web-9": "new/1"}, expected))
+
     def test_a_packing_of_more_than_the_most_rounds_gives_none(self) -> None:
         """Big stays after the first round, so the packing takes two: with one at the most there is none."""
         machines = [machine("m1"), machine("m2", allocatable={**ROOM, "cpu": 6000})]

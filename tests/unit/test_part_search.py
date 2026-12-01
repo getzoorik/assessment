@@ -702,6 +702,18 @@ class MixTest(unittest.TestCase):
         after = moved_to(before, offer("x", 0.2, 4), offer("y", 0.11, 2), offer("z", 0.06, 1))
         self.assertEqual((month(before), month(after)), (1095, 562))
 
+    def test_a_mix_leaves_the_pods_that_keep_their_machine_spread_as_they_must_be(self) -> None:
+        """Five pods of 1.1 cores on five D4s v5, $730. Two x (4 cores, $146) hold three and two of them, $292.
+
+        One y of 2 cores at $0.08 for each of the last two gives 146 + 116.8, $263. Spread over machines, web may not be
+        three on a machine beside two that hold one: it stays on the two x.
+        """
+        for spread, expected in (((), 263), ((spread_over(HOSTNAME),), 292)):
+            with self.subTest(spread):
+                before = state([pool()], on_b(5), one_each(5, 1100, labels={"app": "web"}, spread=spread))
+                after = moved_to(before, offer("x", 0.2, 4), offer("y", 0.08, 2))
+                self.assertEqual(month(after), expected)
+
     def test_in_a_mix_a_pods_home_is_its_machine_of_the_base(self) -> None:
         """By then the pods are on three new D4s v5, $438: the mix moves those of the last two to a D8s v5, $409.
 
