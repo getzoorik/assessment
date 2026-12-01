@@ -3,6 +3,7 @@
 import os
 import signal
 import stat
+import subprocess
 import sys
 import unittest
 from typing import List
@@ -62,6 +63,16 @@ class RuntimeTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(runtime.temp_root))
         self.assertIs(runtime.exit_now, os._exit)
         self.assertIs(runtime.install_stop, install_stop)
+
+    def test_a_letter_the_outputs_encoding_lacks_is_written_as_a_question_mark(self) -> None:
+        """A directory's name with a letter outside cp1252, which is what a pipe takes on Windows, stops no run."""
+        code = (
+            "import os; from zoorik.system.runtime import real_runtime; runtime = real_runtime(None); "
+            "os.rmdir(runtime.temp_root); runtime.console.line('caf\\xe9 \\u6771')"
+        )
+        environ = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+        done = subprocess.run([sys.executable, "-B", "-c", code], env=environ, stdout=subprocess.PIPE, check=True)
+        self.assertEqual(done.stdout.split(), [b"caf\xe9", b"?"])
 
     @unittest.skipUnless(os.name == "posix", "file modes are POSIX")
     def test_the_temp_root_is_the_users_alone(self) -> None:

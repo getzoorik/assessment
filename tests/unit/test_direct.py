@@ -49,7 +49,7 @@ from zoorik.system.process import Completed
 # One minute: a sample at the start, one at 30 s and one at 60 s, as many as the small cluster has.
 WINDOW = SampleWindow(1)
 UNAVAILABLE = "Error from server (ServiceUnavailable): the server is currently unable to handle the request\n"
-UNAVAILABLE_REASON = "from server (ServiceUnavailable): the server is currently unable to handle the request"
+UNAVAILABLE_REASON = '"from server (ServiceUnavailable): the server is currently unable to handle the request"'
 METRICS_NOT_FOUND = (
     "Error from server (NotFound): the server could not find the requested resource (get pods.metrics.k8s.io)\n"
 )
@@ -285,7 +285,7 @@ class FailureTest(CloudTestCase):
             ("failed to connect to MSI endpoint", "Cloud Shell sign-in issue; run az login, then run this again"),
             (
                 'error: the server doesn\'t have a resource type "csinodes"',
-                "the server doesn't have a resource type ...",
+                '"the server doesn\'t have a resource type ..."',
             ),
         ]
         for text, reason in cases:

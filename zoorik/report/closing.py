@@ -8,7 +8,7 @@ spot price, each VM without a saving, the mounts of a VM in the saving that stay
 either part couldn't read.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Sequence, Tuple, Union
 
 from zoorik import CONTACT
@@ -60,7 +60,10 @@ def left_out(
     elsewhere: Sequence[OtherDirectory],
     names: Names,
 ) -> List[LeftOut]:
-    """Give the rows of "Not in the saving yet": the clouds, the scopes, the clusters, then the VMs."""
+    """Give the rows of "Not in the saving yet": the clouds, the scopes, the clusters, then the VMs.
+
+    Under --anonymize the names in their reasons are hidden, what a program printed with them.
+    """
     rows = [LeftOut(cloud.cloud, "", cloud.reason) for cloud in clouds]
     rows += [
         LeftOut("Azure", "another directory", f"{count(len(other.subscriptions), 'subscription')} not read: {OTHER}")
@@ -86,7 +89,7 @@ def left_out(
         LeftOut(names.name(Kind.VM, vm.name), names.account(vm.cloud, vm.account, disks.subscriptions), vm.reason)
         for vm in disks.not_assessed
     ]
-    return rows
+    return [replace(row, why=names.text(row.why)) for row in rows]
 
 
 def scope_row(cloud: str, name: str, why: str, names: Names) -> LeftOut:

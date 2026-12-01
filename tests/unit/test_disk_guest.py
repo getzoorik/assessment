@@ -69,15 +69,16 @@ class ParseTest(unittest.TestCase):
     def test_the_output_gives_the_kernel_btrfs_each_disks_mount_points_and_each_mounts_used_bytes(self) -> None:
         """The escapes lsblk writes are read; a LUN that isn't a number and a used figure that isn't are passed over."""
         lines = ["S", "K 5.15.0-1057-azure", "B loaded", "L 0  /data /data/more ", "L x  /odd "]
-        lines += ["V vol-01  /srv\\x20files ", "D 1073741824 /", "D 2147483648 /srv files", "D n/a /bad", "E"]
+        lines += ["V vol-01  /srv\\x20files ", "V vol-02  /caf\\xc3\\xa9\\x20one ", "D 1073741824 /"]
+        lines += ["D 2147483648 /srv files", "D 3221225472 /caf\u00e9 one", "D n/a /bad", "E"]
         self.assertEqual(
             parse("\r\n".join(lines) + "\r\n"),
             Printed(
                 kernel="5.15.0-1057-azure",
                 btrfs="loaded",
                 luns={0: ("/data", "/data/more")},
-                volumes={"vol-01": ("/srv files",)},
-                mounts={"/": GIB, "/srv files": 2 * GIB},
+                volumes={"vol-01": ("/srv files",), "vol-02": ("/caf\u00e9 one",)},
+                mounts={"/": GIB, "/srv files": 2 * GIB, "/caf\u00e9 one": 3 * GIB},
             ),
         )
 
@@ -139,6 +140,11 @@ class QuestionTest(unittest.TestCase):
         self.assertEqual(lines[1:], ["    three: c-0, c-1", "    two: b-0, b-1, b-2 and 5 more"])
         many = [vm(f"vm-{index:02}", f"group-{index:02}") for index in range(22)]
         self.assertEqual(listing(many, "region", lambda item: item.account)[-1], "    and 2 more in 2 other regions")
+
+    def test_a_names_control_characters_are_spaces_in_the_question(self) -> None:
+        """A Name tag may hold any character, and none may hide the command the question shows or ask another one."""
+        lines = listing([vm("a\x1b[1Ab\nRead? [y/N]", "one\rtwo")], "region", lambda item: item.account)
+        self.assertEqual(lines, ["    one two: a [1Ab Read? [y/N]"])
 
     def test_the_estimate_is_45_seconds_for_each_8_vms(self) -> None:
         """Up to 8 VMs take about a minute; 100 take 13 rounds of 45 s, about 10 minutes."""

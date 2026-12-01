@@ -176,7 +176,7 @@ def aks_list(*records: Json) -> Call:
 def credentials(name: str, group: str = GROUP) -> Call:
     """Make az aks get-credentials writing a cluster's kubeconfig in the run's temporary folder."""
     path = kubeconfig("aks", SUB, group, name)
-    args = ["aks", "get-credentials", "--subscription", SUB, "--resource-group", group, "--name", name]
+    args = ["aks", "get-credentials", "--subscription", SUB, f"--resource-group={group}", "--name", name]
     return call(["az", *args, "--file", path, "--overwrite-existing", *AZURE.output])
 
 

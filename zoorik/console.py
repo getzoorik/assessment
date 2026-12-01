@@ -1,6 +1,7 @@
 """The run's terminal: whole lines from any thread, one shared status line, and lines held during a question."""
 
 import os
+import re
 import threading
 from contextlib import contextmanager
 from functools import partial
@@ -10,8 +11,16 @@ STATUS_SEPARATOR = " · "
 # The part name the run's own lines carry; the parts are named in capitals, such as Kubernetes and Disks.
 RUN = "run"
 
+# The characters that move a terminal's cursor, colour its text or end its line.
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
 # Progress of a read, for the status line: done and total.
 Progress = Callable[[int, int], None]
+
+
+def printable(text: str) -> str:
+    """Write text with a space for each of its control characters: a name may hold any, to rewrite what is shown."""
+    return CONTROL.sub(" ", text)
 
 
 class Console:
@@ -98,7 +107,7 @@ class Console:
 
     def _emit(self, part: str, text: str) -> None:
         """Write one line; the lock is held. The part isn't printed: a test's console overrides this to keep it."""
-        self._out.write(text + "\n")
+        self._out.write(printable(text) + "\n")
         self._out.flush()
 
     def _draw_status(self) -> None:

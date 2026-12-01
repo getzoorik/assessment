@@ -71,7 +71,7 @@ DEFAULT_WINDOW = SampleWindow(DEFAULT_SAMPLE_MINUTES)
 # One minute takes three samples, as many as the small cluster has.
 SHORT_WINDOW = SampleWindow(1)
 UNAVAILABLE = "Error from server (ServiceUnavailable): the server is currently unable to handle the request"
-UNAVAILABLE_REASON = "from server (ServiceUnavailable): the server is currently unable to handle the request"
+UNAVAILABLE_REASON = '"from server (ServiceUnavailable): the server is currently unable to handle the request"'
 ACCESS_DENIED = f"access denied (it needs cluster-wide read access; {DOCS})"
 FORBIDDEN_REASON = f"cannot list nodes: {ACCESS_DENIED}"
 NO_METRICS = Usage({}, "metrics-server is not installed")
@@ -203,7 +203,7 @@ class InvokeReadTest(InvokeTestCase):
         """The script keeps an error's first 300 bytes, so half a character may end it: here, the first byte of two."""
         text = invoke_text(SMALL, {AUTOSCALERS.name: "error: no caf\udcc3"})
         read = self.invoke(invoke_logs(text))
-        self.assertEqual(read.scaling, Scaling((), f"cannot list {AUTOSCALERS.resource}: no caf\ufffd"))
+        self.assertEqual(read.scaling, Scaling((), f'cannot list {AUTOSCALERS.resource}: "no caf\ufffd"'))
         self.assertEqual(len(read.pods), 8)
 
     def test_a_missing_section_is_unexpected(self) -> None:
@@ -445,7 +445,7 @@ class ScriptTest(InvokeTestCase):
         """Byte 300, the last the script keeps, is the first of the last character's two."""
         self.run_in_folder(SMALL, SHORT_WINDOW, {AUTOSCALERS.name: "error: " + "x" * 292 + "\u00e9"})
         read = self.invoke(self.logs, SHORT_WINDOW)
-        self.assertEqual(read.scaling, Scaling((), f"cannot list {AUTOSCALERS.resource}: {'x' * REASON_LENGTH}"))
+        self.assertEqual(read.scaling, Scaling((), f'cannot list {AUTOSCALERS.resource}: "{"x" * REASON_LENGTH}"'))
         self.assertEqual(len(read.pods), 8)
 
     def test_a_large_cluster_through_the_script_stays_under_the_limit(self) -> None:
