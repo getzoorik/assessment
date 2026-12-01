@@ -22,9 +22,9 @@ Rank = Tuple[int, Fraction, str]
 
 
 def per_share(machine: Machine, room: Resources, demand: Resources) -> Rank:
-    """Rank a machine by its month over the smaller of its room's shares of the pods' CPU and memory demand."""
+    """Rank a machine by its month over the share of the pods' demand it has room for: CPU's or memory's, up to all."""
     shares = [Fraction(room.get(key, 0), demand[key]) for key in (CPU, MEMORY) if demand.get(key, 0) > 0]
-    smallest = min(shares, default=Fraction(1))
+    smallest = min([Fraction(1), *shares])
     if smallest <= 0:
         return (1, Fraction(0), machine.name)
     return (0, Fraction(fleet_month([machine])) / smallest, machine.name)

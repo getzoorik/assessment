@@ -98,6 +98,21 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual(shares, {("a", 3120, 5696 * MEBIBYTE, 142), ("b", 1560, 13088 * MEBIBYTE, 150)})
 
 
+def large(name: str) -> Machine:
+    """Make a machine of 8 cores at $0.30, $219 a month."""
+    return machine(name, hourly=0.3, machine_type="large", allocatable={"cpu": 8000, "memory": 16 * GIB, "pods": 110})
+
+
+class OrderTest(unittest.TestCase):
+    """The machine that opens first."""
+
+    def test_room_for_more_than_the_pods_ask_for_is_worth_nothing(self) -> None:
+        """One pod of 2 cores: 4 cores at $146 open before 8 at $219, which cost less a core: $365 to $146."""
+        before = state([pool()], [large("large"), machine("m")], [placed(api_pod("p", 2000), "large")])
+        after = SpareMachines().apply(before)
+        self.assertEqual((month(before), month(after)), (365, 146))
+
+
 class FitAndPinningTest(unittest.TestCase):
     """What keeps a machine: resources a pod needs, attach limits, and pods that stay on their node."""
 
