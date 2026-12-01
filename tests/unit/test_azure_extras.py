@@ -171,6 +171,15 @@ class NewDiskTest(unittest.TestCase):
         found = read(nodes, {"aks-0": OsDisk("StandardSSD_LRS", 128, False, True), "aks-1": PREMIUM})
         self.assertEqual(found.new(APPS, TYPES[TYPE.lower()]), Extra(21.68))
 
+    def test_a_kind_of_disk_with_no_list_price_leaves_no_new_machine(self) -> None:
+        """One machine with a Premium SSD, P10 $21.68, and one with a zone-redundant one, which isn't listed here.
+
+        A new machine may have the second, and nothing says what that costs.
+        """
+        nodes = [aks_node("aks-0"), aks_node("aks-1")]
+        found = read(nodes, {"aks-0": PREMIUM, "aks-1": OsDisk("Premium_ZRS", 128, False, True)})
+        self.assertIsNone(found.new(APPS, TYPES[TYPE.lower()]))
+
     def test_a_type_that_takes_premium_disks_has_one_where_the_pools_types_take_none(self) -> None:
         """D4 v5 takes no premium disk, so AKS gave it a Standard SSD, E10; a D4s v5 may get a P10, a D4 v5 doesn't.
 
@@ -181,6 +190,11 @@ class NewDiskTest(unittest.TestCase):
         self.assertEqual(new(standard, TYPE, 4, TYPE, D4), {TYPE: Extra(9.6), D4: Extra(9.6)})
         both = read([aks_node("aks-0"), aks_node("aks-1", D4)], {"aks-0": standard, "aks-1": standard})
         self.assertEqual(both.new(APPS, TYPES[TYPE.lower()]), Extra(9.6))
+
+    def test_a_type_not_listed_may_take_no_premium_disks(self) -> None:
+        """Nothing says why its machine has a Standard SSD, E10, so a D4s v5 in its pool may get a P10."""
+        standard = OsDisk("StandardSSD_LRS", 128, False, True)
+        self.assertEqual(new(standard, "Standard_D4s_v7", 4, TYPE), {TYPE: Extra(21.68)})
 
     def test_a_pool_with_no_known_disk_has_akss_default_and_it_is_uncounted(self) -> None:
         """4 vCPUs 128 GB, P10, and 8 vCPUs 256 GB, P15: one disk more than the run can price today's at."""
