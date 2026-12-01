@@ -459,7 +459,7 @@ class MetricSeries:
 
 @dataclass(frozen=True)
 class ResourceMetrics:
-    """What Azure Monitor gave of one resource, and the code of the failure where it couldn't give a metric."""
+    """What Azure Monitor gave of one resource, and the code of the failure, or the reason, where it gave no metric."""
 
     series: Tuple[MetricSeries, ...]
     error: str
@@ -800,7 +800,10 @@ class AzureCli:
         return message.split(STDOUT_MARK, 1)[1].split(STDERR_MARK, 1)[0]
 
     def metric_batch(self, batch: MetricBatch, window: Window) -> Dict[str, ResourceMetrics]:
-        """Read metrics of several resources over the window, and give each one's by its id in lowercase."""
+        """Read metrics of several resources over the window, and give each one's by its id in lowercase.
+
+        One whose answer can't be read gives the reason.
+        """
         query = {
             "api-version": METRICS_API,
             "metricnamespace": batch.namespace,
@@ -818,7 +821,9 @@ class AzureCli:
         body = json.dumps({"resourceids": list(batch.resources)})
         argv = ["az", "rest", "--method", "post", "--resource", f"https://{host}", "--url", url, "--body", body]
         values = Record(self._cli.read(argv), "Azure Monitor").records("values")
-        return {value.text("resourceid").lower(): _resource_metrics(value, batch.dimension) for value in values}
+        answers = listed(values, lambda value: (value.text("resourceid"), _resource_metrics(value, batch.dimension)))
+        failed = ((row.record.known_text("resourceid"), ResourceMetrics((), row.reason)) for row in answers.unreadable)
+        return {resource.lower(): metrics for resource, metrics in (*failed, *answers.read)}
 
     def cost_rows(self, subscription: str, days: Window) -> List[AzureCost]:
         """Read what the subscription's machines and disks used over whole days, and what is paid for it.

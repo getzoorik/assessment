@@ -506,7 +506,7 @@ class AwsCli:
             answer = Record(self._cli.read([*argv, "--region", region]), "aws cloudwatch get-metric-data")
             results: Dict[str, List[Record]] = {}
             for result in answer.records("MetricDataResults"):
-                results.setdefault(result.text("Id"), []).append(result)
+                results.setdefault(result.known_text("Id"), []).append(result)
             found += [_maxima(results.get(f"m{index}", [])) for index in range(len(queries))]
         return found
 
@@ -653,10 +653,13 @@ def _maxima(results: Sequence[Record]) -> Maxima:
     """Read one series' results, one for each page that holds some of its periods; with no result, it wasn't read."""
     hours: Dict[str, float] = {}
     for result in results:
-        status = result.text("StatusCode")
+        try:
+            status, figures = result.text("StatusCode"), zip(result.texts("Timestamps"), result.numbers("Values"))
+        except UnexpectedResponse as error:
+            return error
         if status in SERIES_FAILED:
             return CommandFailed(f"CloudWatch gave no figures ({status})")
-        hours.update(zip(result.texts("Timestamps"), result.numbers("Values")))
+        hours.update(figures)
     return hours if results else CommandFailed("CloudWatch gave no figures")
 
 

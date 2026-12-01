@@ -770,6 +770,16 @@ class MetricsAndPricesTest(CloudTestCase):
         self.assertEqual(str(missing), "CloudWatch gave no figures")
         self.assertEqual(good, {self.HOURS[0]: 1.0})
 
+    def test_a_series_whose_result_cannot_be_read_gives_only_its_own_reason(self) -> None:
+        """Its figures are no list; the second is read, and what says no id is nobody's."""
+        series = [CloudWatchSeries("AWS/EBS", name, (("VolumeId", "vol-one"),)) for name in ("a", "b")]
+        odd, nobody = {**self.result("m0", 1.0), "Values": None}, {**self.result("", 1.0), "Id": None}
+        failed, good = self.maxima(series, odd, nobody, self.result("m1", 2.0))
+        self.assertIsInstance(failed, UnexpectedResponse)
+        path = "aws cloudwatch get-metric-data.MetricDataResults[0].Values"
+        self.assertEqual(str(failed), f"unexpected answer: {path} is missing")
+        self.assertEqual(good, {self.HOURS[0]: 2.0})
+
     def split(self, series: Sequence[CloudWatchSeries]) -> List[List[str]]:
         """Give the commands that read series, whose answers don't come."""
         cli = mock.Mock(read=mock.Mock(return_value={"MetricDataResults": []}))

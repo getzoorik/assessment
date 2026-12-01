@@ -953,6 +953,21 @@ class MonitorTest(CloudTestCase):
         found = cli.metric_batch(self.BATCH, self.WINDOW)
         self.assertEqual(found, {VM_ID.lower(): ResourceMetrics((), "InternalError")})
 
+    def test_a_resource_whose_answer_cannot_be_read_gives_only_its_own_reason(self) -> None:
+        """One metric of the first has no name; the second is read, and what says no id is nobody's."""
+        good: Dict[str, object] = {"name": {"value": "Percentage CPU"}}
+        values = [
+            {"resourceid": VM_ID, "value": [good, {"timeseries": []}]},
+            {"resourceid": "/vms/two", "value": [good]},
+            {"value": [good]},
+        ]
+        found = self.cli(answer(self.argv(), {"values": values})).metric_batch(self.BATCH, self.WINDOW)
+        reason = "its record can't be read: value[1].name is missing"
+        self.assertEqual(
+            {name: found[name] for name in (VM_ID.lower(), "/vms/two")},
+            {VM_ID.lower(): ResourceMetrics((), reason), "/vms/two": ResourceMetrics((), "")},
+        )
+
     def test_metrics_with_no_dimension_ask_for_none(self) -> None:
         """Nothing splits them, so no filter and no number of series is asked."""
         cli = self.cli(answer(self.argv(dimension=""), {"values": []}))
