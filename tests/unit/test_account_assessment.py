@@ -1,8 +1,9 @@
 """The account part of the run: what it reads, and the rows it gives, on made-up accounts."""
 
 import io
+import threading
 from dataclasses import replace
-from typing import AbstractSet, List, Sequence, cast
+from typing import AbstractSet, List, Sequence, Set, cast
 
 from tests.replay.bills import DAYS
 from tests.replay.disks import instance_type, skus, vm_size
@@ -35,10 +36,11 @@ from zoorik.account.machines import CloudMachines
 from zoorik.account.model import AccountEstate, Held
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli
+from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
-from zoorik.console import Console
-from zoorik.metrics.model import Average, Load, UseMetrics, metric_window
+from zoorik.console import Console, Progress
+from zoorik.metrics.model import Average, Hourly, Load, MachineUse, MetricKey, UseMetrics, metric_window
 from zoorik.pricing.machines import AllDay, Committed, System
 from zoorik.savings import Saving
 
@@ -71,6 +73,32 @@ def aws_cloud(found: AccountEstate, uses: UseMetrics = NOTHING) -> AccountCloud:
     """Make an AWS account that holds found, with us-east-1's disk prices."""
     disks = CloudDisks(EbsPrices(), AwsDiskTypes(), uses)
     return AccountCloud(AWS, Inventory(found), "regions", disks, machines_of(uses))
+
+
+class Together(VmUses):
+    """Metrics whose first read of a VM and whose first read of a disk wait for each other."""
+
+    def __init__(self, both: threading.Barrier) -> None:
+        """Wait at both."""
+        super().__init__({"one": use(28.0, 22.5)})
+        self._both = both
+        self._begun: Set[str] = set()
+
+    def _wait(self, kind: str) -> None:
+        """Wait for the other kind, the first time."""
+        if kind not in self._begun:
+            self._begun.add(kind)
+            self._both.wait()
+
+    def machine(self, vm: MetricKey, window: Window) -> MachineUse:
+        """Wait for a disk's, then give what the VM did."""
+        self._wait("VM")
+        return super().machine(vm, window)
+
+    def disk(self, disk: str, vm: MetricKey, lun: int, window: Window) -> Hourly:
+        """Wait for a VM's, then give the disk's hours."""
+        self._wait("disk")
+        return super().disk(disk, vm, lun, window)
 
 
 class AccountAssessmentTest(CloudTestCase):
@@ -214,6 +242,33 @@ class AccountAssessmentTest(CloudTestCase):
         found = AccountAssessment([cloud], WINDOW, console.part("Account")).read()
         self.assertEqual((found.estates, inventory.windows), ((estate(),), [WINDOW]))
         self.assertIn("Account 1/1 VM size lists", out.getvalue())
+
+    def test_both_clouds_are_read_side_by_side(self) -> None:
+        """And what they hold keeps the clouds' order."""
+        both = threading.Barrier(2, timeout=10)
+
+        class Waits(Inventory):
+            """A cloud that is read when the other one is."""
+
+            def read(self, window: Window, progress: Progress) -> AccountEstate:
+                """Wait for the other cloud, then give the estate."""
+                both.wait()
+                return super().read(window, progress)
+
+        azure, aws = estate(disk("a", P10, EASTUS)), estate(disk("b", GP3, VIRGINIA))
+        clouds = [
+            replace(azure_cloud(azure), inventory=Waits(azure)),
+            replace(aws_cloud(aws), inventory=Waits(aws)),
+        ]
+        found = AccountAssessment(clouds, WINDOW, CapturingConsole().part("Account")).read()
+        self.assertEqual(found.estates, (azure, aws))
+
+    def test_the_vms_and_the_disks_are_counted_side_by_side(self) -> None:
+        """The VM's metrics and the disk's are asked for before either is there."""
+        account = estate(disk("a", spec("gp2", 500), VIRGINIA), machines=(machine("one", "large", place=VIRGINIA),))
+        uses = Together(threading.Barrier(2, timeout=10))
+        rows = self.assessed([aws_cloud(account, uses)])
+        self.assertEqual([len(rows[each].items) for each in (1, 4)], [1, 1])
 
     def test_azures_disks_from_its_records(self) -> None:
         """One of two unattached P10s counts, $19.71, as one is uploaded to.

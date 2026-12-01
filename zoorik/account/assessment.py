@@ -1,6 +1,7 @@
 """The account part of the run: each cloud's disks and VMs, read beside the other parts, and what they can save."""
 
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import AbstractSet, Iterable, Sequence, Tuple
 
 from zoorik.account.aws_disk_types import AwsDiskTypes
@@ -31,6 +32,7 @@ from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.machines import AllDay, MachinePrices
 from zoorik.savings import Saving
+from zoorik.system.workers import side_by_side
 
 
 @dataclass(frozen=True)
@@ -98,14 +100,29 @@ class AccountAssessment:
 
     def read(self) -> AccountRead:
         """Read every cloud's disks and VMs."""
-        reads = [(cloud.inventory, self._console.progress(cloud.reads)) for cloud in self._clouds]
-        return AccountRead(tuple(inventory.read(self._window, progress) for inventory, progress in reads))
+        reads = ((cloud.inventory.read, self._console.progress(cloud.reads)) for cloud in self._clouds)
+        return AccountRead(side_by_side(*(partial(read, self._window, progress) for read, progress in reads)))
 
     def count(self, account: AccountRead, taken: AbstractSet[str], pooled_vms: AbstractSet[str]) -> AccountRows:
         """Give what the customer can save on what was read, but for a commitment.
 
         The disks in taken are saved on elsewhere, in pools of the VMs in pooled_vms, both by their ids.
         """
+        (scheduled, machines, all_day), disks = side_by_side(
+            lambda: self._on_machines(account, pooled_vms), lambda: tuple(self._on_disks(account, taken))
+        )
+        return AccountRows(scheduled, disks, machines, all_day)
+
+    def commitment(self, account: AccountRead, all_day: Sequence[AllDay], bills: Bills) -> Saving:
+        """Give what a 1-year commitment saves on the machines of all_day, beyond what the bills' commitments pay."""
+        unread = [text for estate in account.estates for text in estate.machines_unread]
+        clouds = {cloud.key: cloud.machines for cloud in self._clouds}
+        return lacking(unread, one_year(all_day, clouds, bills, self._console))
+
+    def _on_machines(
+        self, account: AccountRead, pooled_vms: AbstractSet[str]
+    ) -> Tuple[Saving, Tuple[Saving, ...], Tuple[AllDay, ...]]:
+        """Give the VMs' row of nights and weekends, their other rows, and those that run all day."""
         machines = [machine for estate in account.estates for machine in estate.machines]
         clouds = {cloud.key: cloud.machines for cloud in self._clouds}
         unread = [text for estate in account.estates for text in estate.machines_unread]
@@ -115,18 +132,8 @@ class AccountAssessment:
         every = [disk for estate in account.estates for disk in estate.disks]
         loads = DiskLoads(disks, every, self._window)
         cheaper, on_arm, after = CheaperMachines(clouds, loads, pooled_vms, self._console).savings(machines, fleet)
-        return AccountRows(
-            scheduled=lacking(unread, scheduled_machines(after)),
-            disks=tuple(self._on_disks(account, taken)),
-            machines=tuple(lacking(unread, row) for row in (stopped, cheaper, on_arm)),
-            all_day=tuple(always_on(after)),
-        )
-
-    def commitment(self, account: AccountRead, all_day: Sequence[AllDay], bills: Bills) -> Saving:
-        """Give what a 1-year commitment saves on the machines of all_day, beyond what the bills' commitments pay."""
-        unread = [text for estate in account.estates for text in estate.machines_unread]
-        clouds = {cloud.key: cloud.machines for cloud in self._clouds}
-        return lacking(unread, one_year(all_day, clouds, bills, self._console))
+        rows = tuple(lacking(unread, row) for row in (stopped, cheaper, on_arm))
+        return lacking(unread, scheduled_machines(after)), rows, tuple(always_on(after))
 
     def _on_disks(self, account: AccountRead, taken: AbstractSet[str]) -> Iterable[Saving]:
         """Give what can be saved on the disks."""

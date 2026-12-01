@@ -391,7 +391,7 @@ def azure_parts(cli: AzureCli, scope: AzureScope, readers: Readers, runtime: Run
         account=azure_account(cli, scope, disks, machines, use),
         bills=AzureBills(cli, machines, disks),
         # An AKS cluster's Ingresses share a load balancer by themselves.
-        resources=lambda _clusters, _window, part: Resources((), unused.read(part.progress(UNUSED))),
+        resources=lambda _clusters, _window, part: Resources((), unused.read(part.progress(f"{cli.cloud} {UNUSED}"))),
     )
 
 
@@ -405,7 +405,7 @@ def aws_parts(cli: AwsCli, scope: AwsScope, readers: Readers, runtime: Runtime) 
         """Read the load balancers first: those that are to be shared are not unused."""
         shared = balancers.shared(with_apps, part.progress(BALANCERS))
         unused = AwsUnused(cli, AwsUnusedPrices(listed), scope, window, shared.taken)
-        return Resources(shared.savings, unused.read(part.progress(UNUSED)))
+        return Resources(shared.savings, unused.read(part.progress(f"{cli.cloud} {UNUSED}")))
 
     return CloudParts(
         clusters=aws_clusters(cli, scope, prices, readers, clock),
@@ -437,14 +437,19 @@ def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runti
     disks = DisksAssessment([cloud.disks for cloud in clouds], measured, runtime.prompt, console.part(DISKS))
     part = console.part(ACCOUNT)
     account = AccountAssessment([cloud.account for cloud in clouds], measured, part)
-    clusters, pools, estate = side_by_side(kubernetes.run, disks.run, account.read)
+
+    def clusters_and_resources() -> Tuple[KubernetesResult, Tuple[Resources, ...]]:
+        """Read the clusters, then the resources: only the clusters with apps may share load balancers."""
+        found = kubernetes.run()
+        return found, read_resources(clouds, found, measured, part)
+
+    (clusters, resources), pools, estate = side_by_side(clusters_and_resources, disks.run, account.read)
     nodes = cluster_machines(clusters, pools, estate)
     pools, estate = pools.without(nodes), estate.without(nodes)
     readers = {cloud.account.key: cloud.bills for cloud in clouds}
-    rows, bills, resources = side_by_side(
+    rows, bills = side_by_side(
         lambda: account.count(estate, pools.taken, pools.pooled_vms),
         lambda: read_bills(readers, *billed(clusters, pools, estate), bill_days(clock.now())),
-        lambda: read_resources(clouds, clusters, measured, part),
     )
     commitment = account.commitment(estate, (*clusters.all_day, *rows.all_day), bills)
     return Results(clusters, pools, manual_rows(clusters, rows, commitment, resources), bills)

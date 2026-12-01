@@ -11,6 +11,7 @@ types can't be counted are named with the reason.
 
 from collections import Counter
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope
@@ -71,7 +72,7 @@ from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import Capacity, MachinePrices, System
 from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.clock import Clock
-from zoorik.system.workers import parallel
+from zoorik.system.workers import parallel, side_by_side
 
 # How each cloud's lines name the scope its clusters are listed in.
 SCOPE_WORDS = {AZURE: "Subscription", AWS: "Region"}
@@ -148,7 +149,7 @@ class KubernetesAssessment:
 
     def run(self) -> KubernetesResult:
         """Assess every cluster."""
-        found = [self._discover(cloud) for cloud in self._clouds.values()]
+        found = self._discover()
         known = {each.cluster: each for cloud in found for each in cloud.known}
         facts = self._facts(list(known.values()))
         targets = [target for each in found for target in each.targets]
@@ -198,17 +199,18 @@ class KubernetesAssessment:
             ),
         )
 
-    def _discover(self, cloud: ClusterCloud) -> Found:
-        """List one cloud's clusters, and say which scopes and clusters are left out, and why."""
-        word = SCOPE_WORDS[cloud.key]
-        found = cloud.source.clusters(self._console.progress(f"{word.lower()}s"))
-        for scope in found.unread:
-            self._console.line(f"{word} {scope.name}: clusters not listed, {scope.reason}")
-        if found.empty:
-            self._console.line(f"{count(found.empty, word.lower())} with no {PLATFORMS[cloud.key]} clusters.")
-        for named in found.not_assessed:
-            self._console.line(not_assessed_line(named))
+    def _discover(self) -> Tuple[Found, ...]:
+        """List every cloud's clusters, and say which scopes and clusters are left out, and why."""
+        clouds = self._clouds.values()
+        found = side_by_side(*(partial(self._listed, cloud) for cloud in clouds))
+        for cloud, each in zip(clouds, found):
+            for line in discovery_lines(cloud.key, each):
+                self._console.line(line)
         return found
+
+    def _listed(self, cloud: ClusterCloud) -> Found:
+        """List one cloud's clusters."""
+        return cloud.source.clusters(self._console.progress(f"{SCOPE_WORDS[cloud.key].lower()}s"))
 
     def _facts(self, known: Sequence[Known]) -> Dict[ClusterId, Facts]:
         """Read the facts of each cluster whose record was read, a few at a time."""
@@ -304,6 +306,15 @@ class KubernetesAssessment:
         """Give one machine type's hourly list price in a region, bought one way."""
         cloud, region, machine_type, capacity = key
         return self._clouds[cloud].prices.hourly(region, machine_type, capacity, System.LINUX)
+
+
+def discovery_lines(key: str, found: Found) -> List[str]:
+    """Say which scopes of a cloud, and which clusters, are left out, and why."""
+    word = SCOPE_WORDS[key]
+    lines = [f"{word} {scope.name}: clusters not listed, {scope.reason}" for scope in found.unread]
+    if found.empty:
+        lines.append(f"{count(found.empty, word.lower())} with no {PLATFORMS[key]} clusters.")
+    return lines + [not_assessed_line(named) for named in found.not_assessed]
 
 
 def read_line(cluster: ClusterId, read: ClusterRead) -> str:
