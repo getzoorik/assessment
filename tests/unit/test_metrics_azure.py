@@ -246,7 +246,7 @@ class MachineTest(AzureUseCase):
                 metric("Network Out Total", point(HOUR_ONE, maximum=6e6, count=60), point(HOUR_TWO, count=60)),
             )
         )
-        self.assertEqual(found, MachineUse(1.25, 55.0, 4.0 * GIB, "", 1e5, None, {}, {}, {}))
+        self.assertEqual(found, MachineUse(1.25, 55.0, 4.0 * GIB, "", 1e5, None, {}, {}))
 
     def test_an_hour_is_at_most_an_hour(self) -> None:
         """It may hold a few samples more than 120."""
@@ -355,4 +355,3 @@ class MachineTest(AzureUseCase):
             az_call(args, {"values": [vm_metrics("vm-one", values)]}),
         )
         self.assertEqual(found.average, {0: Average(8.0, 500.0), OS_DISK: Average(3.0, 0.0)})
-        self.assertEqual(found.data, {})

@@ -129,7 +129,7 @@ class MachineTest(AwsUseCase):
         found = self.machine(
             agents(), machine({CLOUDWATCH_HOUR: 70.0, LATER: 5.0}, {LATER: 6e6}, {CLOUDWATCH_HOUR: 12e6})
         )
-        self.assertEqual(found, MachineUse(2, 70.0, None, "", 2e5, None, {}, {}, {}))
+        self.assertEqual(found, MachineUse(2, 70.0, None, "", 2e5, None, {}, {}))
 
     def test_an_instance_that_started_in_the_window_ran_the_times_between_its_first_and_its_last(self) -> None:
         """It ran some of the 5 minutes at 10:55 and at 11:20, and all of the 4 between: 20 minutes."""
@@ -169,7 +169,7 @@ class MachineTest(AwsUseCase):
     def test_an_instance_with_no_figures_has_none(self) -> None:
         """It didn't run in the window."""
         found = self.machine(agents(), machine({}, {}, {}))
-        self.assertEqual(found, MachineUse(0, None, None, "", None, None, {}, {}, {}))
+        self.assertEqual(found, MachineUse(0, None, None, "", None, None, {}, {}))
 
     def test_an_agents_memory_is_what_its_tightest_minute_left(self) -> None:
         """75% used at most of the type's 32 GiB leaves 8 GiB; another instance's agent says nothing of this one."""

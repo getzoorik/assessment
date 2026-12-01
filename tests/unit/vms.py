@@ -52,7 +52,7 @@ def machine(name: str = "vm-one", kind: str = D8S, place: Place = EASTUS, **chan
 def use(cpu: Optional[float] = 100.0, left_gib: Optional[float] = 0.0, **changes: Any) -> MachineUse:
     """Make what a VM did: its busiest minute's CPU, the memory it had left, 1 MB/s sent, and nothing else."""
     left = None if left_gib is None else left_gib * GIB
-    made = MachineUse(ALL_HOURS, cpu, left, "", 1e6, 0.0, {}, {}, {})
+    made = MachineUse(ALL_HOURS, cpu, left, "", 1e6, 0.0, {}, {})
     return replace(made, **changes)
 
 

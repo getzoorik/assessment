@@ -192,7 +192,6 @@ def machine_use(
         sent=max(network) / SECONDS_PER_MINUTE if network else None,
         local_operations=None,
         os_disk={},
-        data={},
         average={},
     )
 

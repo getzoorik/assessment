@@ -112,7 +112,7 @@ class AzureUse:
             disks = self._one(self._disks, vm, window)
         except AssessmentError:
             return use
-        return replace(use, data=disks.hourly, average={**use.average, **disks.average})
+        return replace(use, average={**use.average, **disks.average})
 
     def disk(self, disk: str, vm: MetricKey, lun: int, window: Window) -> Hourly:
         """Give the busiest minute of each hour of window of the disk at lun of a VM, reads and writes added.
@@ -234,7 +234,6 @@ def machine_use(series: Series, memory: Union[Series, AssessmentError]) -> Machi
         sent=sent(points_of(series, SENT)),
         local_operations=max((hour.iops for hour in local.values()), default=None),
         os_disk=loads(os_disk, busiest).get("", {}),
-        data={},
         average={OS_DISK: mean(averages)} if averages else {},
     )
 

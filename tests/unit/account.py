@@ -146,7 +146,7 @@ class Uses:
         self.machines.append((vm, window))
         if isinstance(self._average, AssessmentError):
             raise self._average
-        return MachineUse(0, None, None, "", None, None, {}, {}, self._average)
+        return MachineUse(0, None, None, "", None, None, {}, self._average)
 
     def disk(self, disk: str, vm: MetricKey, lun: int, window: Window) -> Hourly:
         """Keep what is asked, and give a disk's hours."""

@@ -67,10 +67,9 @@ class MachineUse:
     sent: Optional[float]
     # The operations a second of its temporary disk in its busiest minute.
     local_operations: Optional[float]
-    # Each disk's busiest minutes, the data disks by LUN; AWS has them by volume, so here there are none.
+    # The busiest minutes of its OS disk, and each disk's averages by LUN, the OS disk's at OS_DISK; AWS has the disks'
+    # figures by volume, so here there are none.
     os_disk: Hourly
-    data: Mapping[int, Hourly]
-    # Each disk's averages by LUN, the OS disk's at OS_DISK.
     average: Mapping[int, Average]
 
 
