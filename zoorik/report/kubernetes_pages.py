@@ -9,7 +9,7 @@ steps split. The fourth names each app that runs fewer copies at quiet times.
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.keys import PLATFORMS
-from zoorik.format import count, usd
+from zoorik.format import TIMES, count, usd
 from zoorik.kubernetes.model import ONE_POOL, AppResult, ClusterResult, KubernetesResult, LineResult, WorkloadResult
 from zoorik.kubernetes.steps import SHARED_ROW
 from zoorik.pricing.machines import Capacity
@@ -32,7 +32,6 @@ from zoorik.report.blocks import (
 from zoorik.report.figures import (
     ARROW,
     DOT,
-    TIMES,
     assumption,
     change_cell,
     cores,

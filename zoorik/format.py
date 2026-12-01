@@ -9,6 +9,8 @@ MEBIBYTE = 2**20
 GIB = 2**30
 MIB_PER_GIB = 1024
 SECONDS_PER_MINUTE = 60
+# Between a number and what there is that many of, such as a machine type.
+TIMES = "\xd7"
 
 
 def half_up(value: float) -> int:

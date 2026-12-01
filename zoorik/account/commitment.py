@@ -11,7 +11,7 @@ from zoorik.account.running import Running
 from zoorik.account.scheduled_machines import may_be_off
 from zoorik.console import ConsolePart
 from zoorik.errors import AssessmentError
-from zoorik.format import cents
+from zoorik.format import TIMES, cents
 from zoorik.pricing.machines import HOURS_PER_MONTH, AllDay, Capacity, Committed, System
 from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.workers import parallel
@@ -100,4 +100,4 @@ def item(machines: AllDay, dollars: float) -> Item:
     """Make the item of machines of one type: a commitment is never for one machine by name."""
     place = Place(machines.cloud, "", machines.region)
     system = "with Windows" if machines.system is System.WINDOWS else ""
-    return Item(Kind.TYPE, f"{machines.count:,} x {machines.kind}", place, system, dollars)
+    return Item(Kind.TYPE, f"{machines.count:,} {TIMES} {machines.kind}", place, system, dollars)

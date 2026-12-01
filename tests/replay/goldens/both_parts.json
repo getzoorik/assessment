@@ -1,6 +1,6 @@
 {
  "pages": 5,
- "sha256": "96f6d1a1137cb5bfffcf3e6526790d7a651a6d6eb5c89f7d0fa42959e8949e5b",
+ "sha256": "1f400c0d66f73c48bb2ecffa01f1530d9c3e4abc32e2b07bf4ed13d605025d94",
  "text": [
   [
    "Cloud cost assessment",
@@ -426,7 +426,7 @@
    "A",
    "month",
    "3",
-   "x",
+   "×",
    "D4s",
    "v5",
    "subscription-",
@@ -435,7 +435,7 @@
    "eastus",
    "−$160.98",
    "2",
-   "x",
+   "×",
    "m6i.xlarge",
    "123456789012",
    "·",

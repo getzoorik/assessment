@@ -93,8 +93,8 @@ MANUAL = (
         "these machines run all year",
         "Buy 1-year reservations (Azure) or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront.",
         (
-            Item(Kind.TYPE, "3 x D4s v5", EAST, "", 160.98),
-            Item(Kind.TYPE, "2 x m6i.xlarge", VMS, "", 94.88),
+            Item(Kind.TYPE, "3 \xd7 D4s v5", EAST, "", 160.98),
+            Item(Kind.TYPE, "2 \xd7 m6i.xlarge", VMS, "", 94.88),
         ),
     ),
     # 40 disks of $3.56, $3.66 and so on to $7.46: 40 x (3.56 + 7.46) / 2 = $220.40.

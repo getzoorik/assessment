@@ -9,7 +9,6 @@ from zoorik.report.pdf import GREEN_INK, SEPARATOR
 
 MINUS = "\u2212"
 ARROW = "\u2192"
-TIMES = "\xd7"
 # The middle dot between the items of a meta line, such as a cluster's platform and its region.
 DOT = f" {SEPARATOR} "
 # GB in a TB, as disk sizes count them.

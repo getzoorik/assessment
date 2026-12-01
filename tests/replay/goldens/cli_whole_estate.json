@@ -28,7 +28,7 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 7,
-   "sha256": "e9a0e07977165c8faf401e18e3ca386455719f893baed07227f9ed2effadc283",
+   "sha256": "2fd6a6219a66dbbd98d87a1eb43d19f20afe0eff45ac88426e9efc1be67de49a",
    "text": [
     [
      "Cloud cost assessment",
@@ -1250,14 +1250,14 @@
      "A",
      "month",
      "1",
-     "x",
+     "×",
      "m6i.2xlarge",
      "eu-",
      "west-",
      "1",
      "−$87.60",
      "1",
-     "x",
+     "×",
      "Standard_D8s_v5",
      "westeurope",
      "−$51.10",

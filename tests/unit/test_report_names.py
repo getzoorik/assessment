@@ -89,7 +89,7 @@ class ItemNamesTest(unittest.TestCase):
         for anonymize in (False, True):
             names = Names("0123456789abcdef", anonymize=anonymize)
             for cloud in (AWS, AZURE):
-                machines = item(Kind.TYPE, "5 x m5.large", Place(cloud, "", "eu-west-1"))
+                machines = item(Kind.TYPE, "5 \xd7 m5.large", Place(cloud, "", "eu-west-1"))
                 self.assertEqual(names.place(machines, SUBSCRIPTIONS), "eu-west-1")
 
     def test_an_item_hashes_as_it_does_on_the_other_pages(self) -> None:
@@ -115,7 +115,7 @@ class ItemNamesTest(unittest.TestCase):
     def test_a_machine_type_is_never_hidden(self) -> None:
         """A commitment's line names a type of the cloud's, which says nothing of the customer."""
         names = Names("0123456789abcdef", anonymize=True)
-        self.assertEqual(names.item(item(Kind.TYPE, "3 x D4s v5")), "3 x D4s v5")
+        self.assertEqual(names.item(item(Kind.TYPE, "3 \xd7 D4s v5")), "3 \xd7 D4s v5")
 
     def test_the_names_in_a_text_are_hidden(self) -> None:
         """What stands in double quotes and a volume claim's namespace and name are hashes; the rest stays."""

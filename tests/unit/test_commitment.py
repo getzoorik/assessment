@@ -56,7 +56,7 @@ class OneYearTest(unittest.TestCase):
 
     def test_machines_of_one_type_are_one_item(self) -> None:
         """One is 0.192 x 730 = $140.16 a month, and 1,038 / 12 = $86.50 reserved: 3 x 53.66 = $160.98."""
-        items = (Item(Kind.TYPE, f"3 x {D4S}", Place(AZURE, "", "eastus"), "", 160.98),)
+        items = (Item(Kind.TYPE, f"3 \xd7 {D4S}", Place(AZURE, "", "eastus"), "", 160.98),)
         expected = Saving(
             "A 1-year commitment",
             "these machines run all year, and have no commitment where the bill of the last 30 days shows none",
@@ -71,16 +71,16 @@ class OneYearTest(unittest.TestCase):
         self.assertEqual(
             [(item.name, item.place.region, item.change, item.dollars) for item in row.items],
             [
-                (f"3 x {D4S}", "eastus", "", 160.98),
-                (f"1 x {D4S}", "eastus", "with Windows", 53.66),
-                (f"1 x {D4S}", "westus2", "", 53.66),
+                (f"3 \xd7 {D4S}", "eastus", "", 160.98),
+                (f"1 \xd7 {D4S}", "eastus", "with Windows", 53.66),
+                (f"1 \xd7 {D4S}", "westus2", "", 53.66),
             ],
         )
 
     def test_a_number_of_machines_has_its_separators(self) -> None:
         """1,200 x 53.66 = $64,392."""
         (item,) = counted(line(count=1200)).items
-        self.assertEqual((item.name, item.dollars), (f"1,200 x {D4S}", 64392.0))
+        self.assertEqual((item.name, item.dollars), (f"1,200 \xd7 {D4S}", 64392.0))
 
     def test_on_aws_a_commitment_pays_for_windows_too(self) -> None:
         """(0.096 - 0.0605) x 730 = $25.915, $25.92, and (0.188 - 0.1525) x 730 the same, each at its own price."""
@@ -141,7 +141,7 @@ class CoveredTest(unittest.TestCase):
         prices = {AZURE: Prices({}, {"one": RESERVED, "two": RESERVED})}
         for machines in ((line("one"), line("two")), (line("two"), line("one"))):
             (left,) = counted(*machines, covered=bills(140.16), prices=prices).items
-            self.assertEqual(left.name, "1 x two")
+            self.assertEqual(left.name, "1 \xd7 two")
 
     def test_the_windows_licence_is_none_of_what_they_pay_for_on_azure(self) -> None:
         """$140.16 of the machine is covered, all that a reservation pays for."""
@@ -150,7 +150,7 @@ class CoveredTest(unittest.TestCase):
     def test_one_clouds_commitments_pay_for_nothing_of_the_others(self) -> None:
         """The whole of AWS's m5.large is covered, and of Azure's machine nothing."""
         row = counted(line(), line(M5, 1, AWS, "us-east-1"), covered=bills(70.08, AWS))
-        self.assertEqual([(item.name, item.dollars) for item in row.items], [(f"1 x {D4S}", 53.66)])
+        self.assertEqual([(item.name, item.dollars) for item in row.items], [(f"1 \xd7 {D4S}", 53.66)])
 
     def test_bills_that_were_not_read_are_named(self) -> None:
         """Their machines count with no discount; where there are no machines, nothing is said."""

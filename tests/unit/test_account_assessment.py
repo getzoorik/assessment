@@ -189,7 +189,7 @@ class AccountAssessmentTest(CloudTestCase):
         cloud = replace(cloud, machines=replace(cloud.machines, prices=prices))
         all_day = [AllDay(AZURE, EASTUS.region, "small", 2, System.LINUX)]
         row = self.assessed([cloud], all_day=all_day)[7]
-        self.assertEqual([(item.name, item.dollars) for item in row.items], [("3 x small", 157.68)])
+        self.assertEqual([(item.name, item.dollars) for item in row.items], [("3 \xd7 small", 157.68)])
         covered = replace(NO_BILLS, read={(AZURE, "one"): Billing(NOTHING_PAID, NOTHING_PAID, 125.56)})
         row = self.assessed([cloud], all_day=all_day, bills=covered)[7]
         self.assertEqual([item.dollars for item in row.items], [105.12])

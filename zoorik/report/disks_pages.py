@@ -9,7 +9,7 @@ from typing import Dict, List, Sequence, Tuple
 
 from zoorik.cloud.keys import CLOUD_NAMES
 from zoorik.disks.model import Disk, DisksResult, Saving, VmResult, tally
-from zoorik.format import count, usd
+from zoorik.format import TIMES, count, usd
 from zoorik.report.blocks import (
     CARD_GAP,
     GAP,
@@ -25,7 +25,7 @@ from zoorik.report.blocks import (
     Section,
     Table,
 )
-from zoorik.report.figures import ARROW, DOT, TIMES, pill, saving_cell, size_name, space
+from zoorik.report.figures import ARROW, DOT, pill, saving_cell, size_name, space
 from zoorik.report.names import Names
 from zoorik.report.pdf import BLUE, MINT, RULE, Box, Pdf
 from zoorik.savings import Kind
