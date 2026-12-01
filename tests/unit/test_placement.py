@@ -419,6 +419,13 @@ class SpreadTest(unittest.TestCase):
         new = placed(api_pod("web-2", labels={"app": "web", "pod-template-hash": "new"}, spread=(keyed,)), "m1")
         self.assertEqual(allowed(board(machines, [old]), new, machines), ["m1", "m2"])
 
+    def test_a_selector_of_every_pod_counts_none(self) -> None:
+        """Two replicas on m1 and none on m2: with an empty selector each counts as 0, so a third may go to either."""
+        machines = [machine("m1"), machine("m2")]
+        every = replace(spread(HOSTNAME), label_selector=LabelSelector({}, ()))
+        made = board(machines, [web("web-1", "m1", every), web("web-2", "m1", every)])
+        self.assertEqual(allowed(made, web("web-3", "m1", every), machines), ["m1", "m2"])
+
     def test_a_machine_without_the_topology_key_takes_no_spread_pod(self) -> None:
         """A machine with no zone label is no domain, so a pod spread over zones can't go there."""
         bare = replace(machine("m2"), labels={HOSTNAME: "m2", OS_LABEL: "linux", "kubernetes.io/arch": "amd64"})

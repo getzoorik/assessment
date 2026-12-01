@@ -199,6 +199,10 @@ class Selector:
         return all(requirement_holds(item, labels.get(item.key)) for item in self.expressions)
 
 
+# The selector that selects every pod.
+EVERY_POD = Selector((), ())
+
+
 def selector_of(
     selector: Optional[LabelSelector], match: Sequence[str], mismatch: Sequence[str], owner: Mapping[str, str]
 ) -> Optional[Selector]:
@@ -792,6 +796,9 @@ class Board:
     def _spread(self, pod: ApiPod, constraint: SpreadConstraint, keys: Tuple[str, ...]) -> Spread:
         """Give one DoNotSchedule constraint's counts for pod, counting them from the placed pods the first time."""
         selector = selector_of(constraint.label_selector, constraint.match_label_keys, (), pod.labels)
+        if selector == EVERY_POD:
+            # The scheduler counts no pod for a selector that selects them all.
+            selector = None
         eligibility, machines = self._eligible_machines(pod, constraint, keys)
         topology, mark = constraint.topology_key, mark_of(selector)
         counts = self._spreads.setdefault(mark, {})
