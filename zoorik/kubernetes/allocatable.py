@@ -1,104 +1,40 @@
-"""What a machine type a cluster doesn't run would give its pods: capacity, less the platform's reservation.
+"""What a machine type gives pods as a new machine of a pool: the model of the pool, from what its nodes show.
 
-CPU capacity is the type's vCPUs; memory capacity is its nominal memory times the lowest ratio of capacity to nominal
-memory among the cluster's nodes; ephemeral storage is the pool's, since the OS disk is a pool setting; pods are the
-pool's max pods; each CSI driver's attach limit follows the driver's rule. Allocatable is that capacity less the
-platform's reservation for the pool's Kubernetes version and max pods, less the eviction threshold.
+CPU capacity is the type's vCPUs, less what the pool's nodes have turned off; memory capacity is its listed memory, less
+what they lack of theirs. Where each node keeps exactly what a rule of its platform says, a new machine keeps what that
+says for its type. Where none is followed, it keeps the most any of the nodes shows, scaled up with its size. Pods are
+the fewest the nodes show, or the VPC CNI's figure for the type where they follow one. A CSI driver's attach limit is
+the type's slots less the most the nodes hold back.
 
-The rules are trusted only where they reproduce the cluster's own nodes: each node's allocatable CPU and memory within
-1%, its pods exactly, and each CSI driver's attach limit exactly. A cluster where a node misses gets no step 3, with
-the reason, which names machine types and never a node or a pool.
+A node whose type the region doesn't list, or that doesn't give its capacity, is left out of the model. A pool with no
+other node has none, for a reason that names machine types and never a node or a pool.
 """
 
 import re
 from dataclasses import dataclass
 from fractions import Fraction
+from math import ceil
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
-from zoorik.cloud.azure import AgentPool
-from zoorik.cloud.keys import AZURE
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import Node
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubectl.usage import MEBIBYTE
-from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.collect import AGENT_POOL
-from zoorik.kubernetes.model import MEMORY, PODS, ClusterState, Machine, Pool, Resources
+from zoorik.kubernetes.catalogue import DATA_DISKS, SHARED, MachineType, Slots
+from zoorik.kubernetes.kubelet import KUBELETS, MILLICORES, Kubelet, Rule, Size
+from zoorik.kubernetes.model import MEMORY, PODS, UNBOUNDED, ClusterState, Pool, Resources
 
 EPHEMERAL_STORAGE = "ephemeral-storage"
-MILLICORES = 1000
-# AKS keeps 60m of a machine's first core, 40m of the second, 20m each of the third and fourth, and 10m of each other.
-AKS_CPU_TIERS: Tuple[Tuple[Optional[int], int], ...] = ((1, 60), (1, 40), (2, 20), (None, 10))
-# From Kubernetes 1.29, AKS keeps 20 MiB a pod plus 50 MiB, at most a quarter of the memory, and evicts at 100 MiB.
-AKS_NEW_RULE = (1, 29)
-AKS_MIB_PER_POD = 20
-AKS_MIB_BASE = 50
-AKS_MEMORY_CAP = 4
-AKS_EVICTION_MIB = 100
-# Before 1.29 it keeps 25% of the first 4 GiB, 20% of the next 4, 10% of the next 8, 6% up to 128 GiB and 2% above,
-# and evicts at 750 MiB.
-AKS_OLD_MEMORY_TIERS: Tuple[Tuple[Optional[int], int], ...] = (
-    (4096, 25),
-    (4096, 20),
-    (8192, 10),
-    (114688, 6),
-    (None, 2),
-)
-AKS_OLD_EVICTION_MIB = 750
-# EKS's node images keep 6% of the first core, 1% of the second, 0.5% of the next two and 0.25% of the rest, in
-# hundredths of a percent; 11 MiB a pod of the VPC CNI's max pods plus 255 MiB; and evict at 100 MiB.
-EKS_CPU_BOUNDS = (0, 1000, 2000, 4000)
-EKS_CPU_SHARES = (600, 100, 50, 25)
-EKS_CPU_SCALE = 10000
-EKS_MIB_PER_POD = 11
-EKS_MIB_BASE = 255
-EKS_EVICTION_MIB = 100
-# A node's allocatable CPU and memory must be within 1% of the rule's.
-TOLERANCE_PERCENT = 1
-STANDARD = "standard"
-PREFIX = "prefix"
 VERSION = re.compile(r"v?(\d+)\.(\d+)")
+# From 30 vCPUs a managed node group gives a machine up to 250 pods, below it up to 110.
+LARGE_VCPUS = 30
+LARGE_PODS = 250
+CAPPED_PODS = 110
+# The VPC CNI's figure as nodes may show it, by the interfaces left unused and the pods set apart: AWS's default, with
+# custom networking or an interface kept for something else, and EKS Auto Mode's.
+FORMS = ((0, 0), (1, 0), (0, 2))
 
 NO_TYPE = "the region's list of machine types has no {type}"
 NO_CAPACITY = "its {type} nodes don't give their capacity"
-UNREAD_VERSION = "the kubelet version of its {type} nodes is not of a known form"
-CPU_MISS = "the allocatable CPU of its {type} nodes doesn't follow the platform's reservation"
-MEMORY_MISS = "the allocatable memory of its {type} nodes doesn't follow the platform's reservation"
-PODS_MISS = "the pod slots of its {type} nodes don't follow one max pods rule"
-ATTACH_MISS = "the {driver} attach limit of its {type} nodes doesn't follow the driver's rule"
-
-
-class Missed(Exception):
-    """A node the rules don't reproduce: why, naming its machine type."""
-
-
-@dataclass(frozen=True)
-class PodsRule:
-    """How many pods a pool's machine takes: one figure, the VPC CNI's for its type, or the smaller of the two."""
-
-    fixed: Optional[int]
-    # STANDARD or PREFIX: the VPC CNI's figure for the type, without or with prefix delegation.
-    eni: Optional[str]
-
-    def figure(self, kind: MachineType) -> Optional[int]:
-        """Give the max pods of a machine of the type; None when the rule needs a figure the type lacks."""
-        if self.eni is None:
-            return self.fixed
-        if kind.pods is None:
-            return None
-        eni = kind.pods.standard if self.eni == STANDARD else kind.pods.prefix
-        return eni if self.fixed is None else min(self.fixed, eni)
-
-
-@dataclass(frozen=True)
-class PoolModel:
-    """What a new machine of one pool gets: its Kubernetes version, max pods, ephemeral storage and attach limits."""
-
-    version: Tuple[int, int]
-    pods: PodsRule
-    # The smallest per-node allocatable ephemeral storage of the pool's nodes; None when they don't give it.
-    ephemeral: Optional[int]
-    # For each CSI driver the pool's pods use with a limit: the slots a node holds back, by how the type counts them.
-    held: Mapping[str, Mapping[str, int]]
 
 
 @dataclass(frozen=True)
@@ -111,257 +47,334 @@ class TypeRoom:
 
 @dataclass(frozen=True)
 class ClusterNodes:
-    """A cluster as the rules are checked on it: its cloud, its state, its nodes by name and its agent pools by name."""
+    """A cluster as its pools' models are made from it: its cloud, its state, and its nodes' records and limits."""
 
     cloud: str
     state: ClusterState
     nodes: Mapping[str, Node]
-    agent_pools: Mapping[str, AgentPool]
-
-
-@dataclass(frozen=True)
-class MachineModel:
-    """The rules a cluster's nodes reproduce, for machine types it doesn't run."""
-
-    cloud: str
-    # The lowest ratio of a node's memory capacity to its type's nominal memory.
-    memory_ratio: Fraction
-    pools: Mapping[str, PoolModel]
-
-    def room(self, pool: str, kind: MachineType) -> Optional[TypeRoom]:
-        """Give what a new machine of the type gives the pool's pods; None when a rule can't say, or leaves nothing."""
-        model = self.pools[pool]
-        pods = model.pods.figure(kind)
-        attach = attach_limits(model, kind)
-        if pods is None or attach is None:
-            return None
-        memory = int(kind.memory_mib * MEBIBYTE * self.memory_ratio)
-        allocatable = {
-            CPU: kind.vcpus * MILLICORES - reserved_cpu(self.cloud, kind.vcpus * MILLICORES),
-            MEMORY: memory - reserved_mib(self.cloud, model.version, kind, pods) * MEBIBYTE,
-            PODS: pods,
-        }
-        if any(amount <= 0 for amount in allocatable.values()):
-            return None
-        if model.ephemeral is not None:
-            allocatable[EPHEMERAL_STORAGE] = model.ephemeral
-        return TypeRoom(allocatable, attach)
-
-
-def attach_limits(model: PoolModel, kind: MachineType) -> Optional[Dict[str, int]]:
-    """Give each limited CSI driver's attach limit on a new machine of the type; None when its rule doesn't cover it.
-
-    It is the type's slots less what the pool's nodes hold back, at least 1 and at most the type's slots.
-    """
-    limits: Dict[str, int] = {}
-    for driver, held in model.held.items():
-        slots = kind.attach.get(driver)
-        if slots is None or slots.kind not in held:
-            return None
-        limits[driver] = min(slots.count, max(1, slots.count - held[slots.kind]))
-    return limits
-
-
-# ---------------------------------------------------------------- the platforms' reservations
-
-
-def tiered(amount: int, tiers: Sequence[Tuple[Optional[int], int]]) -> int:
-    """Total each tier's rate on the part of amount in it; a tier of None size takes the rest."""
-    total, left = 0, amount
-    for size, rate in tiers:
-        part = left if size is None else min(size, left)
-        total += part * rate
-        left -= part
-    return total
-
-
-def reserved_cpu(cloud: str, millicores: int) -> int:
-    """Give the millicores the platform keeps of a machine's CPU for the kubelet and the system."""
-    if cloud == AZURE:
-        return tiered(millicores // MILLICORES, AKS_CPU_TIERS)
-    bounds = (*EKS_CPU_BOUNDS, millicores)
-    reserved = 0
-    for index, share in enumerate(EKS_CPU_SHARES):
-        start, end = bounds[index], bounds[index + 1]
-        if millicores > start:
-            reserved += (min(millicores, end) - start) * share // EKS_CPU_SCALE
-    return reserved
-
-
-def reserved_mib(cloud: str, version: Tuple[int, int], kind: MachineType, max_pods: int) -> int:
-    """Give the MiB the platform keeps of a machine's memory, the eviction threshold included.
-
-    AKS keeps it from the type's nominal memory and the machine's max pods, EKS from the VPC CNI's max pods.
-    """
-    if cloud == AZURE:
-        if version >= AKS_NEW_RULE:
-            kept = min(AKS_MIB_PER_POD * max_pods + AKS_MIB_BASE, kind.memory_mib // AKS_MEMORY_CAP)
-            return kept + AKS_EVICTION_MIB
-        return tiered(kind.memory_mib, AKS_OLD_MEMORY_TIERS) // 100 + AKS_OLD_EVICTION_MIB
-    if kind.pods is None:
-        # Only an EC2 instance type has the VPC CNI's max pods that EKS reserves for.
-        raise TypeError(f"{kind.name} is not an EC2 instance type")
-    # EKS reserves for the VPC CNI's max pods, whatever max pods the node runs with.
-    return EKS_MIB_PER_POD * kind.pods.standard + EKS_MIB_BASE + EKS_EVICTION_MIB
-
-
-def near(rule: int, observed: int) -> bool:
-    """Tell whether a node's figure is within 1% of the rule's."""
-    return abs(rule - observed) * 100 <= TOLERANCE_PERCENT * observed
-
-
-def kube_version(text: str) -> Optional[Tuple[int, int]]:
-    """Read a kubelet version, such as v1.30.4, as its major and minor numbers; None when it is of another form."""
-    found = VERSION.match(text)
-    return None if found is None else (int(found.group(1)), int(found.group(2)))
-
-
-# ---------------------------------------------------------------- the rules, checked on the cluster's nodes
+    # Each CSI driver's attach limit as the node's CSINode gives it.
+    attach: Mapping[str, Mapping[str, int]]
 
 
 @dataclass(frozen=True)
 class Observed:
-    """A node of a pool the rules are checked on: its machine, its record and its type."""
+    """A node a pool's model is made from: its record, its type, and its CSI drivers' attach limits."""
 
-    machine: Machine
     node: Node
     kind: MachineType
+    attach: Mapping[str, int]
 
     @property
-    def type_name(self) -> str:
-        """Name its machine type."""
-        return self.kind.name
+    def pods(self) -> int:
+        """Give its max pods."""
+        return self.node.allocatable[PODS]
+
+    @property
+    def size(self) -> Size:
+        """Give what the platform's rules reckon with."""
+        return Size(self.node.capacity[CPU], self.kind.memory_mib, eni_pods(self.kind))
 
 
-def machine_model(
-    cluster: ClusterNodes, pools: Sequence[Pool], types: Mapping[str, MachineType]
-) -> Union[MachineModel, str]:
-    """Check the rules on the pools' nodes, and give the model of their machine types, or why it can't be trusted."""
-    try:
-        observed = {pool.id: observe(cluster, pool, types) for pool in pools}
-        models = {pool.id: pool_model(cluster, pool, observed[pool.id]) for pool in pools}
-    except Missed as missed:
-        return str(missed)
-    nodes = [each for group in observed.values() for each in group]
-    ratios = [Fraction(each.node.capacity[MEMORY], each.kind.memory_mib * MEBIBYTE) for each in nodes]
-    return MachineModel(cluster.cloud, min(ratios), models)
+def eni_pods(kind: MachineType, form: Tuple[int, int] = FORMS[0]) -> int:
+    """Give a form of the VPC CNI's max pods on a type, AWS's default unless another is named; 0 where it has none."""
+    return 0 if kind.pods is None else kind.pods.figure(*form)
 
 
-def observe(cluster: ClusterNodes, pool: Pool, types: Mapping[str, MachineType]) -> List[Observed]:
-    """Give a pool's nodes with their types; Missed when the region's list lacks a type or a node its capacity."""
-    found: List[Observed] = []
+# ---------------------------------------------------------------- what a new machine keeps
+
+
+@dataclass(frozen=True)
+class Seen:
+    """What one of a pool's nodes keeps of a resource: its capacity less its allocatable."""
+
+    size: Size
+    pods: int
+    # What a bound scales with: its millicores, or its type's listed memory.
+    scale: int
+    amount: int
+    allocatable: int
+
+    def over(self, rule: Rule) -> int:
+        """Give how much more it keeps than a rule says."""
+        return self.amount - rule.total(self.size, self.pods)
+
+    def follows(self, rule: Rule) -> bool:
+        """Tell whether it keeps what a rule says."""
+        return abs(self.over(rule)) <= max(rule.slack, self.allocatable * rule.percent // 100)
+
+
+@dataclass(frozen=True)
+class Keeping:
+    """What a pool's nodes keep of a resource, by the rules they all follow, or by every rule when they follow none."""
+
+    rules: Tuple[Rule, ...]
+    followed: bool
+    # The most that nodes of one size and max pods keep.
+    seen: Tuple[Seen, ...]
+
+    def most(self, size: Size, pods: int, scale: int) -> int:
+        """Give what a new machine keeps: what the rules say of it, or an upper bound of what the nodes show.
+
+        A rule's amount grows by what a node keeps beyond it. The bound is a node's whole amount, and what each rule
+        says for the system with the rest of a node's amount; what is scaled grows with the machine and never shrinks.
+        """
+        found: List[Fraction] = []
+        for each in self.seen:
+            more = max(Fraction(1), Fraction(scale, each.scale))
+            if self.followed:
+                found += [rule.total(size, pods) + max(0, each.over(rule)) * more for rule in self.rules]
+                continue
+            found.append(each.amount * more)
+            for rule in self.rules:
+                rest = each.amount - rule.system(each.size, each.pods)
+                if rest >= 0:
+                    found.append(rule.system(size, pods) + rest * more)
+        return ceil(max(found))
+
+
+def keeping(rules: Sequence[Rule], seen: Sequence[Seen]) -> Keeping:
+    """Give what a pool's nodes keep of a resource, and which of the rules they all follow."""
+    followed = tuple(rule for rule in rules if all(each.follows(rule) for each in seen))
+    most: Dict[Tuple[Size, int, int], Seen] = {}
+    for each in sorted(seen, key=lambda each: each.amount):
+        most[(each.size, each.pods, each.scale)] = each
+    return Keeping(followed or tuple(rules), bool(followed), tuple(most.values()))
+
+
+# ---------------------------------------------------------------- pods
+
+
+@dataclass(frozen=True)
+class PodsRule:
+    """How many pods a pool's machine takes, as its nodes show it; on a type without a VPC CNI figure, the fewest."""
+
+    fewest: int
+    most: int
+    # The form of the VPC CNI's figure that every node shows, within its cap; None when they show none.
+    form: Optional[Tuple[int, int]]
+    # A node shows its form's figure itself, not its cap.
+    whole: bool
+    # The most a node shows below 30 vCPUs (False) and from there (True), where the pool has one.
+    shown: Mapping[bool, int]
+    # A node shows more than its VPC CNI figure, so its interfaces take prefixes.
+    beyond: bool
+    # The pods that every node shows for each of its vCPUs; None when they differ.
+    per_core: Optional[int]
+
+    def figure(self, kind: MachineType) -> int:
+        """Give the max pods of a new machine of the type."""
+        if kind.pods is None:
+            return self.fewest
+        most = cap(kind, self.shown)
+        if self.form is not None:
+            return min(most, eni_pods(kind, self.form))
+        figure = min(most, self.fewest, kind.pods.prefix if self.beyond else eni_pods(kind))
+        return figure if self.per_core is None else min(figure, self.per_core * kind.vcpus)
+
+    def reserved_for(self, kind: MachineType) -> int:
+        """Give the most pods that a new machine of the type may keep memory for."""
+        if kind.pods is None:
+            return self.most
+        if self.whole:
+            return eni_pods(kind)
+        return self.most if large(kind) in self.shown else max(LARGE_PODS, self.most)
+
+
+def large(kind: MachineType) -> bool:
+    """Tell whether a managed node group gives a machine of the type its larger max pods."""
+    return kind.vcpus >= LARGE_VCPUS
+
+
+def cap(kind: MachineType, shown: Mapping[bool, int]) -> int:
+    """Give the most pods a machine of the type is given, whatever its interfaces: what nodes of its size show."""
+    return max(CAPPED_PODS, shown.get(large(kind), 0))
+
+
+def pods_rule(observed: Sequence[Observed]) -> PodsRule:
+    """Give how many pods a pool's machine takes, from its nodes.
+
+    One figure on every node can also be a set one, so it is only held against AWS's default form.
+    """
+    figures = sorted(each.pods for each in observed)
+    shown: Dict[bool, int] = {}
+    for each in observed:
+        shown[large(each.kind)] = max(each.pods, shown.get(large(each.kind), 0))
+    forms = FORMS if figures[0] < figures[-1] else FORMS[:1]
+    showing = (
+        form
+        for form in forms
+        if all(each.pods == min(eni_pods(each.kind, form), cap(each.kind, shown)) for each in observed)
+    )
+    form = next(showing, None)
+    rates = {Fraction(each.pods, each.kind.vcpus) for each in observed}
+    return PodsRule(
+        fewest=figures[0],
+        most=figures[-1],
+        form=form,
+        whole=form is not None and any(each.pods == eni_pods(each.kind, form) for each in observed),
+        shown=shown,
+        beyond=any(each.pods > eni_pods(each.kind) for each in observed),
+        per_core=int(min(rates)) if len(rates) == 1 and min(rates).denominator == 1 else None,
+    )
+
+
+# ---------------------------------------------------------------- attach limits
+
+
+@dataclass(frozen=True)
+class Driver:
+    """A CSI driver as every node of a pool has it."""
+
+    # The fewest volumes one of the nodes attaches; UNBOUNDED when none of them has a limit.
+    least: int
+    # The most slots one of the nodes holds back, by how its type counts them.
+    held: Mapping[str, int]
+
+    def limit(self, slots: Optional[Slots], interfaces: int) -> int:
+        """Give how many volumes a new machine attaches: its type's slots less those held back.
+
+        A type that shares its slots with its interfaces, where no node's does, holds back all but its first one too.
+        Only data disks go above what the nodes show: on EKS the driver may be set to one limit for every type.
+        """
+        if slots is None or self.least == UNBOUNDED:
+            return self.least
+        back = self.held.get(slots.kind, max(self.held.values(), default=0))
+        if slots.kind == SHARED and SHARED not in self.held:
+            back += interfaces - 1
+        limit = min(slots.count, max(1, slots.count - back))
+        return limit if slots.kind == DATA_DISKS and self.held else min(limit, self.least)
+
+
+def drivers_of(observed: Sequence[Observed]) -> Dict[str, Driver]:
+    """Give the CSI drivers that every one of a pool's nodes has."""
+    names = set(observed[0].attach).intersection(*(each.attach for each in observed))
+    found: Dict[str, Driver] = {}
+    for name in names:
+        held: Dict[str, int] = {}
+        for each in observed:
+            slots = each.kind.attach.get(name)
+            if slots is not None and each.attach[name] != UNBOUNDED:
+                held[slots.kind] = max(held.get(slots.kind, 0), slots.count - each.attach[name])
+        found[name] = Driver(min(each.attach[name] for each in observed), held)
+    return found
+
+
+# ---------------------------------------------------------------- one pool's model
+
+
+@dataclass(frozen=True)
+class PoolModel:
+    """What a new machine of one pool gives pods, from what the pool's nodes show."""
+
+    kubelet: Kubelet
+    # The smallest part of its type's vCPUs that a node has: less than 1 with hyper-threading or cores turned off.
+    share: Fraction
+    # The most bytes of its type's listed memory that a node lacks, by that memory in MiB.
+    lost: Mapping[int, int]
+    cpu: Keeping
+    memory: Keeping
+    pods: PodsRule
+    # The least ephemeral storage the nodes show a machine of the pool has; None when none of them gives it.
+    storage: Optional[int]
+    drivers: Mapping[str, Driver]
+
+    def room(self, kind: MachineType) -> Optional[TypeRoom]:
+        """Give what a new machine of the type gives the pool's pods; None when it keeps all it has of a resource."""
+        millicores = int(kind.vcpus * MILLICORES * self.share)
+        memory = kind.memory_mib * MEBIBYTE - self._lost(kind)
+        size = Size(millicores, kind.memory_mib, eni_pods(kind))
+        pods = self.pods.reserved_for(kind)
+        allocatable = {
+            CPU: millicores - self.cpu.most(size, pods, millicores),
+            MEMORY: memory - self.memory.most(size, pods, kind.memory_mib),
+            PODS: self.pods.figure(kind),
+        }
+        if any(amount <= 0 for amount in allocatable.values()):
+            return None
+        if self.storage is not None:
+            allocatable[EPHEMERAL_STORAGE] = least(self.storage, self.kubelet.storage(kind))
+        interfaces = 0 if kind.pods is None else kind.pods.interfaces
+        attach = {name: driver.limit(kind.attach.get(name), interfaces) for name, driver in self.drivers.items()}
+        return TypeRoom(allocatable, attach)
+
+    def _lost(self, kind: MachineType) -> int:
+        """Give the bytes of its listed memory that a machine of the type lacks: no less than a pool's smaller one."""
+        return ceil(min(lost * max(Fraction(1), Fraction(kind.memory_mib, mib)) for mib, lost in self.lost.items()))
+
+
+def part_room(models: Sequence[PoolModel], kind: MachineType) -> Optional[TypeRoom]:
+    """Give what a new machine of the type gives pods whichever of the models' pools it joins: the least of each."""
+    rooms = [room for room in (model.room(kind) for model in models) if room is not None]
+    if len(rooms) < len(models):
+        return None
+    return TypeRoom(common_least([room.allocatable for room in rooms]), common_least([room.attach for room in rooms]))
+
+
+def common_least(amounts: Sequence[Mapping[str, int]]) -> Dict[str, int]:
+    """Give the least of each amount that all of amounts have."""
+    keys = set(amounts[0]).intersection(*amounts)
+    return {key: min(each[key] for each in amounts) for key in keys}
+
+
+def least(amount: int, other: Optional[int]) -> int:
+    """Give the smaller of two amounts, of which the other may be none."""
+    return amount if other is None else min(amount, other)
+
+
+def kube_version(text: Optional[str]) -> Optional[Tuple[int, int]]:
+    """Read a kubelet version, such as v1.30.4, as its major and minor numbers; None when it isn't given so."""
+    found = None if text is None else VERSION.match(text)
+    return None if found is None else (int(found.group(1)), int(found.group(2)))
+
+
+def pool_model(
+    cluster: ClusterNodes, pool: Pool, types: Mapping[str, MachineType]
+) -> Union[PoolModel, Tuple[str, ...]]:
+    """Give what a new machine of a pool gives pods, or why each of the pool's nodes is left out of it."""
+    observed: List[Observed] = []
+    reasons: Set[str] = set()
     for machine in cluster.state.machines:
         if machine.pool != pool.id:
             continue
         name = "" if machine.machine_type is None else machine.machine_type
         kind = types.get(name.lower())
-        if kind is None:
-            raise Missed(NO_TYPE.format(type=name))
         node = cluster.nodes[machine.name]
-        if any(key not in node.capacity or key not in node.allocatable for key in (CPU, MEMORY, PODS)):
-            raise Missed(NO_CAPACITY.format(type=kind.name))
-        found.append(Observed(machine, node, kind))
-    return found
+        if kind is None:
+            reasons.add(NO_TYPE.format(type=name))
+        elif any(key not in node.capacity or key not in node.allocatable for key in (CPU, MEMORY, PODS)):
+            reasons.add(NO_CAPACITY.format(type=kind.name))
+        else:
+            observed.append(Observed(node, kind, cluster.attach.get(machine.name, {})))
+    return modelled(KUBELETS[cluster.cloud], observed) if observed else tuple(sorted(reasons))
 
 
-def pool_model(cluster: ClusterNodes, pool: Pool, observed: Sequence[Observed]) -> PoolModel:
-    """Check the rules on one pool's nodes, and give what a new machine of the pool gets; Missed when one misses."""
-    versions = [version_of(each) for each in observed]
-    rule = pods_rule(cluster, pool, observed)
-    for each, version in zip(observed, versions):
-        check_node(cluster.cloud, each, version, rule)
-    storage = [each.node.allocatable.get(EPHEMERAL_STORAGE) for each in observed]
-    known = [found for found in storage if found is not None]
-    return PoolModel(
-        version=max(versions),
-        pods=rule,
-        # The pool's new machines get its smallest node's ephemeral storage, when every node gives it.
-        ephemeral=min(known) if len(known) == len(storage) else None,
-        held=held_slots(observed, cluster.state),
-    )
-
-
-def version_of(each: Observed) -> Tuple[int, int]:
-    """Give a node's Kubernetes version; Missed when its kubelet version is of another form."""
-    version = kube_version(each.node.kubelet_version)
-    if version is None:
-        raise Missed(UNREAD_VERSION.format(type=each.type_name))
-    return version
-
-
-def check_node(cloud: str, each: Observed, version: Tuple[int, int], rule: PodsRule) -> None:
-    """Check that the rules reproduce a node's allocatable CPU, memory and pods; Missed when one doesn't."""
-    capacity, allocatable = each.node.capacity, each.node.allocatable
-    pods = allocatable[PODS]
-    if rule.figure(each.kind) != pods:
-        raise Missed(PODS_MISS.format(type=each.type_name))
-    if not near(capacity[CPU] - reserved_cpu(cloud, capacity[CPU]), allocatable[CPU]):
-        raise Missed(CPU_MISS.format(type=each.type_name))
-    memory = capacity[MEMORY] - reserved_mib(cloud, version, each.kind, pods) * MEBIBYTE
-    if not near(memory, allocatable[MEMORY]):
-        raise Missed(MEMORY_MISS.format(type=each.type_name))
-
-
-def pods_rule(cluster: ClusterNodes, pool: Pool, observed: Sequence[Observed]) -> PodsRule:
-    """Decide a pool's max pods rule from its record or its nodes; Missed when its nodes follow none.
-
-    An AKS agent pool's is its maxPods. On EKS, nodes that each show the VPC CNI's figure for their type follow it;
-    nodes that all show one figure follow that figure, within the VPC CNI's figure with prefix delegation when it is
-    above some node's figure without, else within that one. Any other pool's nodes must all show one figure.
-    """
-    figures = [each.node.allocatable[PODS] for each in observed]
-    cloud = cluster.cloud
-    agent_pool = cluster.agent_pools.get(pool.name) if pool.kind == AGENT_POOL else None
-    if cloud == AZURE and agent_pool is not None:
-        return PodsRule(agent_pool.max_pods, None)
-    if cloud != AZURE and all(
-        each.kind.pods is not None and figure == each.kind.pods.standard for each, figure in zip(observed, figures)
-    ):
-        return PodsRule(None, STANDARD)
-    if len(set(figures)) != 1:
-        raise Missed(PODS_MISS.format(type=observed[0].type_name))
-    if cloud == AZURE:
-        return PodsRule(figures[0], None)
-    beyond = any(each.kind.pods is not None and figures[0] > each.kind.pods.standard for each in observed)
-    return PodsRule(figures[0], PREFIX if beyond else STANDARD)
-
-
-def held_slots(observed: Sequence[Observed], state: ClusterState) -> Dict[str, Dict[str, int]]:
-    """Give, for each CSI driver the pool's pods use with a limit, the slots its nodes hold back, by how they count.
-
-    It is the type's slots less the driver's count on the node, one value for each way of counting; Missed when the
-    nodes give no one value, or a type has no rule for the driver.
-    """
-    names = {each.machine.name for each in observed}
-    drivers = sorted(
-        {
-            volume.driver
-            for pod in state.pods
-            if pod.node in names
-            for volume in pod.volumes
-            if volume.driver is not None
-        }
-    )
-    held: Dict[str, Dict[str, int]] = {}
-    for driver in drivers:
-        counts = [each.machine.attach.get(driver) for each in observed]
-        if all(count is None for count in counts):
-            # The pool's nodes give no limit for the driver, so neither do its new machines.
-            continue
-        held[driver] = held_for(driver, observed, counts)
-    return held
-
-
-def held_for(driver: str, observed: Sequence[Observed], counts: Sequence[Optional[int]]) -> Dict[str, int]:
-    """Give the slots a pool's nodes hold back from one driver, by how their types count them; Missed if they differ."""
-    found: Dict[str, Set[int]] = {}
-    for each, count in zip(observed, counts):
-        slots = each.kind.attach.get(driver)
-        if slots is None or count is None:
-            raise Missed(ATTACH_MISS.format(driver=driver, type=each.type_name))
-        found.setdefault(slots.kind, set()).add(slots.count - count)
+def modelled(kubelet: Kubelet, observed: Sequence[Observed]) -> PoolModel:
+    """Make a pool's model from its nodes."""
+    versions = [kube_version(each.node.kubelet_version) for each in observed]
+    lost: Dict[int, int] = {}
     for each in observed:
-        slots = each.kind.attach[driver]
-        if len(found[slots.kind]) != 1:
-            raise Missed(ATTACH_MISS.format(driver=driver, type=each.type_name))
-    return {kind: values.pop() for kind, values in found.items()}
+        missing = each.kind.memory_mib * MEBIBYTE - each.node.capacity[MEMORY]
+        lost[each.kind.memory_mib] = max(lost.get(each.kind.memory_mib, 0), missing)
+    storage = [
+        least(each.node.allocatable[EPHEMERAL_STORAGE], kubelet.storage(each.kind))
+        for each in observed
+        if EPHEMERAL_STORAGE in each.node.allocatable
+    ]
+    return PoolModel(
+        kubelet=kubelet,
+        share=min(
+            [Fraction(1), *(Fraction(each.node.capacity[CPU], each.kind.vcpus * MILLICORES) for each in observed)]
+        ),
+        lost=lost,
+        cpu=keeping(kubelet.cpu, [seen(each, CPU, each.node.capacity[CPU]) for each in observed]),
+        memory=keeping(kubelet.memory(versions), [seen(each, MEMORY, each.kind.memory_mib) for each in observed]),
+        pods=pods_rule(observed),
+        storage=min(storage, default=None),
+        drivers=drivers_of(observed),
+    )
+
+
+def seen(each: Observed, resource: str, scale: int) -> Seen:
+    """Give what a node keeps of a resource, which a bound scales with scale."""
+    capacity, allocatable = each.node.capacity[resource], each.node.allocatable[resource]
+    return Seen(each.size, each.pods, scale, capacity - allocatable, allocatable)

@@ -41,6 +41,14 @@ class PriceNotFound(AssessmentError):
     """A price list has no price for a machine or a disk."""
 
 
+class TypeNotListed(AssessmentError):
+    """A cloud lists no VM type of a VM's name."""
+
+
+class NotMeasured(AssessmentError):
+    """A disk or a VM has metrics, but they don't say what it did."""
+
+
 class ClusterUnreadable(AssessmentError):
     """A cluster could not be read in full."""
 

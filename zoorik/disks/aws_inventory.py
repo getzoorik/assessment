@@ -1,13 +1,16 @@
 """AWS's EC2 instances with data volumes, region by region, with each instance type's EBS limits.
 
 The nodes of EKS clusters are left out: the Kubernetes part counts them, so each cost is counted once. A node of a
-self-managed cluster that isn't EKS stays.
+self-managed cluster that isn't EKS stays. An instance whose record can't be read, or doesn't name its root volume, or
+whose volumes have other prices than the region's, or that a service of AWS's runs, is named. A volume whose record
+can't be read is one its instance has no record of.
 """
 
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-from zoorik.cloud.aws import AwsCli, AwsScope, EbsVolume, Ec2Instance, InstanceType
+from zoorik.cloud.aws import ELSEWHERE, AwsCli, AwsScope, EbsVolume, Ec2Instance, InstanceType, priced_here, serviced
+from zoorik.cloud.fields import Listed
 from zoorik.cloud.keys import AWS
 from zoorik.console import Progress
 from zoorik.disks.facts import ebs_limits
@@ -15,12 +18,12 @@ from zoorik.disks.model import DataDisk, Disk, Inventory, NotAssessed, ScopeRead
 from zoorik.errors import AssessmentError
 from zoorik.system.workers import parallel
 
-# EKS tags each node with one of these keys; a self-managed node carries kubernetes.io/cluster/<name> instead.
-EKS_TAG_KEYS = ("eks:cluster-name", "eks:eks-cluster-name", "aws:eks:cluster-name")
-CLUSTER_TAG = "kubernetes.io/cluster/"
-NAME_TAG = "Name"
 NO_VOLUME = "volume details not readable"
 NO_SSM = "Systems Manager does not manage it (no SSM agent reporting)"
+NO_ID = "an instance with no id"
+NO_ROOT = "its root volume is not named"
+MANAGED = "another AWS service manages its disk"
+SERVICED = "run by another AWS service: it is left to that service"
 
 
 @dataclass(frozen=True)
@@ -36,7 +39,7 @@ class RegionReads:
 
 @dataclass(frozen=True)
 class RegionInventory:
-    """One region's instances with data volumes, those it couldn't tell apart from EKS nodes, and what it held."""
+    """One region's instances with data volumes, those it names with the reason, and what it held."""
 
     vms: Tuple[Vm, ...]
     not_assessed: Tuple[NotAssessed, ...]
@@ -62,7 +65,7 @@ class AwsInventory:
         )
         return Inventory(
             vms=tuple(vm for region in regions for vm in region.vms),
-            not_assessed=tuple(unsure for region in regions for unsure in region.not_assessed),
+            not_assessed=tuple(named for region in regions for named in region.not_assessed),
             read=tuple(region.read for region in regions),
             unread=unread,
             names={},
@@ -71,12 +74,22 @@ class AwsInventory:
     def _region(self, region: str) -> RegionInventory:
         """Read one region's instances and volumes, and what each instance type allows and Systems Manager reaches."""
         instances = self._cli.instances(region)
-        volumes = {volume.id: volume for volume in self._cli.volumes(region)}
-        kept, unsure = self._without_eks_nodes(region, [instance for instance in instances if has_data(instance)])
-        reads = RegionReads(self._scope.account, region, volumes, self._types(region, kept))
+        volumes = self._cli.volumes(region)
+        others, named = self._without_eks_nodes(region, [each for each in instances.read if has_data(each)])
+        reasons = [left_out(region, instance) for instance in others]
+        kept = [instance for instance, reason in zip(others, reasons) if not reason]
+        named += [self._named(region, instance.name, reason) for instance, reason in zip(others, reasons) if reason]
+        for row in instances.unreadable:
+            named.append(self._named(region, row.record.known_text("InstanceId") or NO_ID, row.reason))
+        by_id = {volume.id: volume for volume in volumes.read}
+        reads = RegionReads(self._scope.account, region, by_id, self._types(region, kept))
         channels = self._channels(region, kept)
         vms = tuple(make_vm(reads, instance, channels.get(instance.id)) for instance in kept)
-        return RegionInventory(vms, tuple(unsure), ScopeRead(region, len(instances), len(volumes)))
+        return RegionInventory(vms, tuple(named), ScopeRead(region, rows_of(instances), rows_of(volumes)))
+
+    def _named(self, region: str, name: str, reason: str) -> NotAssessed:
+        """Name an instance of a region with the reason it isn't assessed."""
+        return NotAssessed(AWS, self._scope.account, region, name, reason)
 
     def _without_eks_nodes(
         self, region: str, instances: Sequence[Ec2Instance]
@@ -85,20 +98,13 @@ class AwsInventory:
         kept: List[Ec2Instance] = []
         unsure: List[NotAssessed] = []
         for instance in instances:
-            keys = () if instance.tags is None else tuple(instance.tags)
-            if any(key in EKS_TAG_KEYS for key in keys):
-                continue
-            clusters = [key[len(CLUSTER_TAG) :] for key in keys if key.startswith(CLUSTER_TAG)]
-            if not clusters:
-                kept.append(instance)
-                continue
             try:
-                eks = self._cli.cluster_names(region)
+                node = self._cli.eks_node(region, instance)
             except AssessmentError as error:
                 reason = f"could not tell whether they are EKS nodes: {error}"
-                unsure.append(NotAssessed(AWS, self._scope.account, region, instance_name(instance), reason))
+                unsure.append(self._named(region, instance.name, reason))
                 continue
-            if not any(cluster in eks for cluster in clusters):
+            if not node:
                 kept.append(instance)
         return kept, unsure
 
@@ -122,20 +128,28 @@ class AwsInventory:
         return {instance.id: NO_SSM for instance in instances if instance.id not in online}
 
 
+def rows_of(rows: Union[Listed[Ec2Instance], Listed[EbsVolume]]) -> int:
+    """Count a region's rows, with those that can't be read."""
+    return len(rows.read) + len(rows.unreadable)
+
+
 def has_data(instance: Ec2Instance) -> bool:
-    """Tell whether the instance has data volumes: an attached EBS volume besides its root volume."""
+    """Tell whether the instance has an EBS volume besides its root volume, or any where that isn't named."""
     return any(attached.device != instance.root_device for attached in instance.volumes)
+
+
+def left_out(region: str, instance: Ec2Instance) -> str:
+    """Say why an instance isn't assessed, by its own record; "" for one that is."""
+    if serviced(instance):
+        return SERVICED
+    if not priced_here(region, instance.facts.zone, instance.facts.outpost):
+        return ELSEWHERE
+    return NO_ROOT if instance.root_device is None else ""
 
 
 def linux(instance: Ec2Instance) -> bool:
     """Tell whether the instance runs Linux: AWS names only Windows as a platform."""
     return instance.platform is None or instance.platform.lower() != "windows"
-
-
-def instance_name(instance: Ec2Instance) -> str:
-    """Name the instance by its Name tag, or by its id when it has none."""
-    name = None if instance.tags is None else instance.tags.get(NAME_TAG)
-    return name if name else instance.id
 
 
 def make_vm(reads: RegionReads, instance: Ec2Instance, channel: Optional[str]) -> Vm:
@@ -150,11 +164,12 @@ def make_vm(reads: RegionReads, instance: Ec2Instance, channel: Optional[str]) -
         facts_note = ""
     return Vm(
         id=instance.id,
-        name=instance_name(instance),
+        name=instance.name,
         cloud=AWS,
         account=reads.account,
         region=reads.region,
         zone=None,
+        in_set=False,
         size=instance.instance_type,
         os_type="Linux" if linux(instance) else "Windows",
         power=instance.state.capitalize(),
@@ -178,7 +193,8 @@ def data_disks(instance: Ec2Instance, volumes: Mapping[str, EbsVolume], region: 
         if record is None:
             disks.append(DataDisk(lun, None, None, NO_VOLUME, volume.device))
         else:
-            disks.append(DataDisk(lun, record.size_gib, ebs_disk(record, region), "", volume.device))
+            note = MANAGED if record.managed else ""
+            disks.append(DataDisk(lun, record.size_gib, ebs_disk(record, region), note, volume.device))
     return tuple(disks)
 
 

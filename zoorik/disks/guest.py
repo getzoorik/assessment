@@ -12,6 +12,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Protocol, Sequence, 
 from zoorik.cloud.aws import SSM_DELIVERY_SECONDS, SSM_DOCUMENT, AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.keys import AWS, AZURE
+from zoorik.console import printable
 from zoorik.disks.model import Guest, Vm
 from zoorik.errors import CommandFailed, CommandTimedOut, UnexpectedResponse
 from zoorik.format import SECONDS_PER_MINUTE, count
@@ -32,9 +33,12 @@ timeout 30 df -P -B1 -l | awk '$1 ~ /^\/dev\// && $1 !~ /^\/dev\/loop/ """
     r"""{m=$6; for (i=7; i<=NF; i++) m=m" "$i; print "D", $3, m}'
 echo E"""
 )
+# Azure links a data disk by its LUN in the first folder on a SCSI controller, and in the second on an NVMe one. A SCSI
+# disk can be in both, where its two lines are the same.
 AZURE_DISKS = (
-    r"""for l in /dev/disk/azure/scsi1/lun*; do n=${l##*/lun}; case $n in ''|*[!0-9]*) continue;; esac; """
-    r"""echo "L $n $(lsblk -nro MOUNTPOINT "$l" | tr '\n' ' ')"; done"""
+    r"""for l in /dev/disk/azure/scsi1/lun* /dev/disk/azure/data/by-lun/*; do n=${l##*/}; n=${n#lun}; """
+    r"""case $n in ''|*[!0-9]*) continue;; esac; """
+    r"""echo "L $n $(lsblk -nro MOUNTPOINT "$l" | tr '\n' ' ')"; done | sort -u"""
 )
 AWS_DISKS = (
     r"""for l in /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol*; do case $l in *-part*) continue;; esac; """
@@ -48,8 +52,7 @@ END = "E"
 BTRFS_STATES = ("loaded", "module", "absent")
 INCOMPLETE = "the command's output came back incomplete"
 UNREADABLE = "the command's output was not readable"
-LSBLK_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})")
-HEX = 16
+LSBLK_ESCAPES = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 
 # How long one read takes, for the question's estimate.
 RUN_COMMAND_SECONDS = 45
@@ -198,7 +201,7 @@ def listing(vms: Sequence[Vm], kind: str, group_of: Callable[[Vm], str]) -> List
     """List the VMs' names under each group, LISTED_NAMES at most, then how many more there are."""
     names: Dict[str, List[str]] = {}
     for vm in vms:
-        names.setdefault(group_of(vm), []).append(vm.name)
+        names.setdefault(printable(group_of(vm)), []).append(printable(vm.name))
     lines: List[str] = []
     left, rest, rest_groups = LISTED_NAMES, 0, 0
     for group in sorted(names):
@@ -263,8 +266,10 @@ def add_mount(mounts: Dict[str, int], value: str) -> None:
 
 
 def unescape_lsblk(text: str) -> str:
-    r"""Write lsblk's \xHH escapes, such as \x20 for a space in a mount point, as their characters."""
-    return LSBLK_ESCAPE.sub(lambda match: chr(int(match.group(1), HEX)), text)
+    r"""Write lsblk's \xHH escapes, each a byte, as their characters: \x20 for a space, \xc3\xa9 for an accented e."""
+    return LSBLK_ESCAPES.sub(
+        lambda match: bytes.fromhex(match.group(0).replace("\\x", "")).decode("utf-8", "replace"), text
+    )
 
 
 def kernel_version(kernel: str) -> Optional[Tuple[int, int]]:

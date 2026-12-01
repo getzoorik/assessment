@@ -1,29 +1,49 @@
 """The Kubernetes part's values: each cluster as the steps see it, and what the part found on it.
 
-A cluster's state is its pools, the machines of each pool, and the pods on those machines, and, once apps run fewer
-copies at quiet times, the machines and pods of those hours. Each pool's machines come in lines: machines of one type,
-bought one way, at one price. Requests are in scheduler units: CPU in millicores, memory and every other resource in
-whole units, and one pod slot under "pods".
+A cluster's state is its pools, the machines of each pool with what each costs, the pods on those machines, and the
+phases: the hours of the week that other machines run in. A line is a pool's machines of one type bought one way, which
+is how costs are rounded and reported. Requests are in scheduler units: CPU in millicores, memory and every other
+resource in whole units, and one pod slot under "pods".
 """
 
-from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Sequence, Tuple
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import FrozenSet, Mapping, Optional, Sequence, Tuple, Union
 
-from zoorik.cloud.aws import Ec2Instance, NodeGroup
-from zoorik.cloud.azure import AgentPool
+from zoorik.cloud.aws import Ec2Instance
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import HOURS_PER_MONTH, AllDay, Capacity
+from zoorik.savings import Place, Saving, joined
 
 MEMORY = "memory"
 PODS = "pods"
 DAEMON_SET = "DaemonSet"
+# The hours of a week.
+WEEK = 168
+# How many volumes a CSI driver that gives a node no count attaches there.
+UNBOUNDED = 2**31 - 1
 
 # A resource list, such as a pod's request, in scheduler units.
 Resources = Mapping[str, int]
-# A line's machines are counted by pool id, machine type and capacity.
-LineKey = Tuple[str, Optional[str], Optional[Capacity]]
+# A line: a pool's id, a machine type, how it is bought, and why it has no price; "" for one that has one.
+LineKey = Tuple[str, Optional[str], Optional[Capacity], str]
+
+
+class Hold(Enum):
+    """What sets a machine apart from one that is charged for at its type's price, for the hours it runs."""
+
+    RESERVATION = "its capacity is reserved"
+    HOST = "its host is dedicated"
+    # It is charged for while it runs, at a price of its own.
+    TENANCY = "its hardware is dedicated"
+    # The run can't tell whether something does.
+    UNKNOWN = "not known"
+
+
+# What keeps a machine charged for while it doesn't run.
+CHARGED_ANYWAY = frozenset({Hold.RESERVATION, Hold.HOST})
 
 
 @dataclass(frozen=True)
@@ -34,74 +54,101 @@ class ClusterId:
     account: str
     region: str
     name: str
+    # An AKS cluster's resource group, as another group may have a cluster of the same name; "" for an EKS cluster.
+    group: str = ""
 
 
 @dataclass(frozen=True)
 class ClusterRead:
-    """What the run read of one cluster: its API, and what the cloud's records say of its machines."""
+    """What the run read of one cluster: its API, and the EC2 instances of its region where its nodes need them."""
 
     snapshot: Snapshot
-    # The AKS cluster's agent pools, from its record.
-    agent_pools: Tuple[AgentPool, ...]
-    # The EKS cluster's managed node groups.
-    node_groups: Tuple[NodeGroup, ...]
-    # The region's EC2 instances, read only when an EKS node carries no provisioner's label.
-    instances: Tuple[Ec2Instance, ...]
+    # The region's EC2 instances by id, or why they couldn't be read; read only when an EKS node's labels leave out its
+    # pool or how it is bought.
+    instances: Union[Mapping[str, Ec2Instance], str]
+    # Each vCPU of its machines has a fee that has no price here.
+    vcpu_fee: bool = False
+    # Why the cluster takes no ARM machines; "" when it does.
+    no_arm: str = ""
+    # An AKS cluster's Windows licence, such as Windows_Server for one of the customer's own; "" for none.
+    licence: str = ""
+    # What sets the machines of an AKS cluster's pools apart, by the pool's id.
+    holds: Mapping[str, Hold] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
-class Line:
-    """A pool's machines of one type bought one way, and their hourly price, or why they have none."""
+class Rate:
+    """What a machine costs: its price and its fee an hour, its own disk a month, and the spot price it may run at."""
 
-    # None when the nodes don't name their machine type.
-    machine_type: Optional[str]
-    # None when the run can't tell how the machines are bought.
-    capacity: Optional[Capacity]
-    # The hourly list price, at spot for machines on spot; None when there is none, with the reason in note.
-    hourly: Optional[float]
-    note: str
-    # The hourly spot price its machines are counted at during quiet times; None while they stay at hourly.
+    # The list price; the spot price for a machine bought on spot.
+    hourly: float
+    fee: float = 0.0
+    disk: float = 0.0
+    # None for a machine on spot, and for a type with no spot price.
     spot: Optional[float] = None
-    # Why its machines stay at hourly during quiet times though they could run spot, such as no spot price.
-    spot_note: str = ""
+    # What it costs besides that has no price here: 1 for its disk, and its vCPUs for a fee on them.
+    uncounted: Tuple[int, int] = (0, 0)
+    # What its own disk costs a month on gp3; None when that isn't less.
+    cheaper_disk: Optional[float] = None
+
+    @property
+    def month(self) -> float:
+        """Give what a machine that runs every hour costs a month."""
+        return HOURS_PER_MONTH * (self.hourly + self.fee) + self.disk
 
 
 @dataclass(frozen=True)
 class Pool:
-    """A pool of machines, by the provisioner that runs it: its kind and name, and its lines."""
+    """A pool of machines, by the provisioner that runs it: its kind and name."""
 
     # Unique in its cluster: its kind and its name.
     id: str
     name: str
     kind: str
-    # An AKS pool in System mode, which keeps at least one machine.
-    system: bool
-    lines: Tuple[Line, ...]
-    # A pool a step adds beside another for a second machine type names that pool, whose DaemonSets it runs.
-    split_from: Optional[str] = None
 
-    @property
-    def priced(self) -> bool:
-        """Tell whether every line of the pool has a price; a pool that doesn't takes no part in the steps."""
-        return all(line.hourly is not None for line in self.lines)
+
+# The pool of the machines a step makes: it has every type, and runs all the cluster's DaemonSets.
+ONE_POOL = Pool("one big pool", "one big pool", "node pool")
+
+# The pool of the machines that run for a scheduled job alone, each at its price for the job's share of the week.
+JOBS_POOL = "scheduled jobs"
 
 
 @dataclass(frozen=True)
 class Machine:
-    """A machine of a pool: where it is, its labels and taints, and what it holds."""
+    """A machine of a pool: where it is, its labels and taints, what it holds, and what it costs."""
 
     name: str
     pool: str
+    # None when its node doesn't name its machine type.
     machine_type: Optional[str]
+    # None when the run can't tell how it is bought.
     capacity: Optional[Capacity]
     # Its zone label; "" for a machine in no zone.
     zone: str
-    # Its own labels, and its type's labels as its line's nodes show them.
     labels: Mapping[str, str]
     taints: Tuple[Taint, ...]
     allocatable: Resources
-    # How many volumes each CSI driver can attach to it.
+    # How many volumes it takes of each CSI driver it has.
     attach: Mapping[str, int]
+    # The kinds of Azure disk it takes besides standard ones: premium disks, Ultra Disk.
+    gives: FrozenSet[str]
+    # A machine of an AKS pool in System mode, which keeps at least one.
+    system: bool
+    # None when it has no price, with the reason in note; it counts in no total.
+    rate: Optional[Rate] = None
+    note: str = ""
+    # A closed machine keeps its pods and takes no other: one with no price, with a GPU, or not on Linux.
+    open: bool = True
+    # The labels that a machine a step makes may have or not, whatever labels holds; none on a node.
+    unsure: FrozenSet[str] = frozenset()
+    # None when nothing sets it apart, as nothing does a machine a step makes.
+    hold: Optional[Hold] = None
+
+    @property
+    def charged_anyway(self) -> bool:
+        """Tell whether it is charged for without running: it is on reserved capacity or on a dedicated host."""
+        return self.hold in CHARGED_ANYWAY
 
 
 @dataclass(frozen=True)
@@ -124,17 +171,28 @@ class Pod:
     pool: str
     # Its request with one pod slot, as the scheduler counts it.
     request: Resources
-    # The volumes its claims are bound to.
+    # What each of its containers and init containers asks, by name, and its pod-level requests before they are held
+    # up to what those come to; None when it sets none.
+    requests: Mapping[str, Resources]
+    level: Optional[Resources]
+    # The volumes its claims are bound to, and the kinds of Azure disk a machine must take for them.
     volumes: Tuple[PersistentVolume, ...]
-    # The operating system and CPU architecture of its machine today, which its images run on.
+    needs: FrozenSet[str]
+    # What its images run on: the operating system, CPU architecture and Windows build of its machine today, and any
+    # other architecture a step takes them to be built for.
     os: Optional[str]
-    arch: Optional[str]
+    archs: FrozenSet[Optional[str]]
+    build: Optional[str]
     # Why it stays on its node, such as a pod nothing would recreate; None for a pod that may move.
     stays: Optional[str]
+    # Smaller pods gave each of its running containers a request for what it uses.
+    sized: bool
     # Smaller pods raised one of its containers above today's request.
     raised: bool
     # Smaller pods would raise its workload, but a machine has no room for that, so it keeps today's requests.
     held: bool
+    # The node labels its own rules read, once its pools' are gone: a machine unsure of one of them takes it not.
+    reads: FrozenSet[str] = frozenset()
 
     @property
     def key(self) -> str:
@@ -147,21 +205,19 @@ class Pod:
         return self.workload.kind == DAEMON_SET or self.source.static
 
 
-@dataclass(frozen=True)
-class QuietHours:
-    """The machines that run at quiet times, 12 hours a day, and the pods on them, with apps at fewer copies."""
+def line_of(machine: Machine) -> LineKey:
+    """Give the line a machine is in."""
+    return (machine.pool, machine.machine_type, machine.capacity, machine.note)
 
+
+@dataclass(frozen=True)
+class Phase:
+    """Hours of the week, and the machines that run and the pods on them in those hours."""
+
+    # Of the week's.
+    hours: int
     machines: Tuple[Machine, ...]
     pods: Tuple[Pod, ...]
-
-
-def counted(machines: Sequence[Machine]) -> Dict[LineKey, int]:
-    """Count machines by line: pool id, machine type and capacity."""
-    counts: Dict[LineKey, int] = {}
-    for machine in machines:
-        key = (machine.pool, machine.machine_type, machine.capacity)
-        counts[key] = counts.get(key, 0) + 1
-    return counts
 
 
 @dataclass(frozen=True)
@@ -171,26 +227,27 @@ class ClusterState:
     pools: Tuple[Pool, ...]
     machines: Tuple[Machine, ...]
     pods: Tuple[Pod, ...]
-    # The quiet hours' machines and pods once apps run fewer copies then; None while the same machines run all day.
-    quiet: Optional[QuietHours] = None
+    # The hours in which other machines run, such as fewer of them at quiet times.
+    phases: Tuple[Phase, ...] = ()
+    # Every autoscaler's minimum may be lowered, those that something else sets too.
+    lowered: bool = False
 
-    def counts(self) -> Dict[LineKey, int]:
-        """Count the machines of each line."""
-        return counted(self.machines)
-
-    def quiet_counts(self) -> Dict[LineKey, int]:
-        """Count the machines of each line at quiet times."""
-        return self.counts() if self.quiet is None else counted(self.quiet.machines)
+    def times(self) -> Tuple[Phase, ...]:
+        """Give every hour of the week: the hours no phase takes, with the state's own machines, then the phases."""
+        left = WEEK - sum(phase.hours for phase in self.phases)
+        return (Phase(left, self.machines, self.pods), *self.phases)
 
 
 @dataclass(frozen=True)
 class StepResult:
-    """What one step left: the cost a month before and after it, in whole dollars, and the page-1 row it counts in."""
+    """What one step left: the cost a month before and after it, in whole dollars, and the row it counts in."""
 
     name: str
     row: str
     # The assumption its figure rests on, stated beside it; "" for none.
     assumption: str
+    # How it is saved, DIRECT or INDIRECT.
+    todo: str
     before: int
     after: int
 
@@ -215,10 +272,6 @@ class LineResult:
     after: int
     # Its machines at quiet times, after the steps.
     quiet: int
-    # The hourly spot price its machines are counted at during quiet times, and why they stay regular when they could
-    # run spot; None and "" when neither applies.
-    spot: Optional[float]
-    spot_note: str
     # An unpriced line counts in neither total, so its costs are 0.
     cost_today: int
     cost_after: int
@@ -260,16 +313,28 @@ class ClusterResult:
     steps: Tuple[StepResult, ...]
     workloads: Tuple[WorkloadResult, ...]
     apps: Tuple[AppResult, ...]
-    # The pods nothing would recreate, which stay on their nodes.
-    bare_pods: int
-    # Fargate and virtual nodes: not machines the run counts.
+    # The priced machines that have a GPU, and those without one that run Windows, which stay as they are.
+    gpu_machines: int
+    windows_machines: int
+    # Fargate, virtual and AKS-hosted nodes, and nodes that give pods no room: not machines the run counts.
     not_machines: int
     # Why the cluster's usage wasn't read, so its pods keep today's requests; None when it was.
     usage: Optional[str]
-    # Why cheaper machine types couldn't be counted on the cluster; None when they could, or no pool could change.
-    cheaper_types: Optional[str]
-    # Why fewer copies at quiet times couldn't be counted on the cluster; None when they could.
+    # Why the pods' volumes weren't read, so the pods with volume claims stay on their nodes; None when they were, or
+    # no pod stays for it.
+    volumes: Optional[str]
+    # Why cheaper machine types couldn't be counted on some of the cluster's parts, each reason once.
+    cheaper_types: Tuple[str, ...]
+    # Why fewer copies and autoscalers at quiet times couldn't be counted on the cluster; None when they could.
     fewer_copies: Optional[str]
+    # What the machines' costs leave out, such as disks that couldn't be read or spot prices, each reason once.
+    cost_notes: Tuple[str, ...]
+    # What the customer can save on it with steps of their own, worked out on what the steps leave: a row for each.
+    manual: Tuple[Saving, ...]
+    # The machines that run all day at their regular price, after all those steps.
+    all_day: Tuple[AllDay, ...]
+    # What its machines cost a month that stays without them: reserved capacity, and dedicated hosts.
+    charged_anyway: float
 
     @property
     def today(self) -> int:
@@ -293,9 +358,12 @@ class NotAssessed:
 
     cloud: str
     account: str
+    # Empty when the cluster's record gives none.
     region: str
     name: str
     reason: str
+    # Not so for one that is stopped, being made or being deleted: its cloud takes no change of it.
+    runs: bool = True
 
 
 @dataclass(frozen=True)
@@ -316,18 +384,46 @@ class KubernetesResult:
     unread: Tuple[Unread, ...]
     # Azure subscriptions' names by id.
     subscriptions: Mapping[str, str]
+    # What the clusters pay for themselves and could do without, one saving for each kind of fee.
+    fees: Tuple[Saving, ...] = ()
+    # What they could save on the pods that their cloud runs on no machine of theirs.
+    pods: Tuple[Saving, ...] = ()
+    # What they pay for that nobody uses.
+    unused: Tuple[Saving, ...] = ()
+    # The clusters with no apps, which count there whole.
+    idle: Tuple[ClusterId, ...] = ()
+    # The machines that run all day at their regular price, whatever else is done.
+    all_day: Tuple[AllDay, ...] = ()
+    # The provider id of each node, in lowercase.
+    nodes: Tuple[str, ...] = ()
 
     @property
     def today(self) -> int:
         """Give the cost a month today of every assessed cluster's priced machines."""
         return sum(cluster.today for cluster in self.clusters)
 
-    @property
-    def after(self) -> int:
-        """Give the cost a month after the steps."""
-        return sum(cluster.after for cluster in self.clusters)
+    def runs_on(self, machine: str) -> bool:
+        """Tell whether a machine, by its id in its cloud, is one that a cluster's node is on."""
+        end = f"/{machine.lower().lstrip('/')}"
+        return any(node.endswith(end) for node in self.nodes)
 
     @property
-    def saving(self) -> int:
-        """Give the saving a month."""
-        return self.today - self.after
+    def manual(self) -> Tuple[Saving, ...]:
+        """Give what the customer can save with steps of their own: each row once, over every assessed cluster."""
+        return joined(saving for cluster in self.clusters for saving in cluster.manual)
+
+    @property
+    def places(self) -> Tuple[Place, ...]:
+        """Give where each cluster is whose record gives it, those that weren't read too."""
+        return places_of((*(each.cluster for each in self.clusters), *self.not_assessed))
+
+    @property
+    def with_apps(self) -> Tuple[Place, ...]:
+        """Give where each cluster is that may run apps: those read that have some, and those not read that run."""
+        read = (each.cluster for each in self.clusters if each.cluster not in self.idle)
+        return places_of((*read, *(each for each in self.not_assessed if each.runs)))
+
+
+def places_of(clusters: Sequence[Union[ClusterId, NotAssessed]]) -> Tuple[Place, ...]:
+    """Give where each of the clusters is whose region is known."""
+    return tuple(Place(each.cloud, each.account, each.region, each.name) for each in clusters if each.region)

@@ -1,21 +1,22 @@
 """The Kubernetes pages: each cluster with a cost today, the largest saving first, in up to four cards.
 
-The first card names the cluster and gives each step's cost a month before and after it, with the assumption a step
-rests on. The second gives each node pool's machines today and after, and at quiet times when those differ, as a mix
-of machine types, and their cost. The third gives what each workload frees and its share of the row the steps split.
-The fourth names each app that runs fewer copies at quiet times.
+The first card names the cluster and gives the cost a month before and after each step that saves something, with the
+assumption the step rests on. The second gives each node pool's machines today and after, and at quiet times when those
+differ, as a mix of machine types, and their cost. The third gives what each workload frees and its share of the row the
+steps split. The fourth names each app that runs fewer copies at quiet times.
 """
 
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.keys import PLATFORMS
-from zoorik.format import count, usd
-from zoorik.kubernetes.model import AppResult, ClusterResult, KubernetesResult, LineResult, WorkloadResult
+from zoorik.format import TIMES, count, usd
+from zoorik.kubernetes.model import ONE_POOL, AppResult, ClusterResult, KubernetesResult, LineResult, WorkloadResult
 from zoorik.kubernetes.steps import SHARED_ROW
 from zoorik.pricing.machines import Capacity
 from zoorik.report.blocks import (
     CARD_GAP,
     GAP,
+    NOTE,
     SECTION_GAP,
     Card,
     Cell,
@@ -26,11 +27,11 @@ from zoorik.report.blocks import (
     Section,
     Table,
     Title,
+    text,
 )
 from zoorik.report.figures import (
     ARROW,
     DOT,
-    TIMES,
     assumption,
     change_cell,
     cores,
@@ -39,9 +40,12 @@ from zoorik.report.figures import (
     saving_cell,
     size_name,
 )
-from zoorik.report.names import Kind, Names
+from zoorik.report.names import Names
 from zoorik.report.pdf import MUTED
+from zoorik.savings import Kind
 
+# What each cluster's costs hold.
+COSTS = "A machine's cost is its list price, its own disk, and the Defender or EKS Auto Mode fee it pays."
 # The workloads a cluster's table names one by one; the others share one row.
 TOP_WORKLOADS = 6
 STEP_COLUMNS = (Column(0.52), Column(0.16, "r"), Column(0.16, "r"), Column(0.16, "r"))
@@ -58,6 +62,7 @@ def kubernetes_pages(report: Report, number: int, kubernetes: KubernetesResult, 
     shown = [cluster for cluster in kubernetes.clusters if cluster.today > 0]
     shown.sort(key=lambda cluster: (-cluster.saving, names.name(Kind.CLUSTER, cluster.cluster.name)))
     report.add(Section(number, "Kubernetes"), GAP, keep=True)
+    report.add(text(COSTS, NOTE, 1.5), SECTION_GAP, keep=True)
     for index, cluster in enumerate(shown):
         report.add(steps_card(cluster, kubernetes.subscriptions, names), GAP if index else SECTION_GAP)
         report.add(pools_card(cluster, names), CARD_GAP)
@@ -70,7 +75,7 @@ def kubernetes_pages(report: Report, number: int, kubernetes: KubernetesResult, 
 
 
 def steps_card(cluster: ClusterResult, subscriptions: Mapping[str, str], names: Names) -> Card:
-    """Give a cluster's first card: its name, platform, region, account and machines, and each step's cost."""
+    """Give a cluster's first card: its name, platform, region, account and machines, and what each step saves."""
     where = cluster.cluster
     account = names.account(where.cloud, where.account, subscriptions)
     meta = DOT.join([PLATFORMS[where.cloud], where.region, account, machines(cluster.lines)])
@@ -78,6 +83,7 @@ def steps_card(cluster: ClusterResult, subscriptions: Mapping[str, str], names: 
     rows: List[Row] = [
         [Cell(step.name, assumption(step.assumption)), usd(step.before), usd(step.after), saving_cell(step.saving)]
         for step in cluster.steps
+        if step.saving
     ]
     total: Row = ["All steps", usd(cluster.today), usd(cluster.after), saving_cell(cluster.saving)]
     return Card.of(Table(STEP_COLUMNS, ["Step", "Before", "After", "Saving"], rows, total), heading)
@@ -89,7 +95,7 @@ def pools_card(cluster: ClusterResult, names: Names) -> Card:
     for line in cluster.lines:
         pools.setdefault((line.kind, line.pool), []).append(line)
     rows = [
-        pool_row(Cell(names.name(Kind.POOL, pool, cluster.cluster.name), kind, bold=True), lines, cluster.cluster.cloud)
+        pool_row(Cell(pool_name(pool, cluster, names), kind, bold=True), lines, cluster.cluster.cloud)
         for (kind, pool), lines in pools.items()
     ]
     total: Optional[Row] = None
@@ -105,14 +111,19 @@ def pools_card(cluster: ClusterResult, names: Names) -> Card:
     return Card.of(Table(POOL_COLUMNS, head, rows, total), Title("Node pools", "a month, at list prices"))
 
 
+def pool_name(pool: str, cluster: ClusterResult, names: Names) -> str:
+    """Name a pool; the run's own, of the machines a step makes, isn't the customer's to hide."""
+    return pool if pool == ONE_POOL.name else names.name(Kind.POOL, pool, cluster.cluster.name)
+
+
 def pool_row(name: Cell, lines: Sequence[LineResult], cloud: str) -> Row:
     """Give a pool's row: its machines today and after, and their cost; a line with no price counts in neither.
 
     Under them come its machines at quiet times, when those differ from its machines after.
     """
-    mix_today = fleet(lines, [line.today for line in lines], cloud, quiet=False)
-    mix_after = fleet(lines, [line.after for line in lines], cloud, quiet=False)
-    mix_quiet = fleet(lines, [line.quiet for line in lines], cloud, quiet=True)
+    mix_today = fleet(lines, [line.today for line in lines], cloud)
+    mix_after = fleet(lines, [line.after for line in lines], cloud)
+    mix_quiet = fleet(lines, [line.quiet for line in lines], cloud)
     mix = Cell(f"{mix_today} {ARROW} {mix_after}", "" if mix_quiet == mix_after else f"at quiet times: {mix_quiet}")
     unpriced = [line for line in lines if line.hourly is None]
     if len(unpriced) == len(lines):
@@ -129,22 +140,18 @@ def machines(lines: Sequence[LineResult]) -> str:
     return f"{sum(line.today for line in lines)} {ARROW} {count(sum(line.after for line in lines), 'machine')}"
 
 
-def fleet(lines: Sequence[LineResult], numbers: Sequence[int], cloud: str, *, quiet: bool) -> str:
+def fleet(lines: Sequence[LineResult], numbers: Sequence[int], cloud: str) -> str:
     """Write a pool's machines, numbers of each line, as a mix such as 3 x D4s v5 + 1 x D8s v5 spot; 0 for none."""
-    parts = [line_machines(line, number, cloud, quiet=quiet) for line, number in zip(lines, numbers) if number]
+    parts = [line_machines(line, number, cloud) for line, number in zip(lines, numbers) if number]
     return " + ".join(parts) if parts else "0"
 
 
-def line_machines(line: LineResult, number: int, cloud: str, *, quiet: bool) -> str:
-    """Write number machines of a line: by their type, and so when on spot; by count alone when the type isn't known.
-
-    At quiet times a line counted on spot then is on spot.
-    """
+def line_machines(line: LineResult, number: int, cloud: str) -> str:
+    """Write number machines of a line: by their type, and so when on spot; by count alone when the type isn't known."""
     if line.machine_type is None:
         return count(number, "machine")
     machine = f"{number} {TIMES} {size_name(cloud, line.machine_type)}"
-    spot = line.capacity == Capacity.SPOT.value or (quiet and line.spot is not None)
-    return f"{machine} spot" if spot else machine
+    return f"{machine} spot" if line.capacity == Capacity.SPOT.value else machine
 
 
 def workloads_card(cluster: ClusterResult, names: Names) -> Optional[Card]:

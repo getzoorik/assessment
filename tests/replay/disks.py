@@ -8,7 +8,7 @@ from these answers.
 import json
 import urllib.parse
 from dataclasses import dataclass
-from typing import List, Mapping, Optional, Sequence, Tuple
+from typing import AbstractSet, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.recording import Body, Call, Fetch
 from tests.replay.scenarios import (
@@ -34,7 +34,8 @@ from zoorik.cloud.aws import AwsScope
 from zoorik.cloud.azure import AzureScope
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.disks.guest import GUEST_SCRIPT
-from zoorik.disks.metrics import AZURE_METRICS, EBS_METRICS
+from zoorik.metrics.aws import EBS_METRICS
+from zoorik.metrics.azure import DATA_METRICS
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 
 GIB = 2**30
@@ -72,6 +73,8 @@ class DiskScenario:
 
 # ---------------------------------------------------------------- Azure answers
 
+SET_ID = f"/subscriptions/{SUB}/resourceGroups/{GROUP}/providers/Microsoft.Compute/availabilitySets/set-one"
+
 
 def graph_args(query: str) -> List[str]:
     """Give the az rest arguments of one Resource Graph query over the subscription."""
@@ -79,12 +82,17 @@ def graph_args(query: str) -> List[str]:
     return ["rest", "--method", "post", "--url", azure_cloud.GRAPH_URL, "--body", json.dumps(body)]
 
 
+def vms_read(vms: Sequence[Json]) -> Call:
+    """Make Resource Graph's answer on the subscription's VMs."""
+    return az_call(graph_args(azure_cloud.VM_QUERY), {"data": list(vms)})
+
+
 def azure_inventory(vms: Sequence[Json], disks: Sequence[Json], groups: Sequence[Json] = ()) -> List[Call]:
     """Make Resource Graph's answers: the subscription is readable and holds the VMs, the disks and managed groups."""
     return [
         az_call(graph_args(azure_cloud.SUBSCRIPTIONS_QUERY), {"data": [{"subscriptionId": SUB}]}),
         az_call(graph_args(azure_cloud.DISK_QUERY), {"data": list(disks)}),
-        az_call(graph_args(azure_cloud.VM_QUERY), {"data": list(vms)}),
+        vms_read(vms),
         az_call(graph_args(azure_cloud.MANAGED_GROUPS_QUERY), {"data": list(groups)}),
     ]
 
@@ -94,9 +102,19 @@ def vm_id(name: str, group: str = GROUP) -> str:
     return f"/subscriptions/{SUB}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachines/{name}"
 
 
+def set_id(name: str) -> str:
+    """Give a scale set's resource id."""
+    return f"/subscriptions/{SUB}/resourceGroups/{GROUP}/providers/Microsoft.Compute/virtualMachineScaleSets/{name}"
+
+
 def disk_id(name: str, group: str = GROUP) -> str:
     """Give a managed disk's resource id."""
     return f"/subscriptions/{SUB}/resourceGroups/{group}/providers/Microsoft.Compute/disks/{name}"
+
+
+def bare_terms() -> Json:
+    """Give what a VM's and a scale set's rows say of its tags and its terms: nothing special."""
+    return {"tags": None, "priority": "", "licence": "", "host": "", "reservation": "", "proximity": ""}
 
 
 def vm_row(name: str, data: Sequence[Json], **changes: object) -> Json:
@@ -111,7 +129,19 @@ def vm_row(name: str, data: Sequence[Json], **changes: object) -> Json:
         "size": "Standard_D8s_v5",
         "osType": "Linux",
         "power": "PowerState/running",
+        "availabilitySet": "",
         "dataDisks": list(data),
+        "osDisk": attached(0, f"{name}-os", 30),
+        "created": "2024-01-15T08:00:00.1234567+00:00",
+        **bare_terms(),
+        "scaleSet": "",
+        "security": "",
+        "hostEncryption": "",
+        "generation": "V2",
+        "controller": "SCSI",
+        "ultra": "",
+        "hibernation": "",
+        "interfaces": 1,
     }
     row.update(changes)
     return row
@@ -141,8 +171,18 @@ def disk_row(name: str, size_gb: int, tier: str, sku: str = "Premium_LRS", share
         "sizeGb": size_gb,
         "iops": iops,
         "mbps": mbps,
-        "ade": None,
+        "ade": "",
         "maxShares": shares,
+        "resourceGroup": GROUP,
+        "tags": None,
+        "state": "Attached",
+        "holder": "",
+        "osType": "",
+        "created": "2024-01-15T08:00:00.1234567+00:00",
+        "bursting": "",
+        "sector": None,
+        "image": "",
+        "encryption": "EncryptionAtRestWithPlatformKey",
     }
 
 
@@ -231,34 +271,75 @@ def guest_output(tag: str, disks: Sequence[Tuple[str, Sequence[str]]], used_gib:
     return "\n".join(lines) + "\n"
 
 
-def hour(stamp: str, ops: Tuple[float, float], bytes_per_second: Tuple[float, float], field: str = "maximum") -> Json:
+# Which Azure cloud az is signed in to.
+AZURE_CLOUD = az_call(["cloud", "show"], {"name": "AzureCloud", "isActive": True})
+
+
+def hour(
+    stamp: str, ops: Tuple[float, float], bytes_per_second: Tuple[float, float], field: str = "maximum"
+) -> Dict[str, Json]:
     """Make one hour of a disk's four metrics: reads and writes, operations then bytes, each its figure under field."""
     figures = (*ops, *bytes_per_second)
-    return {metric: {"timeStamp": stamp, field: figure} for metric, figure in zip(AZURE_METRICS, figures)}
+    return {metric: {"timeStamp": stamp, field: figure} for metric, figure in zip(DATA_METRICS, figures)}
 
 
-def monitor(disk: str, hours: Sequence[Json]) -> Call:
-    """Make Azure Monitor's answer for one disk: each metric's data points, hour by hour."""
-    query = urllib.parse.urlencode(
-        {
-            "api-version": "2023-10-01",
-            "metricnames": ",".join(AZURE_METRICS),
-            "timespan": f"{START}/{END}",
-            "interval": "PT1H",
-            "aggregation": "Maximum",
-        },
-        quote_via=urllib.parse.quote,
-    )
-    value = [
-        {
-            "name": {"value": metric, "localizedValue": metric},
-            "unit": "CountPerSecond" if "Operations" in metric else "BytesPerSecond",
-            "timeseries": [{"metadatavalues": [], "data": [point[metric] for point in hours]}],
-        }
-        for metric in AZURE_METRICS
+def changes(*rows: Json) -> Call:
+    """Make Resource Graph's answer of what changed in the last 14 days."""
+    return az_call(graph_args(azure_cloud.CHANGES_QUERY), {"data": list(rows)})
+
+
+def monitor_args(vms: Sequence[str], metrics: Sequence[str], **query: str) -> List[str]:
+    """Give the az arguments of one batch read of Azure Monitor: metrics of VMs, each hour of the window unless told."""
+    host = "metrics.monitor.azure.com"
+    asked = {
+        "api-version": "2023-10-01",
+        "metricnamespace": "Microsoft.Compute/virtualMachines",
+        "metricnames": ",".join(metrics),
+        "starttime": START,
+        "endtime": END,
+        "interval": "PT1H",
+        **query,
+    }
+    url = f"https://{REGION}.{host}/subscriptions/{SUB}/metrics:getBatch?"
+    url += urllib.parse.urlencode(asked, quote_via=urllib.parse.quote)
+    body = json.dumps({"resourceids": sorted(vm_id(vm).lower() for vm in vms)})
+    return ["rest", "--method", "post", "--resource", f"https://{host}", "--url", url, "--body", body]
+
+
+def series(metric: str, points: Mapping[Optional[int], Sequence[Json]]) -> Json:
+    """Make one metric's series: its points by LUN, or under None for a metric that has no LUN."""
+    found = []
+    for index, (lun, data) in enumerate(points.items()):
+        # Azure Monitor writes the dimension's name in either case, in one answer.
+        dimension = {"name": {"value": "LUN" if index % 2 else "Lun"}, "value": str(lun)}
+        found.append({"metadatavalues": [] if lun is None else [dimension], "data": list(data)})
+    return {"name": {"value": metric, "localizedValue": metric}, "errorCode": "Success", "timeseries": found}
+
+
+def vm_metrics(vm: str, values: Sequence[Json]) -> Json:
+    """Make one VM's part of a batch answer: its metrics' series."""
+    return {"resourceid": vm_id(vm).lower(), "namespace": "Microsoft.Compute/virtualMachines", "value": list(values)}
+
+
+def data_metrics(vms: Mapping[str, Mapping[int, Sequence[Mapping[str, Json]]]]) -> Call:
+    """Make Azure Monitor's answer about the data disks of VMs: each LUN's points, hour by hour."""
+    args = monitor_args(list(vms), DATA_METRICS, aggregation="Maximum,Average", filter="LUN eq '*'", top="500")
+    values = [
+        vm_metrics(
+            vm,
+            [
+                series(metric, {lun: [point[metric] for point in hours] for lun, hours in luns.items()})
+                for metric in DATA_METRICS
+            ],
+        )
+        for vm, luns in vms.items()
     ]
-    url = f"{disk_id(disk)}/providers/Microsoft.Insights/metrics?{query}"
-    return az_call(["rest", "--method", "get", "--url", url], {"timespan": f"{START}/{END}", "value": value})
+    return az_call(args, {"values": values})
+
+
+def monitor(vms: Mapping[str, Mapping[int, Sequence[Mapping[str, Json]]]], *changed: Json) -> List[Call]:
+    """Make the answers the data disks of VMs are measured by: the cloud, what changed and each LUN's points."""
+    return [AZURE_CLOUD, changes(*changed), data_metrics(vms)]
 
 
 def retail_item(product: str, meter: str, unit: str, price: float, tier_minimum: float = 0.0) -> Json:
@@ -280,27 +361,26 @@ AZURE_PRICE_QUERY = (
 )
 # The region's disk prices: Premium SSD tiers a month, and Premium SSD v2 an hour, with 3,000 IOPS and 125 MB/s free.
 # Standard SSD has no price, so its disks are not priced.
-AZURE_PRICES = Fetch(
-    RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": AZURE_PRICE_QUERY}),
-    Body(
-        {
-            "Items": [
-                retail_item("Premium SSD Managed Disks", "P10 LRS Disk", "1/Month", 20.0),
-                retail_item("Premium SSD Managed Disks", "P15 LRS Disk", "1/Month", 40.0),
-                retail_item("Premium SSD Managed Disks", "P20 LRS Disk", "1/Month", 70.0),
-                retail_item("Premium SSD Managed Disks", "P30 LRS Disk", "1/Month", 130.0),
-                retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Capacity", "1 GiB/Hour", 0.0001),
-                retail_item("Azure Premium SSD v2", "Premium LRS Provisioned IOPS", "1/Hour", 0.0),
-                retail_item("Azure Premium SSD v2", "Premium LRS Provisioned IOPS", "1/Hour", 0.00001, 3000.0),
-                retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0.0),
-                retail_item(
-                    "Azure Premium SSD v2", "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0.0001, 125.0
-                ),
-            ],
-            "NextPageLink": None,
-        }
-    ),
+DISK_ITEMS = (
+    retail_item("Premium SSD Managed Disks", "P10 LRS Disk", "1/Month", 20.0),
+    retail_item("Premium SSD Managed Disks", "P15 LRS Disk", "1/Month", 40.0),
+    retail_item("Premium SSD Managed Disks", "P20 LRS Disk", "1/Month", 70.0),
+    retail_item("Premium SSD Managed Disks", "P30 LRS Disk", "1/Month", 130.0),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Capacity", "1 GiB/Hour", 0.0001),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned IOPS", "1/Hour", 0.0),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned IOPS", "1/Hour", 0.00001, 3000.0),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0.0),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0.0001, 125.0),
 )
+
+
+def disk_prices(*items: Json) -> Fetch:
+    """Make the fetch of the region's disk prices, whose list holds items."""
+    url = RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": AZURE_PRICE_QUERY})
+    return Fetch(url, Body({"Items": list(items), "NextPageLink": None}))
+
+
+AZURE_PRICES = disk_prices(*DISK_ITEMS)
 
 
 def azure_scenario(name: str, calls: Sequence[Call], answers: Sequence[Optional[bool]] = ()) -> DiskScenario:
@@ -358,6 +438,7 @@ def instance_type(name: str, nvme: str, baseline_iops: int, baseline_mbps: float
         "VCpuInfo": {"DefaultVCpus": 8},
         "MemoryInfo": {"SizeInMiB": 32768},
         "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
+        "SupportedVirtualizationTypes": ["hvm"],
         "BurstablePerformanceSupported": False,
         "EbsInfo": ebs,
         "NetworkInfo": {
@@ -425,16 +506,41 @@ def ssm_read(instance_id: str, printed: str) -> List[Call]:
     ]
 
 
-def cloudwatch(volume_id: str, per_minute: Tuple[float, float, float, float]) -> List[Call]:
-    """Make CloudWatch's answers for one volume: one hour of each metric, its busiest minute's count."""
-    calls = []
-    for (metric, _, _), figure in zip(EBS_METRICS, per_minute):
-        args = ["cloudwatch", "get-metric-statistics", "--namespace", "AWS/EBS", "--metric-name", metric]
-        args += ["--dimensions", f"Name=VolumeId,Value={volume_id}", "--start-time", START, "--end-time", END]
-        args += ["--period", "3600", "--statistics", "Maximum", "--region", EU]
-        point = {"Timestamp": CLOUDWATCH_HOUR, "Maximum": figure, "Unit": "Count" if "Ops" in metric else "Bytes"}
-        calls.append(aws_call(args, {"Label": metric, "Datapoints": [point]}))
-    return calls
+def metric_data_args(
+    asked: Sequence[Tuple[str, str, Mapping[str, str]]], short: AbstractSet[str] = frozenset()
+) -> List[str]:
+    """Give the aws arguments of one get-metric-data call: each series' namespace, metric and dimensions.
+
+    The metrics named in short are read every 5 minutes, and the others every hour.
+    """
+    queries = []
+    for index, (namespace, metric, dimensions) in enumerate(asked):
+        named = [{"Name": name, "Value": value} for name, value in dimensions.items()]
+        found = {"Namespace": namespace, "MetricName": metric, "Dimensions": named}
+        stat = {"Metric": found, "Period": 300 if metric in short else 3600, "Stat": "Maximum"}
+        queries.append({"Id": f"m{index}", "MetricStat": stat})
+    args = ["cloudwatch", "get-metric-data", "--start-time", START, "--end-time", END]
+    return [*args, "--metric-data-queries", json.dumps(queries, separators=(",", ":")), "--region", EU]
+
+
+def metric_data(hours: Sequence[Mapping[str, float]]) -> Json:
+    """Make get-metric-data's answer: each series' figures by hour, in the order they were asked."""
+    results = [
+        {"Id": f"m{index}", "Timestamps": list(found), "Values": list(found.values()), "StatusCode": "Complete"}
+        for index, found in enumerate(hours)
+    ]
+    return {"MetricDataResults": results, "Messages": []}
+
+
+def cloudwatch(volumes: Mapping[str, Sequence[float]]) -> Call:
+    """Make CloudWatch's answer about volumes: one hour of each metric, its busiest minute's count, or none."""
+    asked = [
+        ("AWS/EBS", metric, {"VolumeId": volume_id}) for volume_id in sorted(volumes) for metric, _, _ in EBS_METRICS
+    ]
+    hours: List[Mapping[str, float]] = []
+    for _, figures in sorted(volumes.items()):
+        hours += [{CLOUDWATCH_HOUR: figure} for figure in figures] or [{} for _ in EBS_METRICS]
+    return aws_call(metric_data_args(asked), metric_data(hours))
 
 
 def product(kind: str, usage: str, unit: str, price: str) -> str:
@@ -480,39 +586,45 @@ def aws_scenario(name: str, calls: Sequence[Call], answers: Sequence[Optional[bo
 # ---------------------------------------------------------------- Azure scenarios
 
 
-def linux_vm() -> DiskScenario:
+LINUX_VM = vm_row("vm-one", [attached(0, "data-one", 1024), attached(1, "data-two", 512)])
+
+
+# The data disks of the Linux VM.
+LINUX_DISKS = (disk_row("data-one", 1024, "P30"), disk_row("data-two", 512, "P20"))
+
+
+def linux_vm(*others: str) -> DiskScenario:
     """Assess a Linux VM in zone 1 with a P30 and a P20 data disk, read after a yes: its pool goes on Premium SSD v2.
 
     Used: 200 + 50 = 250 GiB, so the pool holds 300 GiB: five 64 GiB members and the 8 GiB small one, 328 GB. The
     peak (600 IOPS, 34 MB/s) is below each member's free 3,000 IOPS and 125 MB/s, so each costs its GiB x 0.0001 x
     730 hours: 4.67 for 64 GiB and 0.58 for 8 GiB, 23.93 in all. The disks cost 130 + 70 = 200, so the saving is
-    176.07 a month.
+    176.07 a month. The region's other VMs, called others, have no data disks.
     """
-    vm = vm_row("vm-one", [attached(0, "data-one", 1024), attached(1, "data-two", 512)])
-    disks = [disk_row("data-one", 1024, "P30"), disk_row("data-two", 512, "P20")]
     printed = guest_output("L", [("0", ["/data"]), ("1", ["/logs"])], {"/data": 200, "/logs": 50}, AZURE_KERNEL)
+    one = [hour(HOUR_ONE, (300, 200), (20e6, 10e6)), hour(HOUR_TWO, (100, 100), (5e6, 5e6))]
+    two = [hour(HOUR_ONE, (50, 50), (2e6, 2e6)), hour(HOUR_TWO, (20, 20), (1e6, 1e6))]
     calls = [
-        *azure_inventory([vm], disks),
+        *azure_inventory([LINUX_VM], LINUX_DISKS),
         skus(),
         run_command("vm-one", printed),
-        monitor("data-one", [hour(HOUR_ONE, (300, 200), (20e6, 10e6)), hour(HOUR_TWO, (100, 100), (5e6, 5e6))]),
-        monitor("data-two", [hour(HOUR_ONE, (50, 50), (2e6, 2e6)), hour(HOUR_TWO, (20, 20), (1e6, 1e6))]),
+        *monitor({"vm-one": {0: one, 1: two}, **{other: {} for other in others}}),
     ]
     return azure_scenario("linux-vm", calls, (True,))
 
 
 def shared_disk() -> DiskScenario:
-    """Assess a P20 shared by two VMs in no zone, one of which also has a P30 of its own.
+    """Assess a P20 shared by two VMs of one availability set, one of which also has a P30 of its own.
 
     The shared disk stays as it is: the VM with only it has no pool, and the other VM's pool takes only its own disk.
-    That pool goes on Premium SSD (Premium SSD v2 is not offered to a VM in no zone here): 100 GiB used needs 150, so
+    That pool goes on Premium SSD (a VM in an availability set takes no Premium SSD v2): 100 GiB used needs 150, so
     three 128 GiB members at P10's 20, 60 in all, against the P30's 130, a saving of 70. The disks cost 70 + 130 =
     200 today: the shared disk counts once.
     """
     shared = attached(0, "shared-one", 512)
     vms = [
-        vm_row("vm-one", [shared, attached(1, "data-one", 1024)], zones=None),
-        vm_row("vm-two", [shared], zones=None),
+        vm_row("vm-one", [shared, attached(1, "data-one", 1024)], zones=None, availabilitySet=SET_ID),
+        vm_row("vm-two", [shared], zones=None, availabilitySet=SET_ID),
     ]
     disks = [disk_row("data-one", 1024, "P30"), disk_row("shared-one", 512, "P20", shares=2)]
     one = guest_output("L", [("0", ["/shared"]), ("1", ["/data"])], {"/shared": 300, "/data": 100}, AZURE_KERNEL)
@@ -522,13 +634,17 @@ def shared_disk() -> DiskScenario:
         skus(),
         run_command("vm-one", one),
         run_command("vm-two", two),
-        monitor("data-one", [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]),
+        *monitor({"vm-one": {1: [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]}, "vm-two": {}}),
     ]
     return azure_scenario("shared-disk", calls, (True,))
 
 
 def priced_and_unpriced() -> DiskScenario:
-    """Assess a VM with a priced P30 and a Standard SSD the price list doesn't price: its cost today is the P30's."""
+    """Assess a VM with /data on a priced P30 and /archive on a Standard SSD the price list doesn't price.
+
+    The pool takes /data: 100 + max(20, 50) = 150 GiB, three 64 GiB Premium SSD v2 disks and one of 8, 3 x 4.67 + 0.58 =
+    14.59 a month against the P30's 130. The Standard SSD's metrics aren't read. The cost today is the P30's.
+    """
     vm = vm_row("vm-one", [attached(0, "data-one", 1024), attached(1, "data-two", 1024, "StandardSSD_LRS")])
     disks = [disk_row("data-one", 1024, "P30"), disk_row("data-two", 1024, "E30", sku="StandardSSD_LRS")]
     printed = guest_output("L", [("0", ["/data"]), ("1", ["/archive"])], {"/data": 100, "/archive": 300}, AZURE_KERNEL)
@@ -536,8 +652,7 @@ def priced_and_unpriced() -> DiskScenario:
         *azure_inventory([vm], disks),
         skus(),
         run_command("vm-one", printed),
-        monitor("data-one", [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]),
-        monitor("data-two", [hour(HOUR_ONE, (20, 10), (1e6, 1e6))]),
+        *monitor({"vm-one": {0: [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]}}),
     ]
     return azure_scenario("priced-and-unpriced", calls, (True,))
 
@@ -599,7 +714,7 @@ def missing_disk_record() -> DiskScenario:
         *azure_inventory([vm], [disk_row("data-one", 1024, "P30")]),
         skus(),
         run_command("vm-one", printed),
-        monitor("data-one", [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]),
+        *monitor({"vm-one": {0: [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]}}),
     ]
     return azure_scenario("missing-disk-record", calls, (True,))
 
@@ -619,8 +734,9 @@ def declined() -> DiskScenario:
 def hour_without_maximum() -> DiskScenario:
     """Assess a disk with an hour that has no Maximum, only an Average far above the other hour: that hour is left out.
 
-    The pool is sized on the other hour: the VM is in no zone, so on Premium SSD, three 128 GiB members at P10's 20,
-    60 in all, against the P30's 130: a saving of 70.
+    The pool is sized on the other hour. The VM is in no zone, of a region that takes Premium SSD v2 there: 100 GiB used
+    needs 150, so three 64 GiB disks and one of 8, 200 GB. The peak (500 IOPS, 30 MB/s) is below each disk's free 3,000
+    IOPS and 125 MB/s, so they cost 3 x 4.67 + 0.58 = 14.59, against the P30's 130: a saving of 115.41.
     """
     vm = vm_row("vm-one", [attached(0, "data-one", 1024)], zones=None)
     printed = guest_output("L", [("0", ["/data"])], {"/data": 100}, AZURE_KERNEL)
@@ -629,9 +745,52 @@ def hour_without_maximum() -> DiskScenario:
         *azure_inventory([vm], [disk_row("data-one", 1024, "P30")]),
         skus(),
         run_command("vm-one", printed),
-        monitor("data-one", [hour(HOUR_ONE, (300, 200), (20e6, 10e6)), busy]),
+        *monitor({"vm-one": {0: [hour(HOUR_ONE, (300, 200), (20e6, 10e6)), busy]}}),
     ]
     return azure_scenario("hour-without-maximum", calls, (True,))
+
+
+def busiest_minute() -> DiskScenario:
+    """Assess a disk whose one busy hour holds a minute of 2,561 IOPS between minutes of 100 and 90: 917 on average.
+
+    The VM is in an availability set, so its pool would go on Premium SSD: 100 GiB used needs 150, three 128 GiB members
+    of 500 IOPS. Their 1,500 IOPS hold the average (917 x 1.3 = 1,192.1), and not the busiest minute (2,561 x 1.3 =
+    3,329.3): no pool, and no saving.
+    """
+    vm = vm_row("vm-one", [attached(0, "data-one", 1024)], zones=None, availabilitySet=SET_ID)
+    printed = guest_output("L", [("0", ["/data"])], {"/data": 100}, AZURE_KERNEL)
+    peak, mean = hour(HOUR_ONE, (2561, 0), (1e6, 0)), hour(HOUR_ONE, (917, 0), (1e6, 0), field="average")
+    calls = [
+        *azure_inventory([vm], [disk_row("data-one", 1024, "P30")]),
+        skus(),
+        run_command("vm-one", printed),
+        *monitor({"vm-one": {0: [{metric: {**mean[metric], **peak[metric]} for metric in DATA_METRICS}]}}),
+    ]
+    return azure_scenario("busiest-minute", calls, (True,))
+
+
+def moved_disks() -> DiskScenario:
+    """Assess a VM with a disk that was attached to it in the last 14 days, and one that came from another VM.
+
+    The first was attached to nothing before, so its LUN knows all it did. The second's hours on the other VM are not at
+    its LUN, so /logs stays on its disks. The pool takes /data, as the missing disk's scenario: 115.41 a month.
+    """
+    vm = vm_row("vm-one", [attached(0, "data-one", 1024), attached(1, "data-two", 512)])
+    disks = [disk_row("data-one", 1024, "P30"), disk_row("data-two", 512, "P20")]
+    printed = guest_output("L", [("0", ["/data"]), ("1", ["/logs"])], {"/data": 100, "/logs": 50}, AZURE_KERNEL)
+    one = [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]
+    changed: List[Json] = [
+        {"id": disk_id("data-one").lower(), "heldBy": ""},
+        {"id": disk_id("data-two").lower(), "heldBy": ""},
+        {"id": disk_id("data-two").lower(), "heldBy": vm_id("vm-two")},
+    ]
+    calls = [
+        *azure_inventory([vm], disks),
+        skus(),
+        run_command("vm-one", printed),
+        *monitor({"vm-one": {0: one, 1: one}}, *changed),
+    ]
+    return azure_scenario("moved-disks", calls, (True,))
 
 
 def malformed_vm() -> DiskScenario:
@@ -645,9 +804,37 @@ def malformed_vm() -> DiskScenario:
         skus(),
         run_command("vm-one", printed),
         az_call(run_command_args("vm-two"), {"value": [status]}),
-        monitor("data-one", [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]),
+        *monitor({"vm-one": {0: [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]}, "vm-two": {}}),
     ]
     return azure_scenario("malformed-vm", calls, (True,))
+
+
+def unreadable_rows() -> DiskScenario:
+    """Assess three VMs: one whose row has a data disk without its LUN, one whose disk's row gives its size as a text.
+
+    The first is named and the second's disk has no record; the third's pool takes its P30. Used: 100 GiB, so the pool
+    holds 150 GiB: three 64 GiB members and the 8 GiB small one on Premium SSD v2, 200 GB, at 3 x 4.67 + 0.58 = 14.59,
+    against the P30's 130: a saving of 115.41. The cost today is the P30's.
+    """
+    no_lun = {key: value for key, value in attached(0, "data-two", 1024).items() if key != "lun"}
+    vms = [
+        vm_row("vm-one", [attached(0, "data-one", 1024)]),
+        vm_row("vm-two", [no_lun]),
+        vm_row("vm-three", [attached(0, "data-three", 1024)]),
+    ]
+    disks = [
+        disk_row("data-one", 1024, "P30"),
+        disk_row("data-two", 1024, "P30"),
+        {**disk_row("data-three", 1024, "P30"), "sizeGb": "1 TiB"},
+    ]
+    printed = guest_output("L", [("0", ["/data"])], {"/data": 100}, AZURE_KERNEL)
+    calls = [
+        *azure_inventory(vms, disks),
+        skus(),
+        run_command("vm-one", printed),
+        *monitor({"vm-one": {0: [hour(HOUR_ONE, (300, 200), (20e6, 10e6))]}, "vm-three": {}}),
+    ]
+    return azure_scenario("unreadable-rows", calls, (True,))
 
 
 # ---------------------------------------------------------------- AWS scenarios
@@ -687,7 +874,7 @@ def self_managed_node() -> DiskScenario:
         types_call(),
         ssm_online(["i-01"]),
         *ssm_read("i-01", printed),
-        *cloudwatch("vol-01", (6000, 6000, 600e6, 300e6)),
+        cloudwatch({"vol-01": (6000, 6000, 600e6, 300e6), "vol-root-01": ()}),
         *ebs_prices(),
     ]
     return aws_scenario("self-managed-node", calls, (True,))
@@ -742,9 +929,14 @@ def ebs_types() -> DiskScenario:
         types_call(),
         ssm_online(["i-01"]),
         *ssm_read("i-01", printed),
-        *cloudwatch("vol-01", (12000, 6000, 1.2e9, 0.6e9)),
-        *cloudwatch("vol-02", (30000, 30000, 3e9, 1.5e9)),
-        *cloudwatch("vol-03", (120000, 60000, 6e9, 3e9)),
+        cloudwatch(
+            {
+                "vol-01": (12000, 6000, 1.2e9, 0.6e9),
+                "vol-02": (30000, 30000, 3e9, 1.5e9),
+                "vol-03": (120000, 60000, 6e9, 3e9),
+                "vol-root-01": (),
+            }
+        ),
         *ebs_prices(),
     ]
     return aws_scenario("ebs-types", calls, (True,))
@@ -774,6 +966,34 @@ def no_ssm() -> DiskScenario:
     return aws_scenario("no-ssm", calls)
 
 
+def unreadable_records() -> DiskScenario:
+    """Assess four instances where a record of each of their lists can't be read.
+
+    i-02's record has no network interfaces and i-03's names no root volume, so each is named. i-04's volume doesn't say
+    whether it is shared, so it has no record. An instance type without its vCPUs and a Systems Manager entry that names
+    no instance change nothing. i-01's pool takes its gp2, as the self-managed node's: a saving of 40.72. The cost today
+    is that gp2's 50.
+    """
+    items = [instance(number, "m6i.2xlarge", [("/dev/sdf", f"vol-0{number}")]) for number in (1, 2, 3, 4)]
+    del items[1]["NetworkInterfaces"], items[2]["RootDeviceName"]
+    volumes = [root_volume(1), *(volume(f"vol-0{number}", "gp2", 500, 1500) for number in (1, 2, 3, 4))]
+    del volumes[4]["MultiAttachEnabled"]
+    odd_type = {key: value for key, value in NITRO_TYPE.items() if key != "VCpuInfo"}
+    unmeasured: Dict[str, Sequence[float]] = dict.fromkeys(
+        ("vol-03", "vol-04", "vol-root-01", "vol-root-03", "vol-root-04"), ()
+    )
+    printed = guest_output("V", [("vol-01", ["/data"])], {"/data": 100}, AWS_KERNEL)
+    calls = [
+        *region_reads(EU, items, volumes),
+        aws_call(["ec2", "describe-instance-types", "--region", EU], {"InstanceTypes": [odd_type, NITRO_TYPE]}),
+        aws_call(SSM_ONLINE_ARGS, {"InstanceInformationList": [{"PingStatus": "Online"}, {"InstanceId": "i-01"}]}),
+        *ssm_read("i-01", printed),
+        cloudwatch({"vol-01": (6000, 6000, 600e6, 300e6), **unmeasured}),
+        *ebs_prices(),
+    ]
+    return aws_scenario("unreadable-records", calls, (True,))
+
+
 SCENARIOS = (
     linux_vm(),
     shared_disk(),
@@ -793,5 +1013,9 @@ SCENARIOS = (
     xen_type(),
     no_ssm(),
     hour_without_maximum(),
+    busiest_minute(),
+    moved_disks(),
     malformed_vm(),
+    unreadable_rows(),
+    unreadable_records(),
 )

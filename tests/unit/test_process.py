@@ -65,6 +65,32 @@ class SubprocessRunnerTest(unittest.TestCase):
             SubprocessRunner(windows=WINDOWS).run(python("import time; time.sleep(60)"), 0.5, {})
         self.assertLess(time.monotonic() - started, 30)
 
+    def test_a_program_starts_when_fewer_than_the_most_run(self) -> None:
+        """With 2 at most, the third of three waits until another has ended."""
+        at_most = 2
+        with tempfile.TemporaryDirectory() as folder, mock.patch("zoorik.system.process.PROGRAMS", at_most):
+            runner = SubprocessRunner(windows=WINDOWS)
+            # Each program makes a file of its own, and ends when there is a file called end.
+            code = (
+                "import os, pathlib, sys, time\n"
+                f"folder = pathlib.Path({folder!r})\n"
+                "(folder / f'started-{os.getpid()}').touch()\n"
+                "while not (folder / 'end').exists(): time.sleep(0.02)\n"
+            )
+            callers = [threading.Thread(target=runner.run, args=(python(code), 30, {})) for _ in range(3)]
+            for caller in callers:
+                caller.start()
+            deadline = time.monotonic() + 20
+            while len(os.listdir(folder)) < at_most and time.monotonic() < deadline:
+                time.sleep(0.02)
+            time.sleep(0.3)
+            running = len(os.listdir(folder))
+            with open(os.path.join(folder, "end"), "wb"):
+                pass
+            for caller in callers:
+                caller.join(30)
+            self.assertEqual((running, len(os.listdir(folder))), (at_most, 3 + len(["end"])))
+
     def test_the_stop_ends_a_live_child(self) -> None:
         """end_children ends a program that is running, and its call returns at once."""
         runner = SubprocessRunner(windows=WINDOWS)

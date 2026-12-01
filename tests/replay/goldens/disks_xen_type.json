@@ -5,14 +5,17 @@
  "questions": [],
  "result": {
   "after": 50,
+  "monthly": {
+   "vol-01": 50
+  },
   "not_assessed": [],
   "saving": 0,
   "subscriptions": {},
-  "today": 50,
   "unread": [],
   "vms": [
    {
     "current": 50.0,
+    "left": [],
     "price_note": "",
     "reasons": [
      "m4.xlarge is an older instance type: a pool needs a Nitro instance type"
@@ -45,6 +48,7 @@
      ],
      "facts_note": "",
      "id": "i-01",
+     "in_set": false,
      "limits": {
       "free_slots": 20,
       "nitro": false,

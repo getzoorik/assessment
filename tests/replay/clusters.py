@@ -9,18 +9,42 @@ import base64
 import gzip
 import hashlib
 import json
-from dataclasses import dataclass
-from typing import Collection, Dict, List, Mapping, Optional, Sequence, Union
+from dataclasses import dataclass, replace
+from datetime import timedelta
+from typing import Dict, List, Mapping, Optional, Sequence, Union
 
 from tests.replay.recording import Call
 from tests.replay.redact import narrow_pod_items
-from tests.replay.scenarios import call
-from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster
-from zoorik.kubectl.api import PAGE_SIZE, Snapshot, snapshot
+from tests.replay.scenarios import FACTS, az_call, call
+from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster, AksSku
+from zoorik.cloud.cli import utc_text
+from zoorik.cloud.fields import Record
+from zoorik.format import MEBIBYTE
+from zoorik.kubectl.api import PAGE_SIZE, Namespaces, Scaling, Schedules, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
-from zoorik.kubectl.objects import BUDGETS, KINDS, PODS, SCALING_KINDS, Json, Kind, slim
-from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, MEBIBYTE, SampleWindow, Usage, peaks, top_table
+from zoorik.kubectl.objects import (
+    AUTOSCALER,
+    AUTOSCALERS,
+    CRON_JOBS,
+    KINDS,
+    LIMIT_RANGES,
+    NAMESPACES,
+    OPTIONAL_KINDS,
+    PODS,
+    Autoscaler,
+    Json,
+    Kind,
+    read_autoscaler,
+    slim,
+)
+from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow, Usage, peaks, top_table
 
+# When the kinds of a made-up cluster had been listed: no list takes any time of the run's clock.
+READ_AT = FACTS.started.replace(tzinfo=None)
+NOW = utc_text(READ_AT)
+# When the nodes were made, and since when the pods run.
+MADE = "2025-12-01T00:00:00Z"
+STARTED = "2026-01-01T00:00:00Z"
 KUBECONFIG = "<temp>/kube/one.yaml"
 TOP = ("top", "pods", "-A", "--containers", "--no-headers")
 # The cluster a command invoke reads: private, so the run reads it through command invoke.
@@ -32,7 +56,20 @@ AKS = AksCluster(
     power="Running",
     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=None),
     entra_id=False,
-    pools=(),
+    tags={},
+    sku=AksSku("Base", "Free"),
+    support_plan="KubernetesOfficial",
+    machines=1,
+    states=("Succeeded", "Succeeded"),
+    node_group="nodes-one",
+    stopping_pools=frozenset(),
+    spot_pools=frozenset(),
+    licence="",
+    defender=False,
+    version="1.35.9",
+    reserved_pools=frozenset(),
+    host_pools=frozenset(),
+    stoppable=True,
 )
 # The API server adds these to every pod that doesn't tolerate the two taints itself.
 DEFAULT_TOLERATIONS = [
@@ -81,8 +118,10 @@ def node(name: str, zone: str, **changes: Json) -> Json:
                 "node.kubernetes.io/instance-type": "Standard_D4s_v5",
                 "topology.kubernetes.io/zone": zone,
                 "kubernetes.azure.com/agentpool": "system",
+                "kubernetes.azure.com/mode": "system",
             },
             "annotations": {"node.alpha.kubernetes.io/ttl": "0"},
+            "creationTimestamp": MADE,
         },
         "spec": {
             "providerID": f"azure:///subscriptions/sub-one/resourceGroups/group-one-nodes/providers/"
@@ -115,8 +154,24 @@ def container(name: str, requests: Optional[Json] = None, limits: Optional[Json]
     return record
 
 
+def status(name: str, waits: str = "", restarts: int = 0) -> Json:
+    """Make a container's status: it runs, or waits to for a reason, with fields the run never reads."""
+    waiting = {"waiting": {"reason": waits, "message": "private-message"}}
+    return {
+        "name": name,
+        "image": f"registry.example.test/private/{name}:1",
+        "ready": not waits,
+        "restartCount": restarts,
+        "state": waiting if waits else {"running": {"startedAt": STARTED}},
+        "lastState": {"terminated": {"exitCode": 1, "message": "private-message"}} if restarts else {},
+    }
+
+
 def pod(namespace: str, name: str, nodename: Optional[str], containers: Sequence[Json], **changes: Json) -> Json:
-    """Make a pod as the API server gives it, with changes to its metadata, spec and status given by key."""
+    """Make a pod as the API server gives it, with changes to its metadata, spec and status given by key.
+
+    Its containers run since STARTED, unless it is on no node.
+    """
     metadata: Dict[str, Json] = {
         "name": name,
         "namespace": namespace,
@@ -137,8 +192,13 @@ def pod(namespace: str, name: str, nodename: Optional[str], containers: Sequence
     if nodename is not None:
         spec["nodeName"] = nodename
     spec.update(changes.pop("spec", {}))
-    status = {"phase": changes.pop("phase", "Running"), "podIP": "10.244.0.12", "hostIP": "10.224.0.4"}
-    return {"metadata": metadata, "spec": spec, "status": status, **changes}
+    found: Dict[str, Json] = {"phase": changes.pop("phase", "Running")}
+    if nodename is not None:
+        found.update(podIP="10.244.0.12", hostIP="10.224.0.4", startTime=changes.pop("started", STARTED))
+        found["containerStatuses"] = changes.pop("statuses", [status(each["name"]) for each in containers])
+        if "initContainers" in spec:
+            found["initContainerStatuses"] = [status(each["name"]) for each in spec["initContainers"]]
+    return {"metadata": metadata, "spec": spec, "status": found, **changes}
 
 
 def owned(namespace: str, name: str, owners: Optional[List[Json]]) -> Json:
@@ -148,6 +208,34 @@ def owned(namespace: str, name: str, owners: Optional[List[Json]]) -> Json:
         metadata["ownerReferences"] = owners
     template = {"spec": {"containers": [container("app")]}}
     return {"metadata": metadata, "spec": {"replicas": 1, "template": template}, "status": {"replicas": 1}}
+
+
+def job(namespace: str, name: str, cron_job: str, started: str, ended: str = "") -> Json:
+    """Make a Job of a CronJob, which has completed or still runs, with fields the run never reads."""
+    record = owned(namespace, name, [owner("CronJob", cron_job)])
+    suspended = {"type": "Suspended", "status": "False", "lastTransitionTime": STARTED, "reason": "JobResumed"}
+    complete = {"type": "Complete", "status": "True", "lastTransitionTime": ended, "message": "private-message"}
+    conditions = [suspended, complete] if ended else [suspended]
+    return {**record, "status": {"startTime": started, "conditions": conditions, "active": 1}}
+
+
+def cron_job(namespace: str, name: str, schedule: str, *, suspend: bool = False) -> Json:
+    """Make a CronJob with its job template, which the run never reads."""
+    template = {"spec": {"template": {"spec": {"containers": [container("app")]}}}}
+    spec = {"schedule": schedule, "suspend": suspend, "timeZone": "Etc/UTC", "jobTemplate": template}
+    metadata = {"name": name, "namespace": namespace, "uid": f"uid-{name}"}
+    return {"metadata": metadata, "spec": spec, "status": {"lastScheduleTime": STARTED}}
+
+
+def namespace(name: str, labels: Optional[Mapping[str, str]] = None) -> Json:
+    """Make a namespace with the label every one has and others, and with what the run never reads."""
+    metadata = {
+        "name": name,
+        "uid": f"uid-{name}",
+        "labels": {"kubernetes.io/metadata.name": name, **(labels or {})},
+        "annotations": {"note": "private-note"},
+    }
+    return {"metadata": metadata, "spec": {"finalizers": ["kubernetes"]}, "status": {"phase": "Active"}}
 
 
 def claim(namespace: str, name: str, volume: Optional[str]) -> Json:
@@ -178,8 +266,27 @@ def limit_range(namespace: str, limits: List[Json]) -> Json:
     return {"metadata": {"name": "limits", "namespace": namespace}, "spec": {"limits": limits}}
 
 
-def autoscaler(namespace: str, name: str, kind: str = "Deployment") -> Json:
-    """Make a HorizontalPodAutoscaler of the object of kind and name, with the fields the run never reads."""
+def writer(name: str, operation: str = "Update", fields: Optional[Json] = None) -> Json:
+    """Make an entry of an object's managed fields; with no fields given, its program set the minimum of copies."""
+    return {
+        "manager": name,
+        "operation": operation,
+        "apiVersion": "autoscaling/v2",
+        "time": "2026-11-30T08:00:00Z",
+        "fieldsType": "FieldsV1",
+        "fieldsV1": {"f:spec": {"f:maxReplicas": {}, "f:minReplicas": {}}} if fields is None else fields,
+    }
+
+
+# The autoscaler's controller writes only its status.
+CONTROLLER = writer("kube-controller-manager", fields={"f:status": {"f:currentReplicas": {}, "f:desiredReplicas": {}}})
+
+
+def autoscaler(namespace: str, name: str, kind: str = "Deployment", **changes: Json) -> Json:
+    """Make a HorizontalPodAutoscaler as kubectl autoscale does, of the object of kind and name.
+
+    Changes are to its metadata. It has the fields the run never reads too.
+    """
     target = {"apiVersion": "argoproj.io/v1alpha1" if kind == "Rollout" else "apps/v1", "kind": kind, "name": name}
     metric = {
         "type": "Resource",
@@ -191,20 +298,11 @@ def autoscaler(namespace: str, name: str, kind: str = "Deployment") -> Json:
             "namespace": namespace,
             "uid": f"uid-hpa-{name}",
             "annotations": {"note": "private-note"},
+            "managedFields": [writer("kubectl-autoscale"), CONTROLLER],
+            **changes,
         },
         "spec": {"scaleTargetRef": target, "minReplicas": 2, "maxReplicas": 10, "metrics": [metric]},
         "status": {"currentReplicas": 2, "desiredReplicas": 2},
-    }
-
-
-def budget(namespace: str, name: str, selector: Optional[Json], **spec: Json) -> Json:
-    """Make a PodDisruptionBudget whose spec is selector and spec, such as minAvailable, with its status."""
-    full = dict(spec) if selector is None else {"selector": selector, **spec}
-    status = {"currentHealthy": 2, "desiredHealthy": 1, "disruptionsAllowed": 1, "expectedPods": 2}
-    return {
-        "metadata": {"name": name, "namespace": namespace, "uid": f"uid-pdb-{name}"},
-        "spec": full,
-        "status": status,
     }
 
 
@@ -363,7 +461,11 @@ def small_objects() -> Dict[str, List[Json]]:
             owned("shop", "old-5c4b3a2190", None),
             owned("shop", "manual-7f6e5d4c3b", [owner("Deployment", "manual", controller=False)]),
         ],
-        "jobs": [owned("batch", "report-28100000", [owner("CronJob", "report")]), owned("batch", "once", None)],
+        "jobs": [
+            job("batch", "report-28100000", "report", STARTED),
+            job("batch", "report-28099000", "report", "2025-12-31T00:00:00Z", "2025-12-31T01:00:00Z"),
+            owned("batch", "once", None),
+        ],
         "persistentvolumeclaims": [claim("shop", "data-db-0", "pv-data-db-0"), claim("shop", "waiting", None)],
         "persistentvolumes": [
             volume(
@@ -430,10 +532,8 @@ def small_objects() -> Dict[str, List[Json]]:
             )
         ],
         "horizontalpodautoscalers": [autoscaler("shop", "web")],
-        "poddisruptionbudgets": [
-            budget("shop", "web", {"matchLabels": {"tier": "front"}}, minAvailable=1),
-            budget("shop", "db", {"matchLabels": {"role": "db"}}, maxUnavailable=1),
-        ],
+        "cronjobs": [cron_job("batch", "report", "0 0 * * *")],
+        "namespaces": [namespace("batch"), namespace("shop", {"env": "staging"})],
     }
 
 
@@ -466,6 +566,11 @@ SAMPLES = (
 )
 SMALL = Cluster(small_objects(), SAMPLES)
 METRICS_MISSING = "error: Metrics API not available\n"
+METRICS_NOT_YET = "error: Metrics not available for pod shop/web-6d4b75cb6d-abcde, age: 3m10.5s\n"
+METRICS_UNAVAILABLE = (
+    "Error from server (ServiceUnavailable): the server is currently unable to handle the request "
+    "(get pods.metrics.k8s.io)\n"
+)
 FORBIDDEN = (
     'Error from server (Forbidden): nodes is forbidden: User "someone" cannot list resource "nodes" in API group "" '
     "at the cluster scope\n"
@@ -527,7 +632,7 @@ def direct_calls(
     sizes = per_page or {}
     lists = [
         list_calls(kind, cluster.objects[kind.name], sizes.get(kind.name, PAGE_SIZE), kubeconfig=kubeconfig)
-        for kind in (*KINDS, *SCALING_KINDS)
+        for kind in (*KINDS, *OPTIONAL_KINDS)
     ]
     return [
         version_call(kubeconfig),
@@ -539,28 +644,40 @@ def direct_calls(
 # ---------------------------------------------------------------- the command-invoke read's answer
 
 
-def kept(kind: Kind, items: Sequence[Json], budgets: Sequence[Json]) -> List[Json]:
-    """Give what kind's jq filter keeps of its items, worked out in Python; pods with the cluster's kept budgets."""
+def kept(kind: Kind, items: Sequence[Json]) -> List[Json]:
+    """Give what kind's jq filter keeps of its items, worked out in Python."""
     slimmed = [slim(item, kind.item, f"{kind.resource}[{index}]") for index, item in enumerate(items)]
     passing = [item for item in slimmed if kind.test is None or kind.test.passes(item)]
-    return narrow_pod_items(passing, budgets) if kind is PODS else passing
+    return narrow_pod_items(passing) if kind is PODS else passing
 
 
-def kept_budgets(cluster: Cluster, failed: Collection[str] = ()) -> List[Json]:
-    """Give the cluster's budgets as the pods' labels are narrowed with them: none when their list failed."""
-    return [] if BUDGETS.name in failed else kept(BUDGETS, cluster.objects[BUDGETS.name], [])
+def kept_autoscaler(raw: Json) -> Autoscaler:
+    """Read an autoscaler from what the allowlist keeps of it."""
+    return read_autoscaler(Record(slim(raw, AUTOSCALER, "autoscaler"), "autoscaler"))
 
 
 def kept_snapshot(cluster: Cluster, usage: Usage) -> Snapshot:
     """Give the snapshot both read methods make of cluster's kept items, with usage."""
-    budgets = kept_budgets(cluster)
-    items = {kind.name: kept(kind, cluster.objects[kind.name], budgets) for kind in KINDS}
-    scaling = {kind.name: kept(kind, cluster.objects[kind.name], budgets) for kind in SCALING_KINDS}
-    return snapshot(items, scaling, usage)
+    items = {kind.name: kept(kind, cluster.objects[kind.name]) for kind in KINDS}
+    optional = {kind.name: kept(kind, cluster.objects[kind.name]) for kind in OPTIONAL_KINDS}
+    return snapshot(items, optional, usage, READ_AT)
+
+
+def without(read: Snapshot, kind: Kind, reason: str) -> Snapshot:
+    """Give the snapshot as it is when one of OPTIONAL_KINDS can't be read, for reason."""
+    if kind is LIMIT_RANGES:
+        return replace(read, limit_ranges=(), usage=Usage({}, reason))
+    if kind is AUTOSCALERS:
+        return replace(read, scaling=Scaling((), reason))
+    if kind is CRON_JOBS:
+        return replace(read, schedules=Schedules((), reason, read.schedules.runs))
+    if kind is NAMESPACES:
+        return replace(read, namespaces=Namespaces((), reason))
+    return replace(read, storage=Storage((), (), (), reason))
 
 
 def peak_table(samples: Sequence[Sample]) -> str:
-    """Give the usage section the script prints, worked out in Python as its awk works it out."""
+    """Give the usage section the script prints, worked out in Python as its awk and sort work it out."""
     answered = [top_table(sample) for sample in samples if isinstance(sample, str)]
     if not answered:
         failures = [sample.stderr for sample in samples if isinstance(sample, TopFailure)]
@@ -569,28 +686,31 @@ def peak_table(samples: Sequence[Sample]) -> str:
         f"{key.namespace} {key.pod} {key.container} {peak.cpu}m {peak.memory // MEBIBYTE}Mi"
         for key, peak in peaks(answered).items()
     ]
-    return "\n".join(rows)
+    return "\n".join(sorted(rows))
 
 
 def invoke_text(cluster: Cluster, failures: Optional[Mapping[str, str]] = None) -> str:
-    """Give the sections the script prints before gzip: each kind's kept items, or ! and its error, then the usage."""
+    """Give the sections the script prints before gzip: each kind's kept items or its error, the time and the usage."""
     failed = failures or {}
-    budgets = kept_budgets(cluster, failed)
     lines: List[str] = []
-    for kind in (*SCALING_KINDS, *KINDS):
-        items = json.dumps(kept(kind, cluster.objects[kind.name], budgets), separators=(",", ":"))
+    for kind in (*KINDS, *OPTIONAL_KINDS):
+        items = json.dumps(kept(kind, cluster.objects[kind.name]), separators=(",", ":"))
         lines += [f"@@{kind.name}", "!" + failed[kind.name] if kind.name in failed else items]
-    return "\n".join([*lines, "@@usage", peak_table(cluster.samples)]) + "\n"
+    return "\n".join([*lines, "@@now", NOW, "@@usage", peak_table(cluster.samples)]) + "\n"
 
 
 def invoke_logs(text: str) -> str:
-    """Wrap sections as the script prints them: gzip at its default level, in base64 lines of 76, between the marks."""
-    encoded = base64.encodebytes(gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)).decode("ascii")
+    """Wrap sections as the script prints them: gzip at its default level, in base64 lines of 76, between the marks.
+
+    A lone surrogate in text is a byte of a character the script cut.
+    """
+    body = text.encode("utf-8", errors="surrogateescape")
+    encoded = base64.encodebytes(gzip.compress(body, compresslevel=6, mtime=0)).decode("ascii")
     return f"@@begin\n{encoded}@@end\n"
 
 
-def invoke_call(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> Call:
-    """Make command invoke's answer for the read of cluster over window: a run that succeeded, with its logs."""
+def invoke_answer(window: SampleWindow, cluster: AksCluster, value: Json) -> Call:
+    """Make command invoke's answer for the read of cluster over window."""
     argv = [
         "az",
         "aks",
@@ -598,18 +718,40 @@ def invoke_call(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> C
         "invoke",
         "--subscription",
         cluster.subscription,
-        "--resource-group",
-        cluster.resource_group,
+        f"--resource-group={cluster.resource_group}",
         "--name",
         cluster.name,
         "--command",
         script(window),
         *AZURE.output,
     ]
-    return call(
-        argv,
-        json.dumps({"id": "run-one", "provisioningState": "Succeeded", "exitCode": 0, "logs": logs, "reason": None}),
+    return call(argv, json.dumps(value))
+
+
+def invoke_call(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> Call:
+    """Make command invoke's answer for a read that ended while az waited for it: it succeeded, with its logs."""
+    ended = {"id": "run-one", "provisioningState": "Succeeded", "exitCode": 0, "logs": logs, "reason": None}
+    return invoke_answer(window, cluster, ended)
+
+
+def long_invoke_calls(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> List[Call]:
+    """Make the answers for a read that takes longer than az waits for it: it runs, twice, then it has succeeded."""
+    running = {"id": "run-one", "provisioningState": "Running", "exitCode": None, "logs": None, "reason": None}
+    url = (
+        f"/subscriptions/{cluster.subscription}/resourceGroups/{cluster.resource_group}/providers/"
+        f"Microsoft.ContainerService/managedClusters/{cluster.name}/commandResults/run-one?api-version=2025-07-01"
     )
+    results = (
+        {"provisioningState": "Running", "startedAt": "2026-01-05T09:30:00Z"},
+        {"provisioningState": "Succeeded", "startedAt": "2026-01-05T09:30:00Z", "exitCode": 0, "logs": logs},
+    )
+    return [
+        invoke_answer(window, cluster, running),
+        *(
+            az_call(["rest", "--method", "get", "--url", url], {"id": "run-one", "properties": result})
+            for result in results
+        ),
+    ]
 
 
 # ---------------------------------------------------------------- a cluster sized like a large one
@@ -748,6 +890,8 @@ def large_cluster() -> Cluster:
         for index, (namespace, app, stateful) in enumerate(apps)
         for replica in range(REPLICAS)
     ]
+    for index, item in enumerate(pods):
+        item["status"]["startTime"] = utc_text(READ_AT - timedelta(seconds=1013 * index))
     deployments = [(namespace, app) for namespace, app, stateful in apps if not stateful]
     stateful_sets = [(namespace, app) for namespace, app, stateful in apps if stateful]
     tier = {"csi": {"driver": "disk.csi.azure.com", "volumeAttributes": {"skuName": "Premium_LRS"}}}
@@ -775,8 +919,7 @@ def large_cluster() -> Cluster:
         "csinodes": [csi_node(name, drivers) for name in names],
         "limitranges": [limit_range(f"team-{index:02d}", container_max) for index in range(TEAMS)],
         "horizontalpodautoscalers": [autoscaler(namespace, app) for namespace, app in deployments[::2]],
-        "poddisruptionbudgets": [
-            budget(namespace, app, {"matchLabels": {"app": app}}, minAvailable=2) for namespace, app, _ in apps
-        ],
+        "cronjobs": [],
+        "namespaces": [namespace(f"team-{index:02d}") for index in range(TEAMS)],
     }
     return Cluster(objects, [top_rows(pods, sample) for sample in range(SampleWindow(DEFAULT_SAMPLE_MINUTES).samples)])

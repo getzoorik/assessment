@@ -5,16 +5,19 @@
  "questions": [],
  "result": {
   "after": 70,
+  "monthly": {
+   "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/disks/data-one": 70
+  },
   "not_assessed": [],
   "saving": 0,
   "subscriptions": {
    "sub-one": "subscription-one"
   },
-  "today": 70,
   "unread": [],
   "vms": [
    {
     "current": 70.0,
+    "left": [],
     "price_note": "",
     "reasons": [
      "Windows VM: not estimated by this assessment yet"
@@ -47,7 +50,9 @@
      ],
      "facts_note": "",
      "id": "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-windows",
+     "in_set": false,
      "limits": {
+      "premium": true,
       "slots": 16,
       "uncached_iops": 12800,
       "uncached_mbps": 290,

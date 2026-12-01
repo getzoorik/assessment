@@ -7,10 +7,10 @@ from urllib.parse import urlencode
 
 from zoorik.cloud.cli import Host, Reason, reason_row, summary
 from zoorik.cloud.fields import parse_json
-from zoorik.errors import ApiUnreachable, AssessmentError, ClusterUnreadable, ToolNotInstalled
+from zoorik.errors import ApiUnreachable, AssessmentError, ClusterUnreadable, CommandTimedOut, ToolNotInstalled
 from zoorik.kubectl.api import PAGE_SIZE, REQUEST_TIMEOUT, Snapshot, snapshot
-from zoorik.kubectl.objects import KINDS, SCALING_KINDS, Json, Kind, slim_page
-from zoorik.kubectl.usage import SAMPLE_INTERVAL, ContainerKey, Peak, SampleWindow, Usage, top_table, usage_of
+from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS, Json, Kind, slim_page
+from zoorik.kubectl.usage import NO_DATA, SAMPLE_INTERVAL, ContainerKey, Peak, SampleWindow, Usage, top_table, usage_of
 from zoorik.system.process import Completed
 
 DOCS = "see github.com/getzoorik/assessment#access-it-needs"
@@ -23,12 +23,15 @@ KUBECTL_REASONS = (
     ),
     Reason(r"executable kubelogin not found", ToolNotInstalled, KUBELOGIN_MISSING),
     Reason(r"aadsts", ClusterUnreadable, "Entra ID sign-in failed; run az login, then run this again"),
+    # kubectl top names a pod when metrics-server has no pod's use yet.
+    Reason(r"metrics not available", ClusterUnreadable, NO_DATA),
     Reason(r"metrics api not available", ClusterUnreadable, "metrics-server is not installed"),
     Reason(
         r"forbidden|authorizationfailed|accessdenied|unauthorizedoperation",
         ClusterUnreadable,
         f"access denied (it needs cluster-wide read access; {DOCS})",
     ),
+    Reason(r"unable to handle the request.*metrics.k8s.io", ClusterUnreadable, "metrics-server is not answering"),
     Reason(r"metrics.k8s.io", ClusterUnreadable, "metrics-server is not installed"),
     Reason(
         r"unauthorized|must be logged in", ClusterUnreadable, f"this identity has no access to the cluster ({DOCS})"
@@ -88,15 +91,16 @@ class DirectKubeApi:
         self._cache = os.path.join(host.temp_root, "cache")
 
     def read(self, window: SampleWindow) -> Snapshot:
-        """Read every kind and sample usage over window; a kind that can't be read makes the cluster unreadable."""
+        """Read every kind and sample usage over window; fail when one of KINDS can't be read."""
         if self._kubeconfig.entra_id:
             self._convert()
         checked = self._kubectl(["get", "--raw", "/version"], VERSION_REQUEST_TIMEOUT, VERSION_TIMEOUT)
         if checked.exit != 0:
             raise failure(checked.stderr)
         items: Dict[str, List[Json]] = {kind.name: self._list(kind) for kind in KINDS}
-        scaling = {kind.name: self._list_or_reason(kind) for kind in SCALING_KINDS}
-        return snapshot(items, scaling, self._usage(window))
+        optional = {kind.name: self._list_or_reason(kind) for kind in OPTIONAL_KINDS}
+        read_at = self._clock.now().replace(tzinfo=None)
+        return snapshot(items, optional, self._usage(window), read_at)
 
     def _convert(self) -> None:
         """Make the kubeconfig sign in through kubelogin with the Azure CLI's sign-in."""
@@ -140,13 +144,20 @@ class DirectKubeApi:
             return str(error)
 
     def _usage(self, window: SampleWindow) -> Usage:
-        """Take the window's samples, SAMPLE_INTERVAL seconds apart from its start; a sample that fails is skipped."""
+        """Take the window's samples, SAMPLE_INTERVAL seconds apart from its start.
+
+        A sample that fails, or gives no answer in time, is skipped.
+        """
         tables: List[Dict[ContainerKey, Peak]] = []
         last_failure: Optional[str] = None
         start = self._clock.monotonic()
         for index in range(window.samples):
             self._clock.sleep(max(0.0, start + index * SAMPLE_INTERVAL - self._clock.monotonic()))
-            completed = self._kubectl(TOP, REQUEST_TIMEOUT, TOP_TIMEOUT)
+            try:
+                completed = self._kubectl(TOP, REQUEST_TIMEOUT, TOP_TIMEOUT)
+            except CommandTimedOut as error:
+                last_failure = str(error)
+                continue
             if completed.exit == 0:
                 tables.append(top_table(completed.stdout))
             else:

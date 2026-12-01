@@ -1,0 +1,250 @@
+{
+ "console": [
+  "Cluster cluster-auto (eu-west-1): 2 nodes, 2 pods"
+ ],
+ "result": {
+  "after": 41,
+  "all_day": [],
+  "clusters": [
+   {
+    "all_day": [],
+    "apps": [],
+    "charged_anyway": 0,
+    "cheaper_types": [],
+    "cluster": {
+     "account": "123456789012",
+     "cloud": "aws",
+     "group": "",
+     "name": "cluster-auto",
+     "region": "eu-west-1"
+    },
+    "cost_notes": [],
+    "fewer_copies": null,
+    "gpu_machines": 0,
+    "lines": [
+     {
+      "after": 0,
+      "capacity": "regular",
+      "cost_after": 0,
+      "cost_today": 331,
+      "hourly": 0.2,
+      "kind": "NodePool",
+      "machine_type": "m6i.xlarge",
+      "note": "",
+      "pool": "general-purpose",
+      "quiet": 0,
+      "today": 2
+     },
+     {
+      "after": 1,
+      "capacity": "spot",
+      "cost_after": 41,
+      "cost_today": 0,
+      "hourly": 0.04,
+      "kind": "node pool",
+      "machine_type": "m6i.large",
+      "note": "",
+      "pool": "one big pool",
+      "quiet": 1,
+      "today": 0
+     }
+    ],
+    "manual": [
+     {
+      "assumption": "the broken apps aren't needed, and each scheduled job takes as long as its longest kept run and an hour",
+      "items": [],
+      "row": "Broken pods, and jobs for the hours they run",
+      "todo": "Delete each broken app or scale it to 0, and run each scheduled job in a pool that scales to 0 between runs.",
+      "unread": []
+     },
+     {
+      "assumption": "2 copies hold each app for 12 hours a day",
+      "items": [],
+      "row": "Autoscalers in Git, Helm or KEDA",
+      "todo": "Set each minimum to 2 in its own file. Let an autoscaler that is told never to scale down do so, and leave an app that two of them hold only one.",
+      "unread": []
+     },
+     {
+      "assumption": "",
+      "items": [],
+      "row": "Spare Windows machines",
+      "todo": "Scale the Windows pools down.",
+      "unread": []
+     },
+     {
+      "assumption": "",
+      "items": [],
+      "row": "Cheaper GPU machines",
+      "todo": "Add a pool of the cheaper type and move the GPU apps to it.",
+      "unread": []
+     },
+     {
+      "assumption": "every app's images have an arm64 build",
+      "items": [],
+      "row": "ARM machines",
+      "todo": "Build the images for arm64 too, and add an ARM pool.",
+      "unread": []
+     },
+     {
+      "assumption": "nobody uses them outside 12 hours on weekdays",
+      "items": [],
+      "row": "Non-production off at nights and weekends",
+      "todo": "Set a start and stop schedule: 12 hours, Monday to Friday.",
+      "unread": []
+     }
+    ],
+    "not_machines": 0,
+    "steps": [
+     {
+      "after": 331,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 331,
+      "name": "Smaller pods",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 331,
+      "name": "Spare machines",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 166,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "",
+      "before": 166,
+      "name": "Cheaper machine types",
+      "row": "cheaper machine types",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 166,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 85,
+      "assumption": "a start-up step needs no more reserved than its app's running containers do; its limit stays",
+      "before": 166,
+      "name": "Start-up containers",
+      "row": "start-up containers",
+      "todo": "direct"
+     },
+     {
+      "after": 85,
+      "assumption": "you create these pods again once, and they then run on other machines",
+      "before": 85,
+      "name": "Pods that nothing recreates",
+      "row": "pods that nothing recreates",
+      "todo": "indirect"
+     },
+     {
+      "after": 85,
+      "assumption": "2 copies hold each app for 12 hours a day",
+      "before": 85,
+      "name": "Fewer copies at quiet times",
+      "row": "fewer copies at quiet times",
+      "todo": "direct"
+     },
+     {
+      "after": 85,
+      "assumption": "a minimum of 2 holds each app for 12 hours a day",
+      "before": 85,
+      "name": "Autoscalers at quiet times",
+      "row": "autoscalers at quiet times",
+      "todo": "direct"
+     },
+     {
+      "after": 84,
+      "assumption": "",
+      "before": 85,
+      "name": "Machine disks on gp3",
+      "row": "machine disks on gp3",
+      "todo": "indirect"
+     },
+     {
+      "after": 41,
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
+      "before": 84,
+      "name": "Spot",
+      "row": "spot",
+      "todo": "direct"
+     }
+    ],
+    "usage": null,
+    "volumes": null,
+    "windows_machines": 0,
+    "workloads": [
+     {
+      "cpu": 0,
+      "held": false,
+      "kind": "Deployment",
+      "memory": 71303168,
+      "name": "web",
+      "namespace": "shop",
+      "raised": false,
+      "share": 165
+     }
+    ]
+   }
+  ],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
+  "idle": [],
+  "nodes": [
+   "aws:///eu-west-1a/i-01",
+   "aws:///eu-west-1a/i-02"
+  ],
+  "not_assessed": [],
+  "pods": [
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Fargate pods made smaller (EKS)",
+    "todo": "Lower the app's requests and limits in its file to fit the new size, with 256 MiB of memory to spare. If an autoscaler follows the app's CPU or memory, raise its target too.",
+    "unread": []
+   }
+  ],
+  "saving": 290,
+  "subscriptions": {},
+  "today": 331,
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
+ },
+ "started": "Nothing in your cloud was changed."
+}

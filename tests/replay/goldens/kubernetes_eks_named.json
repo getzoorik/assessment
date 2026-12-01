@@ -2,41 +2,78 @@
  "console": [
   "Region us-east-1: clusters not listed, access denied",
   "Cluster cluster-creating (eu-west-1): not assessed, the cluster's status is CREATING",
-  "Cluster cluster-groups (eu-west-1): not assessed, could not read its node groups: access denied",
   "Cluster cluster-private (eu-west-1): not assessed, API server not reachable from here: its endpoint is private, so run this from inside its VPC",
   "Cluster cluster-public (eu-west-1): not assessed, API server not reachable from here"
  ],
  "result": {
   "after": 0,
+  "all_day": [],
   "clusters": [],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [
+     {
+      "change": "1.30 is in extended support",
+      "dollars": 365.0,
+      "kind": "cluster-",
+      "name": "cluster-public",
+      "place": {
+       "account": "123456789012",
+       "cloud": "aws",
+       "cluster": "",
+       "namespace": "",
+       "region": "eu-west-1"
+      }
+     }
+    ],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
+  "idle": [],
+  "nodes": [],
   "not_assessed": [
    {
     "account": "123456789012",
     "cloud": "aws",
     "name": "cluster-creating",
     "reason": "the cluster's status is CREATING",
-    "region": "eu-west-1"
-   },
-   {
-    "account": "123456789012",
-    "cloud": "aws",
-    "name": "cluster-groups",
-    "reason": "could not read its node groups: access denied",
-    "region": "eu-west-1"
+    "region": "eu-west-1",
+    "runs": false
    },
    {
     "account": "123456789012",
     "cloud": "aws",
     "name": "cluster-private",
     "reason": "API server not reachable from here: its endpoint is private, so run this from inside its VPC",
-    "region": "eu-west-1"
+    "region": "eu-west-1",
+    "runs": true
    },
    {
     "account": "123456789012",
     "cloud": "aws",
     "name": "cluster-public",
     "reason": "API server not reachable from here",
-    "region": "eu-west-1"
+    "region": "eu-west-1",
+    "runs": true
+   }
+  ],
+  "pods": [
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Fargate pods made smaller (EKS)",
+    "todo": "Lower the app's requests and limits in its file to fit the new size, with 256 MiB of memory to spare. If an autoscaler follows the app's CPU or memory, raise its target too.",
+    "unread": []
    }
   ],
   "saving": 0,
@@ -47,6 +84,15 @@
     "cloud": "aws",
     "name": "us-east-1",
     "reason": "access denied"
+   }
+  ],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
    }
   ]
  },

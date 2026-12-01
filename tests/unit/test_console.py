@@ -68,6 +68,12 @@ class ConsoleTest(unittest.TestCase):
             out.write("y\n")
         self.assertEqual(out.getvalue(), QUESTION + "y\nRead cluster one.\n")
 
+    def test_a_names_control_characters_are_written_as_spaces(self) -> None:
+        """A name can't clear the screen, go back over its line or start one: ESC, CR, LF, CSI and DEL are spaces."""
+        out = io.StringIO()
+        Console(out, terminal=True).line("vm \x1b[2Ja\rb\nc\x9b1md\x7f \u6771\xe9")
+        self.assertEqual(out.getvalue(), "vm  [2Ja b c 1md  \u6771\xe9\n")
+
     def test_a_stop_note_goes_out_at_once_while_a_question_holds_the_lines(self) -> None:
         """A stop's note reaches the terminal's file descriptor at once, on a line of its own, past the held lines."""
         with tempfile.TemporaryDirectory() as folder:
@@ -105,13 +111,13 @@ class ConsoleTest(unittest.TestCase):
         console = Console(out, terminal=True)
         kubernetes = console.part("Kubernetes")
         disks = console.part("Disks")
-        disks.status("12/40 VMs")
-        kubernetes.status("3/7 clusters")
+        disks.progress("VMs")(12, 40)
+        kubernetes.progress("clusters")(3, 7)
         self.assertEqual(screen(out.getvalue()), ["Kubernetes 3/7 clusters · Disks 12/40 VMs"])
         kubernetes.line("Read cluster one.")
         self.assertEqual(screen(out.getvalue()), ["Read cluster one.", "Kubernetes 3/7 clusters · Disks 12/40 VMs"])
-        disks.status("done")
-        self.assertEqual(screen(out.getvalue()), ["Read cluster one.", "Kubernetes 3/7 clusters · Disks done"])
+        disks.progress("VMs")(40, 40)
+        self.assertEqual(screen(out.getvalue()), ["Read cluster one.", "Kubernetes 3/7 clusters · Disks 40/40 VMs"])
         console.clear_status()
         console.line("The report is in zoorik-assessment-20260105-0930.pdf.")
         self.assertEqual(
@@ -119,12 +125,23 @@ class ConsoleTest(unittest.TestCase):
             ["Read cluster one.", "The report is in zoorik-assessment-20260105-0930.pdf.", ""],
         )
 
-    def test_a_reads_progress_sets_its_parts_status(self) -> None:
-        """A part's progress for a read of clusters puts done/total clusters on the status line."""
+    def test_a_part_shows_the_reads_that_go_on(self) -> None:
+        """Those that began first come first. One that ended makes way for the next one of its part, and only then."""
         out = io.StringIO()
-        progress = Console(out, terminal=True).part("Kubernetes").progress("clusters")
-        progress(3, 7)
-        self.assertEqual(screen(out.getvalue()), ["Kubernetes 3/7 clusters"])
+        part = Console(out, terminal=True).part("Disks")
+        for noun, done, total, shown in (
+            ("disk prices", 3, 7, "3/7 disk prices"),
+            ("disk prices", 7, 7, "7/7 disk prices"),
+            ("VMs", 0, 40, "0/40 VMs"),
+            ("instances", 0, 2, "0/40 VMs, 0/2 instances"),
+            ("VMs", 1, 40, "1/40 VMs, 0/2 instances"),
+            ("instances", 2, 2, "1/40 VMs, 2/2 instances"),
+            ("VMs", 2, 40, "2/40 VMs"),
+            ("VMs", 40, 40, "40/40 VMs"),
+        ):
+            with self.subTest(shown):
+                part.progress(noun)(done, total)
+                self.assertEqual(screen(out.getvalue()), [f"Disks {shown}"])
 
     def test_a_question_takes_the_status_line_and_gives_it_back(self) -> None:
         """The status line makes way for the question, and comes back below the held lines after the answer."""
@@ -132,11 +149,11 @@ class ConsoleTest(unittest.TestCase):
         console = Console(out, terminal=True)
         kubernetes = console.part("Kubernetes")
         disks = console.part("Disks")
-        kubernetes.status("3/7 clusters")
+        kubernetes.progress("clusters")(3, 7)
         with disks.question():
             out.write(QUESTION)
             kubernetes.line("Read cluster one.")
-            kubernetes.status("4/7 clusters")
+            kubernetes.progress("clusters")(4, 7)
             # The terminal shows the answer as it is typed.
             out.write("y\n")
         self.assertEqual(screen(out.getvalue()), [QUESTION + "y", "Read cluster one.", "Kubernetes 4/7 clusters"])
@@ -146,7 +163,7 @@ class ConsoleTest(unittest.TestCase):
         out = io.StringIO()
         console = Console(out, terminal=False)
         kubernetes = console.part("Kubernetes")
-        kubernetes.status("3/7 clusters")
+        kubernetes.progress("clusters")(3, 7)
         kubernetes.line("Read cluster one.")
         console.clear_status()
         self.assertEqual(out.getvalue(), "Read cluster one.\n")

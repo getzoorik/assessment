@@ -1,19 +1,22 @@
 """Azure managed-disk list prices, from the Azure Retail Prices API, read once per region.
 
 Premium SSD, Standard SSD and Standard HDD are priced by size tier. Premium SSD v2 and Ultra Disk are charged each
-hour for the GiB, IOPS and MB/s they are provisioned with, on graduated meters.
+hour for the GiB, IOPS and MB/s they are provisioned with, on graduated meters. A Standard SSD's operations cost extra,
+which is kept apart from its price.
 """
 
 import math
 import re
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Tuple
+from typing import Dict, Mapping, Optional, Set, Tuple
 
+from zoorik.cloud.fields import Record
 from zoorik.errors import PriceNotFound
 from zoorik.format import cents
+from zoorik.pricing.billed import one_price
 from zoorik.pricing.disks import DiskSpec
 from zoorik.pricing.machines import HOURS_PER_MONTH
-from zoorik.pricing.retail import RetailItem, retail_items
+from zoorik.pricing.retail import retail_items
 from zoorik.system.http import HttpClient
 from zoorik.system.memo import Memo
 
@@ -34,9 +37,14 @@ TIER_SIZES = (
     (16384, "70"),
     (32767, "80"),
 )
+TIER_GIB = tuple(size for size, _ in TIER_SIZES)
 HDD_TIER_SIZES = TIER_SIZES[3:]
-TIER_PRODUCTS = ("Premium SSD Managed Disks", "Standard SSD Managed Disks", "Standard HDD Managed Disks")
+STANDARD_SSD = "Standard SSD Managed Disks"
+TIER_PRODUCTS = ("Premium SSD Managed Disks", STANDARD_SSD, "Standard HDD Managed Disks")
 TIER_METER = re.compile(r"([PES]\d+) (LRS|ZRS) Disk")
+OPERATIONS_METER = re.compile(r".+ (LRS|ZRS) Disk Operations")
+OPERATIONS_UNIT = "10K"
+OPERATIONS_PRICED = 10_000
 PREMIUM_TIER = re.compile(r"P\d+")
 # The provisioned products, and the start their meter names share.
 PROVISIONED_PRODUCTS = {"Azure Premium SSD v2": "Premium LRS ", "Ultra Disks": "Ultra LRS "}
@@ -81,6 +89,36 @@ class RegionDiskPrices:
     # The graduated meters of Premium SSD v2 and of Ultra Disk, by what they charge for: capacity, iops or mbps.
     v2: Mapping[str, Graduated]
     ultra: Mapping[str, Graduated]
+    # US dollars for 10,000 operations of a Standard SSD, by its redundancy.
+    operations: Mapping[str, float]
+    # The price of each meter a disk is charged on, by the id a bill names it by, in lowercase.
+    meters: Mapping[str, float]
+
+
+@dataclass(frozen=True)
+class DiskItem:
+    """One managed-disk meter's price in the Azure Retail Prices API, in US dollars."""
+
+    product: str
+    meter: str
+    unit: str
+    price: float
+    # The usage a graduated price starts at; 0 for a meter with one price.
+    tier_minimum: float
+    # The name a bill gives the meter; None when the list gives none.
+    meter_id: Optional[str]
+
+
+def disk_item(record: Record) -> DiskItem:
+    """Read one item of a region's managed-disk prices."""
+    return DiskItem(
+        product=record.text("productName"),
+        meter=record.text("meterName"),
+        unit=record.text("unitOfMeasure"),
+        price=record.number("unitPrice"),
+        tier_minimum=record.number("tierMinimumUnits"),
+        meter_id=record.optional_text("meterId"),
+    )
 
 
 def graduated(units: float, tiers: Graduated) -> float:
@@ -130,23 +168,52 @@ class AzureDiskPrices:
             return provisioned_monthly(meters, kind, region, disk)
         return tier_monthly(prices.tiers, kind, region, disk)
 
+    def operations(self, region: str, redundancy: str) -> float:
+        """Give what 10,000 operations of a Standard SSD cost: the price of the dearest meter of its redundancy.
+
+        The list has a meter for most tiers and one for them all, and doesn't say which one a disk is charged on.
+        """
+        price = self._regions.get(region).operations.get(redundancy)
+        if price is None:
+            raise PriceNotFound(f"no list price for a Standard SSD's operations in {region}")
+        return price
+
+    def meters(self, region: str) -> Mapping[str, float]:
+        """Give the price of each meter the region's disks are charged on, by the id a bill names it by, in lowercase.
+
+        A meter whose first units are free, such as Premium SSD v2's IOPS, has no one price.
+        """
+        return self._regions.get(region).meters
+
     def _read(self, region: str) -> RegionDiskPrices:
-        """Read every managed-disk meter of a region."""
+        """Read every managed-disk meter of a region.
+
+        One item that can't be read fails the region: without it, a graduated meter's units would cost another
+        item's price, or nothing.
+        """
         products = " or ".join(f"productName eq '{product}'" for product in (*TIER_PRODUCTS, *PROVISIONED_PRODUCTS))
         query = f"armRegionName eq '{region}' and priceType eq 'Consumption' and ({products})"
         tiers: Dict[str, float] = {}
+        operations: Dict[str, float] = {}
+        meters: Dict[str, Set[float]] = {}
         provisioned: Dict[str, Dict[str, Dict[float, float]]] = {product: {} for product in PROVISIONED_PRODUCTS}
-        for item in retail_items(self._http, query):
+        for item in map(disk_item, retail_items(self._http, query)):
             tier = tier_price(item)
             if tier is not None:
                 tiers[tier[0]] = tier[1]
+            redundancy = operations_meter(item)
+            if redundancy is not None:
+                operations[redundancy] = max(item.price, operations.get(redundancy, 0.0))
             meter = provisioned_meter(item)
             if meter is not None:
                 provisioned[item.product].setdefault(meter, {})[item.tier_minimum] = item.price
-        return RegionDiskPrices(tiers, provisioned["Azure Premium SSD v2"], provisioned["Ultra Disks"])
+            if (tier is not None or meter is not None) and item.meter_id is not None:
+                meters.setdefault(item.meter_id.lower(), set()).add(item.price)
+        v2, ultra = provisioned["Azure Premium SSD v2"], provisioned["Ultra Disks"]
+        return RegionDiskPrices(tiers, v2, ultra, operations, one_price(meters))
 
 
-def tier_price(item: RetailItem) -> Optional[Tuple[str, float]]:
+def tier_price(item: DiskItem) -> Optional[Tuple[str, float]]:
     """Read a size tier's monthly price, such as P30 LRS, from a retail item; None for any other item."""
     match = TIER_METER.fullmatch(item.meter)
     if match is None or item.product not in TIER_PRODUCTS or item.unit != "1/Month":
@@ -154,7 +221,15 @@ def tier_price(item: RetailItem) -> Optional[Tuple[str, float]]:
     return f"{match.group(1)} {match.group(2)}", item.price
 
 
-def provisioned_meter(item: RetailItem) -> Optional[str]:
+def operations_meter(item: DiskItem) -> Optional[str]:
+    """Give the redundancy of the Standard SSDs whose operations a retail item charges for; None for any other item."""
+    match = OPERATIONS_METER.fullmatch(item.meter)
+    if match is None or item.product != STANDARD_SSD or item.unit != OPERATIONS_UNIT:
+        return None
+    return match.group(1)
+
+
+def provisioned_meter(item: DiskItem) -> Optional[str]:
     """Name what a provisioned disk's retail item charges for (capacity, iops or mbps); None for any other item."""
     prefix = PROVISIONED_PRODUCTS.get(item.product)
     if prefix is None or not item.meter.startswith(prefix) or item.unit not in PROVISIONED_UNITS:

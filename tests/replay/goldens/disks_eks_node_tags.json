@@ -5,14 +5,17 @@
  "questions": [],
  "result": {
   "after": 50,
+  "monthly": {
+   "vol-05": 50
+  },
   "not_assessed": [],
   "saving": 0,
   "subscriptions": {},
-  "today": 50,
   "unread": [],
   "vms": [
    {
     "current": 50.0,
+    "left": [],
     "price_note": "",
     "reasons": [
      "disk usage not read: VM is not running"
@@ -45,6 +48,7 @@
      ],
      "facts_note": "",
      "id": "i-05",
+     "in_set": false,
      "limits": {
       "free_slots": 20,
       "nitro": true,

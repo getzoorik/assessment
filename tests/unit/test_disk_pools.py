@@ -3,10 +3,8 @@
 import unittest
 from typing import List, Tuple
 
-from zoorik.cloud.keys import AWS, AZURE
-from zoorik.disks.model import AzureLimits, EbsLimits, Load
+from zoorik.disks.model import AzureLimits, EbsLimits
 from zoorik.disks.pools import (
-    MEGABYTE,
     TOO_BUSY,
     TOO_MUCH_DATA,
     AzureRoom,
@@ -25,16 +23,16 @@ from zoorik.disks.pools import (
     hold_gib,
     member_iops,
     member_mbps,
-    peak_of,
     pool_members,
     pool_size_gib,
     tier_down,
     tier_up,
 )
 from zoorik.format import GIB
+from zoorik.metrics.model import Load
 from zoorik.pricing.disks import DiskSpec
 
-D8S = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, v2=True)
+D8S = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, premium=True, v2=True)
 NITRO = EbsLimits(slots=21, free_slots=20, uncached_iops=12000, uncached_mbps=312, nitro=True)
 
 
@@ -117,14 +115,14 @@ class AzurePoolTest(unittest.TestCase):
     def test_a_premium_ssd_pool_is_priced_at_its_members_sizes(self) -> None:
         """100 GiB of data on Premium SSD: three 128 GiB members."""
         prices = PricePerGib()
-        limits = AzureLimits(16, 12800, 290, False)
+        limits = AzureLimits(16, 12800, 290, True, False)
         pool = azure_pool(prices, "westeurope", 1, limits, Demand((100 * GIB,), Load(500, 30, 200, 10)))
         self.assertEqual(pool, Pool(384, 384.0))
         self.assertEqual([disk for _, disk in prices.disks], [DiskSpec("Premium_LRS", 128, "", None, None)] * 3)
 
     def test_a_premium_ssd_pool_that_cannot_carry_the_peak_is_overloaded(self) -> None:
         """Three 128 GiB members give 1,500 IOPS; 5,000 x 1.3 is more."""
-        limits = AzureLimits(16, 12800, 290, False)
+        limits = AzureLimits(16, 12800, 290, True, False)
         with self.assertRaisesRegex(Overloaded, f"^{TOO_BUSY}$"):
             azure_pool(PricePerGib(), "westeurope", 1, limits, Demand((100 * GIB,), Load(5000, 30, 200, 10)))
 
@@ -176,14 +174,3 @@ class AwsPoolTest(unittest.TestCase):
         pool = aws_pool(prices, "eu-west-1", NITRO, Demand((100 * GIB,), Load(200, 14.3, 100, 4.8)))
         self.assertEqual(pool, Pool(116, 116.0))
         self.assertEqual(prices.disks, [("eu-west-1", DiskSpec("gp3", 58, "", 3000, 125))])
-
-
-class PeakTest(unittest.TestCase):
-    """peak_of."""
-
-    def test_disks_are_added_hour_by_hour_then_each_figure_takes_its_busiest_hour(self) -> None:
-        """Two disks' hours add up; the busiest IOPS and the busiest throughput may come from different hours."""
-        one = {"10:00": Load(300, 20e6, 200, 10e6), "11:00": Load(100, 40e6, 50, 30e6)}
-        two = {"10:00": Load(300, 2e6, 50, 2e6)}
-        self.assertEqual(peak_of([one, two], MEGABYTE[AZURE]), Load(600, 40, 250, 30))
-        self.assertEqual(peak_of([{"10:00": Load(1, 2**20, 1, 2**20)}], MEGABYTE[AWS]), Load(1, 1, 1, 1))

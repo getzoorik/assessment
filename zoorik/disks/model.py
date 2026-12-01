@@ -1,33 +1,11 @@
 """The disk part's values: VMs and their data disks as the clouds describe them, and what the part finds on each."""
 
-from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence, Tuple, Union
+from dataclasses import dataclass, replace
+from typing import AbstractSet, FrozenSet, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.format import cents, half_up
+from zoorik.metrics.model import Hourly
 from zoorik.pricing.disks import DiskSpec
-
-
-@dataclass(frozen=True)
-class Load:
-    """Disk activity: IOPS and throughput, in all and of writes alone; throughput's unit is said where it is used."""
-
-    iops: float
-    throughput: float
-    write_iops: float
-    write_throughput: float
-
-    def plus(self, other: "Load") -> "Load":
-        """Add another load to this one, figure by figure."""
-        return Load(
-            self.iops + other.iops,
-            self.throughput + other.throughput,
-            self.write_iops + other.write_iops,
-            self.write_throughput + other.write_throughput,
-        )
-
-
-# The busiest minute of each hour of the metric window, by the hour's time stamp, with throughput in bytes per second.
-Hourly = Mapping[str, Load]
 
 
 @dataclass(frozen=True)
@@ -63,7 +41,7 @@ class DataDisk:
     # None when its record couldn't be read, so its size is not known.
     size_gb: Optional[int]
     disk: Optional[Disk]
-    # Why it has no record, such as an unmanaged (VHD) disk; empty when it has one.
+    # Why it has no record, such as an unmanaged (VHD) disk, or why it stays with one; empty when a pool may take it.
     note: str
     # The device name it is attached at, on AWS; empty on Azure.
     device: str
@@ -77,6 +55,8 @@ class AzureLimits:
     # The size's uncached disk IOPS and MB/s; None where it lists none.
     uncached_iops: Optional[int]
     uncached_mbps: Optional[int]
+    # The size takes premium disks: Premium SSD and Premium SSD v2.
+    premium: bool
     v2: bool
 
 
@@ -109,12 +89,15 @@ class Vm:
     region: str
     # Its availability zone on Azure; None for a VM in none, and on AWS.
     zone: Optional[str]
+    # In an availability set, on Azure.
+    in_set: bool
     size: str
     os_type: str
-    # Such as Running or Stopped.
+    # Such as Running or Stopped; empty or Unknown where Azure doesn't report it.
     power: str
     data: Tuple[DataDisk, ...]
-    # The resource type that runs its resource group, such as Microsoft.Databricks/workspaces; None when none does.
+    # The resource type that runs its resource group, such as Microsoft.Databricks/workspaces, or "unknown" where the
+    # group names none; None when none does.
     managed_by: Optional[str]
     # Why the run can't read inside it, such as an instance Systems Manager doesn't manage; None when it can.
     channel: Optional[str]
@@ -129,8 +112,8 @@ class Vm:
 
     @property
     def running(self) -> bool:
-        """Tell whether the VM is running."""
-        return self.power == "Running"
+        """Tell whether the VM is running, as far as its cloud reports: it isn't only where the cloud says so."""
+        return self.power in ("Running", "", "Unknown")
 
 
 @dataclass(frozen=True)
@@ -192,8 +175,11 @@ class VmResult:
     """What the disk part found on one VM: its used space, its cost today and its saving, or why it has none."""
 
     vm: Vm
+    # Why it has no saving, and the work its pool needs first.
     reasons: Tuple[str, ...]
-    # GB used on the mounts the pool takes; None where they couldn't be measured.
+    # Why each group of its mounts that could otherwise go on a pool stays on its disks, also beside a saving.
+    left: Tuple[str, ...]
+    # GB used on the mounts the pool takes; None where no pool was sized.
     used_gb: Optional[float]
     # What all its data disks cost a month; None when one has no price, with the first such reason in price_note.
     current: Optional[float]
@@ -284,8 +270,18 @@ class DisksResult:
     unread: Tuple[Unread, ...]
     # Azure subscriptions' names by id.
     subscriptions: Mapping[str, str]
-    # Page 1's disk cost today in whole dollars: each priced data disk of the VMs listed, once, rounded half up.
-    today: int
+    # What each priced data disk costs a month in whole dollars, rounded half up, by its id.
+    monthly: Mapping[str, int]
+
+    def without(self, nodes: AbstractSet[str]) -> "DisksResult":
+        """Leave out the VMs that are clusters' machines, by their ids: the clusters' part counts them."""
+        return replace(self, vms=tuple(result for result in self.vms if result.vm.id not in nodes))
+
+    @property
+    def today(self) -> int:
+        """Give page 1's disk cost today in whole dollars: each priced data disk of the VMs once."""
+        held = {data.disk.id for result in self.vms for data in result.vm.data if data.disk is not None}
+        return sum(self.monthly[disk] for disk in held if disk in self.monthly)
 
     @property
     def in_saving(self) -> Tuple[VmResult, ...]:
@@ -293,11 +289,11 @@ class DisksResult:
         return tuple(result for result in self.vms if result.saving is not None)
 
     @property
-    def saving(self) -> int:
-        """Give the disk saving a month, in whole dollars."""
-        return tally(self.in_saving).saving
+    def taken(self) -> FrozenSet[str]:
+        """Give the ids of the disks that a pool replaces."""
+        return frozenset(disk.id for vm in self.vms if vm.saving is not None for disk in vm.saving.pooled)
 
     @property
-    def after(self) -> int:
-        """Give the disk cost after the saving, in whole dollars."""
-        return self.today - self.saving
+    def pooled_vms(self) -> FrozenSet[str]:
+        """Give the ids of the VMs whose disks a pool replaces."""
+        return frozenset(result.vm.id for result in self.in_saving)

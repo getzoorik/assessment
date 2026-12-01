@@ -9,7 +9,7 @@ from typing import Dict, List, Sequence, Tuple
 
 from zoorik.cloud.keys import CLOUD_NAMES
 from zoorik.disks.model import Disk, DisksResult, Saving, VmResult, tally
-from zoorik.format import count, usd
+from zoorik.format import TIMES, count, usd
 from zoorik.report.blocks import (
     CARD_GAP,
     GAP,
@@ -25,9 +25,10 @@ from zoorik.report.blocks import (
     Section,
     Table,
 )
-from zoorik.report.figures import ARROW, DOT, TIMES, pill, saving_cell, size_name, space
-from zoorik.report.names import Kind, Names
+from zoorik.report.figures import ARROW, DOT, pill, saving_cell, size_name, space
+from zoorik.report.names import Names
 from zoorik.report.pdf import BLUE, MINT, RULE, Box, Pdf
+from zoorik.savings import Kind
 
 VM_COLUMNS = (Column(0.24), Column(0.26), Column(0.16, "r"), Column(0.11, "r"), Column(0.11, "r"), Column(0.12, "r"))
 LEGEND = (Key("Disk space you pay for today", RULE), Key("Used", BLUE), Key("After rightsizing", MINT, dashed=True))

@@ -3,12 +3,16 @@
 import dataclasses
 import json
 import os
+from datetime import timedelta
 from typing import List, Mapping, Sequence
 
 from tests.replay.clusters import (
     FORBIDDEN,
     KUBECONFIG,
     METRICS_MISSING,
+    METRICS_NOT_YET,
+    METRICS_UNAVAILABLE,
+    READ_AT,
     SAMPLES,
     SMALL,
     Cluster,
@@ -20,6 +24,7 @@ from tests.replay.clusters import (
     list_calls,
     top,
     version_call,
+    without,
 )
 from tests.replay.fake_cloud import VirtualClock
 from tests.replay.recording import Call, Failure, call_key
@@ -37,17 +42,19 @@ from zoorik.kubectl.direct import (
     Kubeconfig,
     failure,
 )
-from zoorik.kubectl.objects import BUDGETS, KINDS, NODES, PODS, REPLICASETS, SCALING_KINDS
-from zoorik.kubectl.usage import SampleWindow, Usage, top_table, usage_of
+from zoorik.kubectl.objects import KINDS, NODES, OPTIONAL_KINDS, PODS
+from zoorik.kubectl.usage import NO_DATA, ContainerKey, SampleWindow, Usage, top_table, usage_of
 from zoorik.system.process import Completed
 
 # One minute: a sample at the start, one at 30 s and one at 60 s, as many as the small cluster has.
 WINDOW = SampleWindow(1)
 UNAVAILABLE = "Error from server (ServiceUnavailable): the server is currently unable to handle the request\n"
-UNAVAILABLE_REASON = "from server (ServiceUnavailable): the server is currently unable to handle the request"
+UNAVAILABLE_REASON = '"from server (ServiceUnavailable): the server is currently unable to handle the request"'
 METRICS_NOT_FOUND = (
     "Error from server (NotFound): the server could not find the requested resource (get pods.metrics.k8s.io)\n"
 )
+# What a sample gives that kubectl doesn't answer in time.
+TIMED_OUT = Failure("CommandTimedOut", "no answer from kubectl within 180 s")
 CONVERT = ["kubelogin", "convert-kubeconfig", "-l", "azurecli", "--kubeconfig", KUBECONFIG]
 VERSION = kubectl("get", "--raw", "/version", request_timeout="20s")
 
@@ -92,13 +99,13 @@ class DirectReadTest(CloudTestCase):
         return str(raised.exception)
 
     def test_every_kind_is_listed_in_pages_of_500(self) -> None:
-        """/version comes first, then each of the ten kinds page by page, then the samples."""
-        calls = direct_calls(SMALL, {kind.name: 1 for kind in (*KINDS, *SCALING_KINDS)})
+        """/version comes first, then each of the eleven kinds page by page, then the samples."""
+        calls = direct_calls(SMALL, {kind.name: 1 for kind in (*KINDS, *OPTIONAL_KINDS)})
         self.read(calls)
         self.assertEqual(self.keys(), [made.key for made in calls])
         lists = [made.argv[-1] for made in calls[1 : -len(SAMPLES)]]
         self.assertEqual(
-            sorted({path.split("?")[0] for path in lists}), sorted(kind.path for kind in (*KINDS, *SCALING_KINDS))
+            sorted({path.split("?")[0] for path in lists}), sorted(kind.path for kind in (*KINDS, *OPTIONAL_KINDS))
         )
         self.assertIn("/api/v1/pods?limit=500&continue=page3%3D", lists)
         self.assertEqual(
@@ -111,6 +118,13 @@ class DirectReadTest(CloudTestCase):
         """The snapshot holds every kind's kept items, read, and each container's peak over the samples."""
         usage = usage_of([top_table(sample) for sample in SAMPLES], None)
         self.assertEqual(self.read(direct_calls(SMALL)), kept_snapshot(SMALL, usage))
+
+    def test_the_time_is_taken_once_the_kinds_are_listed(self) -> None:
+        """Eleven lists of 5 s each end at 9:30:55, whatever the samples take."""
+        calls = [
+            dataclasses.replace(made, seconds=5.0) if "?" in made.argv[-1] else made for made in direct_calls(SMALL)
+        ]
+        self.assertEqual(self.read(calls).read_at, READ_AT + timedelta(seconds=55))
 
     def test_samples_start_30_seconds_apart_however_long_each_takes(self) -> None:
         """Each sample starts 30 s after the one before, counted from the first, even when each takes 5 s."""
@@ -170,25 +184,28 @@ class DirectReadTest(CloudTestCase):
         )
 
     def test_a_kind_that_fails_makes_the_cluster_unreadable(self) -> None:
-        """A kind that fails stops the read with no snapshot, and no sample is taken."""
-        before = [list_calls(kind, SMALL.objects[kind.name]) for kind in (NODES, PODS, REPLICASETS)]
-        jobs = call(kubectl("get", "--raw", "/apis/batch/v1/jobs?limit=500"), exit_code=1, stderr=UNAVAILABLE)
-        calls = [version_call(), *(page for pages in before for page in pages), jobs, *direct_calls(SMALL)[-3:]]
-        self.assertEqual(self.unreadable(calls), f"cannot list jobs.batch: {UNAVAILABLE_REASON}")
-        self.assertEqual(len(self.runner.runs), len(calls) - len(SAMPLES))
+        """Nodes, pods, ReplicaSets or Jobs that fail stop the read with no snapshot: no other call is made."""
+        for index, name in enumerate(("nodes", "pods", "replicasets.apps", "jobs.batch")):
+            with self.subTest(name=name):
+                calls = direct_calls(SMALL)
+                # The version check comes first, then each kind's one page.
+                calls[index + 1] = call(calls[index + 1].argv, exit_code=1, stderr=UNAVAILABLE)
+                self.assertEqual(self.unreadable(calls), f"cannot list {name}: {UNAVAILABLE_REASON}")
+                self.assertEqual(len(self.runner.runs), index + 2)
 
-    def test_an_autoscaler_or_budget_list_that_fails_leaves_the_cluster_read(self) -> None:
-        """A list of either kind step 5 needs that fails gives its reason, and the pods keep no budget's label keys."""
-        for kind in SCALING_KINDS:
+    def test_a_kind_the_cluster_is_read_without_gives_why(self) -> None:
+        """Volume kinds, LimitRanges or autoscalers that can't be listed give why, and the cluster is read without them.
+
+        One volume kind that can't be listed leaves all three out, and without the LimitRanges no pod can be sized.
+        """
+        whole = kept_snapshot(SMALL, usage_of([top_table(sample) for sample in SAMPLES], None))
+        for kind in OPTIONAL_KINDS:
             with self.subTest(kind=kind.name):
                 path = f"{kind.path}?limit=500"
                 failed = call(kubectl("get", "--raw", path), exit_code=1, stderr=FORBIDDEN)
                 read = self.read([failed if made.argv[-1] == path else made for made in direct_calls(SMALL)])
                 reason = f"cannot list {kind.resource}: access denied (it needs cluster-wide read access; {DOCS})"
-                self.assertEqual(read.scaling.reason, reason)
-                self.assertEqual((len(read.pods), len(read.usage.peaks)), (8, 5))
-                web = {item.name: item.labels for item in read.pods}["web-6d4b75cb6d-abcde"]
-                self.assertEqual("tier" in web, kind is not BUDGETS)
+                self.assertEqual(read, dataclasses.replace(without(whole, kind, reason), read_at=read.read_at))
 
     def test_a_page_that_fails_makes_the_cluster_unreadable(self) -> None:
         """A later page that fails stops the read as the first page would."""
@@ -215,17 +232,35 @@ class DirectReadTest(CloudTestCase):
                 self.assertEqual(read.usage, Usage({}, "metrics-server is not installed"))
                 self.assertEqual(len(read.nodes), 2)
 
+    def test_a_metrics_server_that_gives_no_use_is_named_and_no_pod_is(self) -> None:
+        """One with no pod's use yet returned no data, and one that can't handle the request is not answering."""
+        cases = {METRICS_NOT_YET: NO_DATA, METRICS_UNAVAILABLE: "metrics-server is not answering"}
+        for stderr, reason in cases.items():
+            with self.subTest(stderr=stderr):
+                read = self.read(direct_calls(Cluster(SMALL.objects, [TopFailure(stderr)] * len(SAMPLES))))
+                self.assertEqual(read.usage, Usage({}, reason))
+
     def test_a_failed_sample_is_skipped(self) -> None:
         """A sample that fails gives nothing; the peaks come from the samples that answered."""
         samples: List[Sample] = [SAMPLES[0], TopFailure("error: context deadline exceeded\n"), SAMPLES[2]]
         read = self.read(direct_calls(Cluster(SMALL.objects, samples)))
         self.assertEqual(read.usage, usage_of([top_table(SAMPLES[0]), top_table(SAMPLES[2])], None))
 
-    def test_an_unparsable_top_line_raises(self) -> None:
-        """A top answer with a line that is not a container's use is refused."""
-        samples = [SAMPLES[0], top("shop  web-6d4b75cb6d-abcde  app  120m"), SAMPLES[2]]
-        with self.assertRaises(UnexpectedResponse):
-            self.read(direct_calls(Cluster(SMALL.objects, samples)))
+    def test_a_sample_with_no_answer_in_time_is_skipped(self) -> None:
+        """The first and the last sample time out, so the peaks are the second's; when all do, the usage says why."""
+        calls = direct_calls(SMALL)
+        first, _, last = (dataclasses.replace(made, outcome=TIMED_OUT) for made in calls[-3:])
+        read = self.read([*calls[:-3], first, calls[-2], last])
+        self.assertEqual(read.usage, usage_of([top_table(SAMPLES[1])], None))
+        self.assertEqual(self.read([*calls[:-3], first, first, last]).usage, Usage({}, TIMED_OUT.reason))
+
+    def test_a_container_whose_top_line_cant_be_read_has_no_reading_in_that_sample(self) -> None:
+        """Its peak is that of the other samples, and the other containers of the sample keep theirs."""
+        odd = top("shop  web-6d4b75cb6d-abcde  app  <unknown>  <unknown>", "shop  db-0  db  400m  1500Mi")
+        samples = [SAMPLES[0], odd, SAMPLES[2]]
+        usage = self.read(direct_calls(Cluster(SMALL.objects, samples))).usage
+        self.assertEqual(usage.peaks[ContainerKey("shop", "web-6d4b75cb6d-abcde", "app")].cpu, 150)
+        self.assertEqual(usage.peaks[ContainerKey("shop", "db-0", "db")].cpu, 400)
 
 
 class FailureTest(CloudTestCase):
@@ -250,7 +285,7 @@ class FailureTest(CloudTestCase):
             ("failed to connect to MSI endpoint", "Cloud Shell sign-in issue; run az login, then run this again"),
             (
                 'error: the server doesn\'t have a resource type "csinodes"',
-                "the server doesn't have a resource type ...",
+                '"the server doesn\'t have a resource type ..."',
             ),
         ]
         for text, reason in cases:

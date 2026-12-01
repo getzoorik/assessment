@@ -7,7 +7,7 @@ import socket
 import unittest
 import urllib.error
 import urllib.request
-from typing import List, Sequence, Tuple, Union
+from typing import List, Mapping, Optional, Sequence, Tuple, Union
 
 from tests.replay.fake_cloud import VirtualClock
 from tests.replay.scenarios import FACTS
@@ -19,9 +19,16 @@ URL = "https://prices.azure.com/api/retail/prices?%24filter=x"
 Outcome = Union[bytes, Exception]
 
 
-def http_error(code: int) -> urllib.error.HTTPError:
+# How Azure's price list writes the header that names the seconds to wait; header names are compared without case.
+AZURE_WAIT = "x-ms-ratelimit-retailPrices-retry-after"
+
+
+def http_error(code: int, headers: Optional[Mapping[str, str]] = None) -> urllib.error.HTTPError:
     """Make the error urllib raises for an HTTP status, holding the server's answer as urlopen's does."""
-    return urllib.error.HTTPError(URL, code, "status", email.message.Message(), io.BytesIO(b"error page"))
+    message = email.message.Message()
+    for name, value in ({} if headers is None else headers).items():
+        message[name] = value
+    return urllib.error.HTTPError(URL, code, "status", message, io.BytesIO(b"error page"))
 
 
 class Server:
@@ -74,6 +81,45 @@ class HttpPolicyTest(unittest.TestCase):
         for failure in failures:
             answer, _ = self.fetch([failure, b"[]"])
             self.assertEqual(answer, [], failure)
+
+    def test_a_throttled_request_waits_as_long_as_its_answer_says(self) -> None:
+        """429 waits the seconds the Azure price list's header names, else the standard one's, else 2 s."""
+        cases = [
+            ({AZURE_WAIT: "60"}, 60.0),
+            ({"Retry-After": "30"}, 30.0),
+            ({"Retry-After": "30", AZURE_WAIT: "60"}, 60.0),
+            ({AZURE_WAIT: "None", "Retry-After": "30"}, 30.0),
+            ({"Retry-After": "Mon, 05 Jan 2026 09:31:00 GMT"}, 2.0),
+            ({AZURE_WAIT: ""}, 2.0),
+            ({AZURE_WAIT: "-60"}, 2.0),
+            ({}, 2.0),
+        ]
+        for headers, seconds in cases:
+            with self.subTest(headers):
+                started = self.clock.monotonic()
+                answer, server = self.fetch([http_error(429, headers), b"[]"])
+                self.assertEqual(answer, [])
+                self.assertEqual(len(server.requests), 2)
+                self.assertEqual(self.clock.monotonic() - started, seconds)
+
+    def test_only_a_throttled_answer_says_how_long_to_wait(self) -> None:
+        """Every answer of the price list names seconds; a server's own failure waits its 2 s and 4 s all the same."""
+        unavailable = http_error(503, {AZURE_WAIT: "60", "Retry-After": "60"})
+        answer, _ = self.fetch([unavailable, http_error(500, {AZURE_WAIT: "60"}), b"[]"])
+        self.assertEqual(answer, [])
+        # 2 + 4 = 6 s.
+        self.assertEqual(self.clock.monotonic(), 6.0)
+
+    def test_a_request_throttled_three_times_is_unreachable(self) -> None:
+        """A request is tried 3 times, so it waits twice; each wait is the one its own answer names."""
+        server = Server([http_error(429, {AZURE_WAIT: seconds}) for seconds in ("60", "45", "60")])
+        with self.assertRaisesRegex(
+            PriceListUnreachable, r"^the public price list \(prices\.azure\.com\) is not reachable$"
+        ):
+            UrllibHttpClient(self.clock, server).get_json(URL)
+        self.assertEqual(len(server.requests), 3)
+        # 60 + 45 = 105 s.
+        self.assertEqual(self.clock.monotonic(), 105.0)
 
     def test_a_refused_request_stops_at_once(self) -> None:
         """A 404 is not tried again, and is named with its status."""

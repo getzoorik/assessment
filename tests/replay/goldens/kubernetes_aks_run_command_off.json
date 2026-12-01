@@ -4,22 +4,66 @@
  ],
  "result": {
   "after": 0,
+  "all_day": [],
   "clusters": [],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [
+     {
+      "change": "Premium tier to Standard",
+      "dollars": 365.0,
+      "kind": "cluster-",
+      "name": "cluster-private",
+      "place": {
+       "account": "sub-one",
+       "cloud": "azure",
+       "cluster": "",
+       "namespace": "",
+       "region": "westeurope"
+      }
+     }
+    ],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
+  "idle": [],
+  "nodes": [],
   "not_assessed": [
    {
     "account": "sub-one",
     "cloud": "azure",
     "name": "cluster-private",
     "reason": "command invoke is turned off for this cluster",
-    "region": "westeurope"
+    "region": "westeurope",
+    "runs": true
    }
   ],
+  "pods": [],
   "saving": 0,
   "subscriptions": {
    "sub-one": "subscription-one"
   },
   "today": 0,
-  "unread": []
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
  },
  "started": "Nothing in your cloud was changed."
 }

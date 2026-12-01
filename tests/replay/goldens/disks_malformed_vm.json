@@ -3,20 +3,24 @@
   "Subscription subscription-one: 2 VMs, 2 disks"
  ],
  "questions": [
-  "\nDisk usage\n  2 running Linux VMs have data disks:\n    subscription-one: vm-one, vm-two\n\n  The saving needs the used space on those disks, which only the VM itself can report.\n  With your yes, this command, which only reads, runs in each VM through Azure Run\n  Command, 8 VMs at a time (about 1 min):\n\n    echo S\n    echo \"K $(uname -r)\"\n    if grep -qw btrfs /proc/filesystems; then echo \"B loaded\"; elif modinfo -n btrfs >/dev/null 2>&1; then echo \"B module\"; else echo \"B absent\"; fi\n    for l in /dev/disk/azure/scsi1/lun*; do n=${l##*/lun}; case $n in ''|*[!0-9]*) continue;; esac; echo \"L $n $(lsblk -nro MOUNTPOINT \"$l\" | tr '\\n' ' ')\"; done\n    timeout 30 df -P -B1 -l | awk '$1 ~ /^\\/dev\\// && $1 !~ /^\\/dev\\/loop/ {m=$6; for (i=7; i<=NF; i++) m=m\" \"$i; print \"D\", $3, m}'\n    echo E\n\n  On its side, Azure adds its Run Command extension (RunCommandLinux) to a VM that does not\n  have it yet, keeps a copy of the command and its output under /var/lib/waagent on the VM,\n  and records each run in the activity log. It needs the permission\n  Microsoft.Compute/virtualMachines/runCommand/action (Virtual Machine Contributor has it);\n  a VM without it shows no saving, with the reason.\n\nRead disk usage inside 2 VMs with Azure Run Command? [y/N] "
+  "\nDisk usage\n  2 running Linux VMs have data disks:\n    subscription-one: vm-one, vm-two\n\n  The saving needs the used space on those disks, which only the VM itself can report.\n  With your yes, this command, which only reads, runs in each VM through Azure Run\n  Command, 8 VMs at a time (about 1 min):\n\n    echo S\n    echo \"K $(uname -r)\"\n    if grep -qw btrfs /proc/filesystems; then echo \"B loaded\"; elif modinfo -n btrfs >/dev/null 2>&1; then echo \"B module\"; else echo \"B absent\"; fi\n    for l in /dev/disk/azure/scsi1/lun* /dev/disk/azure/data/by-lun/*; do n=${l##*/}; n=${n#lun}; case $n in ''|*[!0-9]*) continue;; esac; echo \"L $n $(lsblk -nro MOUNTPOINT \"$l\" | tr '\\n' ' ')\"; done | sort -u\n    timeout 30 df -P -B1 -l | awk '$1 ~ /^\\/dev\\// && $1 !~ /^\\/dev\\/loop/ {m=$6; for (i=7; i<=NF; i++) m=m\" \"$i; print \"D\", $3, m}'\n    echo E\n\n  On its side, Azure adds its Run Command extension (RunCommandLinux) to a VM that does not\n  have it yet, keeps a copy of the command and its output under /var/lib/waagent on the VM,\n  and records each run in the activity log. It needs the permission\n  Microsoft.Compute/virtualMachines/runCommand/action (Virtual Machine Contributor has it);\n  a VM without it shows no saving, with the reason.\n\nRead disk usage inside 2 VMs with Azure Run Command? [y/N] "
  ],
  "result": {
   "after": 145,
+  "monthly": {
+   "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/disks/data-one": 130,
+   "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/disks/data-two": 130
+  },
   "not_assessed": [],
   "saving": 115,
   "subscriptions": {
    "sub-one": "subscription-one"
   },
-  "today": 260,
   "unread": [],
   "vms": [
    {
     "current": 130.0,
+    "left": [],
     "price_note": "",
     "reasons": [],
     "saving": {
@@ -67,7 +71,9 @@
      ],
      "facts_note": "",
      "id": "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-one",
+     "in_set": false,
      "limits": {
+      "premium": true,
       "slots": 16,
       "uncached_iops": 12800,
       "uncached_mbps": 290,
@@ -84,6 +90,7 @@
    },
    {
     "current": 130.0,
+    "left": [],
     "price_note": "",
     "reasons": [
      "disk usage not read: unexpected answer: az vm run-command invoke gave no [stdout] part"
@@ -116,7 +123,9 @@
      ],
      "facts_note": "",
      "id": "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-two",
+     "in_set": false,
      "limits": {
+      "premium": true,
       "slots": 16,
       "uncached_iops": 12800,
       "uncached_mbps": 290,
