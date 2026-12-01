@@ -11,7 +11,7 @@ from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence,
 
 from zoorik.account.unused import Found, Reasons, Unused, not_counted, part_unused, priced
 from zoorik.cloud.aws import EC2_PRICES, AwsCli, AwsScope, CloudWatchSeries, MetricTotals, balancer_name
-from zoorik.cloud.cli import Window, utc_text
+from zoorik.cloud.cli import Window, by_then
 from zoorik.cloud.fields import Listed, Record, listed
 from zoorik.cloud.keys import AWS
 from zoorik.console import Progress
@@ -72,8 +72,6 @@ PLATFORMS = {
 TENANCIES = {"default": "UnusedBox", "dedicated": "UnusedDed"}
 UNUSED_CAPACITY = ("capacitystatus", "UnusedCapacityReservation")
 MONTH = timedelta(hours=HOURS_PER_MONTH)
-# A UTC time to the second is the first part of every form AWS and utc_text write it in.
-TO_THE_SECOND = 19
 
 
 @dataclass(frozen=True)
@@ -211,11 +209,6 @@ def hours(window: Window) -> int:
     return int((window.end - window.start) / HOUR)
 
 
-def by_then(text: str, time: datetime) -> bool:
-    """Tell whether a time of AWS's is at or before another."""
-    return text[:TO_THE_SECOND] <= utc_text(time)[:TO_THE_SECOND]
-
-
 def days(window: Window) -> str:
     """Write how many days a window has."""
     return count((window.end - window.start).days, "day")
@@ -280,7 +273,7 @@ def nat_gateways(cli: AwsCli, region: str) -> Candidates:
 
 def routed(table: Record) -> List[Optional[str]]:
     """Give the NAT gateways a table's routes lead to, with None for each route that leads to none."""
-    return [route.optional_text("NatGatewayId") for route in table.optional_records("Routes") or ()]
+    return [route.optional_text("NatGatewayId") for route in table.any_records("Routes")]
 
 
 def nat_gateway(used: FrozenSet[Optional[str]], doubt: bool, row: Record) -> Optional[Candidate]:

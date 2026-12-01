@@ -7,6 +7,7 @@ from typing import AbstractSet, Any, List, Optional, Sequence
 from unittest import mock
 
 from tests.unit.fleet import GIB, api_pod, disk, machine, placed, pool, state, taint
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import (
     AffinityTerm,
     Container,
@@ -19,7 +20,6 @@ from zoorik.kubectl.objects import (
     SpreadConstraint,
     Toleration,
 )
-from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes import placement
 from zoorik.kubernetes.catalogue import AZURE_DISK, EBS, PREMIUM, ULTRA
 from zoorik.kubernetes.model import ONE_POOL, UNBOUNDED, Machine, Pod

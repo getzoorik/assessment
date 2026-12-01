@@ -20,14 +20,18 @@ from zoorik.account.model import (
     Power,
     Stays,
 )
-from zoorik.account.reading import Unread, left_out, made_since, scheduled_on, unreadable
+from zoorik.account.reading import Unread, claim_of, left_out, made_since, scheduled_on, unreadable
 from zoorik.cloud.azure import (
+    NO_GRAPH,
+    NO_SIZE,
+    RUNNING,
     AzureCli,
     AzureScope,
     Changes,
     ComputeSku,
     Container,
     DiskRecord,
+    Holder,
     RegionSkus,
     ScaleSet,
     Terms,
@@ -49,9 +53,7 @@ from zoorik.pricing.machines import Capacity
 from zoorik.savings import Place
 from zoorik.system.workers import parallel
 
-NO_SIZE = "disk size not reported"
 NO_SET = "scale set not readable"
-NO_GRAPH = "Resource Graph cannot read it (no Reader access?)"
 # Site Recovery and Azure Backup write to a disk with one of these tags, or whose name starts so, while no VM holds it.
 COPY_TAGS = frozenset(("asr-replicadisk", "asrseeddisk", "rsvaultbackup"))
 COPY_NAMES = ("ms-asr-", "asrseeddisk-")
@@ -70,19 +72,15 @@ NVME = "NVMe"
 MIX = "Mix"
 SPOT_PRIORITIES = ("Spot", "Low")
 WINDOWS_LICENCES = ("Windows_Server", "Windows_Client")
-# The ids of the Dev/Test offers hold the first of these, in some case. The subscriptions of an offer whose id holds any
-# of them pay for a Windows VM what a Linux VM costs.
-TEST_OFFER = "devtest"
+# The subscriptions of an offer whose id holds one of these pay for a Windows VM what a Linux VM costs.
 NO_WINDOWS_PRICE = re.compile(r"devtest|msdn|mpn|bizspark", re.IGNORECASE)
 GENERATIONS = {"V1": Feature.GENERATION_1, "V2": Feature.GENERATION_2}
 # A VM that is starting is charged for; one that is stopping or deallocating soon may not be.
-POWERS = {"PowerState/running": Power.ON, "PowerState/starting": Power.ON, "PowerState/stopped": Power.STOPPED}
+POWERS = {RUNNING: Power.ON, "PowerState/starting": Power.ON, "PowerState/stopped": Power.STOPPED}
 STATES = {"Attached": DiskState.ATTACHED, "Reserved": DiskState.ATTACHED, "Unattached": DiskState.FREE}
 
 # The region's VM sizes and disk types as each subscription gets them, or why they couldn't be read.
 Skus = Mapping[Tuple[str, str], Union[RegionSkus, AssessmentError]]
-# A subscription's id and a resource group's name in it, "" for the subscription itself, in lowercase.
-Holder = Tuple[str, str]
 
 
 @dataclass(frozen=True)
@@ -180,14 +178,14 @@ class AzureAccount:
         vms = unread.attempt("Azure's VMs", lambda: cli.virtual_machines(subs), disks, machines)
         set_vms = unread.attempt("Azure's scale-set VMs", lambda: cli.set_virtual_machines(subs), disks, machines)
         groups = unread.attempt("Azure's managed resource groups", lambda: cli.managed_groups(subs), disks, machines)
-        holders = unread.attempt("Azure's tags and offers", lambda: cli.containers(subs), machines) or []
+        holders = unread.attempt("Azure's tags and offers", lambda: cli.containers(subs), machines)
         return Reads(
             disks=unread.attempt("Azure's disks", lambda: cli.managed_disks(subs), disks) or Listed((), ()),
             vms=joined(each for each in (vms, set_vms) if each is not None),
             sets=unread.attempt("Azure's scale sets", lambda: cli.scale_sets(subs), machines) or {},
             autoscaled=unread.attempt("Azure's autoscale settings", lambda: cli.autoscaled(subs), machines),
             services=None if groups is None else managing_types(groups),
-            holders={(each.subscription.lower(), each.name.lower() if each.group else ""): each for each in holders},
+            holders=holders or {},
             changes=unread.attempt(
                 f"What changed on Azure in the last {METRIC_DAYS} days", lambda: cli.changes(subs), disks, machines
             ),
@@ -256,7 +254,7 @@ def disk_of(record: DiskRecord, known: Known) -> Optional[AccountDisk]:
         cached=place is None or place.cached,
         new=made_since(record.created, known.start) or known.reads.changed(record.id),
         held=held_by(record, state, place, known.reads),
-        claim=claim_of(record.tags),
+        claim=claim_of(record.tags, CLAIM_NAMESPACE, CLAIM_NAME),
         has=traits(record, place, known),
         vm_iops=0 if size is None else size.uncached_iops or 0,
         vm_mbps=0 if size is None else size.uncached_mbps or 0,
@@ -298,12 +296,6 @@ def held_by(record: DiskRecord, state: DiskState, place: Optional[Attached], rea
     if in_uniform_set(record.holder) and (place is None or place.own):
         return Held.SCALE_SET
     return None
-
-
-def claim_of(tags: Mapping[str, str]) -> str:
-    """Name the Kubernetes volume claim a disk was made for; "" for none."""
-    namespace, name = tags.get(CLAIM_NAMESPACE, ""), tags.get(CLAIM_NAME, "")
-    return f"{namespace}/{name}" if namespace and name else ""
 
 
 def size_of(place: Optional[Attached], known: Known) -> Optional[ComputeSku]:
@@ -460,4 +452,4 @@ def labels_of(vm: VmRecord, its_set: Optional[ScaleSet], holders: Mapping[Holder
         return Labels(levels, False)
     for holder in (group, subscription):
         levels = (*levels, tag_texts(holder.tags), (holder.name,))
-    return Labels(levels, TEST_OFFER in subscription.offer.lower())
+    return Labels(levels, subscription.test_offer)

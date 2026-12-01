@@ -8,11 +8,10 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.kubectl.usage import MEBIBYTE
+from zoorik.format import GIB, MEBIBYTE
 from zoorik.kubernetes.catalogue import MachineType
 
 MILLICORES = 1000
-GIBIBYTE = 1024 * MEBIBYTE
 # AKS keeps 60m of a machine's first core, 40m of the second, 20m each of the third and fourth, and 10m of each other.
 AKS_CPU_TIERS: Tuple[Tuple[Optional[int], int], ...] = ((1, 60), (1, 40), (2, 20), (None, 10))
 # From Kubernetes 1.29, AKS keeps 20 MiB a pod plus 50 MiB, at most a quarter of the memory, and evicts at 100 MiB.
@@ -56,10 +55,10 @@ EKS_MIB_PER_POD = 11
 EKS_MIB_BASE = 255
 EKS_EVICTION_MIB = 100
 # An AKS pool that sets no OS disk size gets one by the machine type, of 128 GB at the least, which gives pods 110 GiB.
-AKS_STORAGE = 100 * GIBIBYTE
+AKS_STORAGE = 100 * GIB
 # Where instance store may be a node's storage, its type decides how much; a 20 GiB volume gives pods almost 17 GiB, and
 # no EKS node image has a smaller one, nor a type so little instance store.
-EKS_STORAGE = 16 * GIBIBYTE
+EKS_STORAGE = 16 * GIB
 
 
 @dataclass(frozen=True)

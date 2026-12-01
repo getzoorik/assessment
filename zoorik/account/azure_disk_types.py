@@ -16,6 +16,7 @@ from zoorik.metrics.model import Average, UseMetrics
 from zoorik.pricing.azure_disks import (
     DISK_TYPES,
     OPERATIONS_PRICED,
+    TIER_GIB,
     TIER_SIZES,
     AzureDiskPrices,
     DiskType,
@@ -59,7 +60,6 @@ V2_TAKES = frozenset(
     )
 )
 # The size tiers' sizes in GiB and numbers, smallest first.
-SIZES = tuple(size for size, _ in TIER_SIZES)
 NUMBERS = tuple(number for _, number in TIER_SIZES)
 # An operation of a Standard SSD is at most this many bytes; a larger one is several.
 OPERATION = 256 * 1024
@@ -122,7 +122,7 @@ def kind_of(disk: AccountDisk) -> DiskType:
 
 def size_place(spec: DiskSpec) -> int:
     """Give the place of a disk's own size among the size tiers."""
-    return next(place for place, size in enumerate(SIZES) if spec.size_gb <= size)
+    return next(place for place, size in enumerate(TIER_GIB) if spec.size_gb <= size)
 
 
 def tier_place(spec: DiskSpec) -> int:
@@ -135,7 +135,7 @@ def premium_speeds(disk: AccountDisk) -> List[Speed]:
 
     The sizes above 512 GiB don't burst by credits, and are faster than those bursts.
     """
-    tier = Speed(*V1_TIER_PERFORMANCE[SIZES[tier_place(disk.spec)]])
+    tier = Speed(*V1_TIER_PERFORMANCE[TIER_GIB[tier_place(disk.spec)]])
     if DiskTrait.SHARED in disk.has:
         return [tier]
     return [tier, Speed(*(V1_BURST_ON_DEMAND if DiskTrait.BURSTING in disk.has else V1_BURST))]
@@ -143,7 +143,7 @@ def premium_speeds(disk: AccountDisk) -> List[Speed]:
 
 def standard_speed(spec: DiskSpec) -> Speed:
     """Give how fast a Standard SSD of a disk's size is without bursts."""
-    return Speed(*E_LARGE_PERFORMANCE.get(SIZES[size_place(spec)], E_PERFORMANCE))
+    return Speed(*E_LARGE_PERFORMANCE.get(TIER_GIB[size_place(spec)], E_PERFORMANCE))
 
 
 def standard_bursts(spec: DiskSpec) -> List[Speed]:
@@ -200,7 +200,7 @@ def lower_tiers(disk: AccountDisk, need: Speed) -> List[Offer]:
     stopped = ", with its VMs stopped" if DiskTrait.SHARED in disk.has else ""
     return [
         Offer(tier, replace(disk.spec, tier=tier), f"P{NUMBERS[now]} to {tier}{stopped}")
-        for tier, size in ((f"P{NUMBERS[place]}", SIZES[place]) for place in range(own, now))
+        for tier, size in ((f"P{NUMBERS[place]}", TIER_GIB[place]) for place in range(own, now))
         if Speed(*V1_TIER_PERFORMANCE[size]).holds(need)
     ]
 

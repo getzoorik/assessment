@@ -17,7 +17,7 @@ from zoorik.cloud.azure import (
     ResourceMetrics,
     in_uniform_set,
 )
-from zoorik.cloud.cli import Window
+from zoorik.cloud.cli import Window, parts
 from zoorik.errors import AssessmentError, CommandFailed, NotMeasured
 from zoorik.format import SECONDS_PER_MINUTE
 from zoorik.metrics.model import (
@@ -30,7 +30,6 @@ from zoorik.metrics.model import (
     MetricKey,
     add_hour,
     memory_unread,
-    parts,
 )
 from zoorik.system.memo import Memo
 

@@ -3,8 +3,8 @@
 import unittest
 
 from tests.replay.clusters import SAMPLES, top
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.usage import (
-    MEBIBYTE,
     NO_DATA,
     SAMPLE_INTERVAL,
     ContainerKey,

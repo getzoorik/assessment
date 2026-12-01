@@ -8,10 +8,10 @@ from datetime import datetime, timedelta
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
 from zoorik.cloud.aws import AwsCli, CloudWatchSeries, Maxima
-from zoorik.cloud.cli import Window, utc_text, utc_time
+from zoorik.cloud.cli import Window, parts, utc_text, utc_time
 from zoorik.errors import AssessmentError, NotMeasured
-from zoorik.format import SECONDS_PER_MINUTE
-from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey, add_hour, memory_unread, parts
+from zoorik.format import MEBIBYTE, SECONDS_PER_MINUTE
+from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey, add_hour, memory_unread
 from zoorik.system.memo import Memo
 
 # Four metrics of each are the 100 series of one call.
@@ -37,7 +37,6 @@ EBS_METRICS = (
     ("VolumeReadBytes", False, False),
     ("VolumeWriteBytes", False, True),
 )
-MIB = 2**20
 NOT_NITRO = "AWS gives a volume's busiest minute only on a Nitro instance type"
 
 Use = TypeVar("Use")
@@ -124,7 +123,7 @@ class AwsUse:
         except AssessmentError as error:
             return {}, {}, memory_unread(error)
         memory = {
-            instance.id: types[instance.instance_type].memory_mib * MIB
+            instance.id: types[instance.instance_type].memory_mib * MEBIBYTE
             for instance in self._cli.instances(region).read
             if instance.instance_type in types
         }

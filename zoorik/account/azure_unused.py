@@ -23,7 +23,7 @@ from typing import (
 )
 
 from zoorik.account.unused import Found, Reasons, Unused, not_counted, part_unused, priced
-from zoorik.cloud.azure import AzureCli, ManagedGroup, ReservedMachines, region_of
+from zoorik.cloud.azure import MANAGED_CLUSTER, AzureCli, ManagedGroup, ReservedMachines, region_of
 from zoorik.cloud.fields import Record, listed
 from zoorik.cloud.keys import AZURE
 from zoorik.console import Progress
@@ -61,7 +61,6 @@ ENVIRONMENT = "microsoft.web/hostingenvironments"
 RESERVATION_GROUP = "microsoft.compute/capacityreservationgroups"
 RESERVATION = "microsoft.compute/capacityreservationgroups/capacityreservations"
 SCALE_SET = "microsoft.compute/virtualmachinescalesets"
-CLUSTER = "microsoft.containerservice/managedclusters"
 # The id of a cluster, which manages the resource group of its nodes.
 CLUSTER_ID = re.compile(r"/providers/microsoft\.containerservice/managedclusters/([^/]+)$", re.IGNORECASE)
 
@@ -224,11 +223,6 @@ def id_of(record: Optional[Record]) -> str:
     return "" if record is None else record.text("id").lower()
 
 
-def records(record: Record, key: str) -> List[Record]:
-    """Read a list of objects that Azure leaves out when it is empty."""
-    return record.optional_records(key) or []
-
-
 def others_of(rows: Sequence[Record], groups: Sequence[ManagedGroup], reserved: Reserved) -> Others:
     """Give what the resources that aren't priced say of those that are."""
     slotted = uses(rows, SLOT, slot_plan, "a deployment slot that may run in it can't be read")
@@ -244,7 +238,7 @@ def others_of(rows: Sequence[Record], groups: Sequence[ManagedGroup], reserved: 
         reserved=reserved,
         scaled=uses(rows, SCALE_SET, kept, "a scale set that may use it can't be read"),
         managers={(group.subscription, group.name.lower()): group.managed_by for group in groups},
-        locked=facts(rows, CLUSTER, lambda row: row.optional_text("restriction") == LOCKED),
+        locked=facts(rows, MANAGED_CLUSTER, lambda row: row.optional_text("restriction") == LOCKED),
     )
 
 
@@ -293,10 +287,10 @@ def named_only(row: Record) -> bool:
 def kept(row: Record) -> Iterator[str]:
     """Give the ids, in lowercase, of what a scale set keeps in use: what its machines are behind, and their group."""
     yield id_of(row.optional_record("reservationGroup"))
-    for card in records(row, "cards"):
-        for configuration in records(card.record("properties"), "ipConfigurations"):
+    for card in row.any_records("cards"):
+        for configuration in card.record("properties").any_records("ipConfigurations"):
             for pools in SCALE_SET_POOLS:
-                for pool in records(configuration.record("properties"), pools):
+                for pool in configuration.record("properties").any_records(pools):
                     yield "/".join(id_of(pool).split("/")[:RESOURCE_PARTS])
 
 
@@ -314,7 +308,7 @@ def address(row: Record) -> Optional[Spare]:
 
 def has_members(row: Record, *lists: str) -> bool:
     """Tell whether any backend pool has a member, in any of its lists."""
-    return any(records(pool.record("properties"), name) for pool in records(row, "pools") for name in lists)
+    return any(pool.record("properties").any_records(name) for pool in row.any_records("pools") for name in lists)
 
 
 def balancer(others: Others, row: Record) -> Optional[Spare]:
@@ -324,7 +318,7 @@ def balancer(others: Others, row: Record) -> Optional[Spare]:
         return None
     nat = any(
         rule.record("properties").optional_record("backendIPConfiguration") is not None
-        for rule in records(row, "natRules")
+        for rule in row.any_records("natRules")
     )
     if nat or has_members(row, "backendIPConfigurations", "loadBalancerBackendAddresses") or others.scaled.use(me(row)):
         return None
@@ -352,7 +346,8 @@ def vpn_gateway(others: Others, row: Record) -> Optional[Spare]:
     clients = row.optional_record("clients")
     if clients is not None:
         pool = clients.optional_record("vpnClientAddressPool")
-        if (pool and pool.optional_texts("addressPrefixes")) or records(clients, "vngClientConnectionConfigurations"):
+        addresses = pool.optional_texts("addressPrefixes") if pool else None
+        if addresses or clients.any_records("vngClientConnectionConfigurations"):
             return None
     if others.connected.use(me(row)):
         return None
@@ -385,7 +380,7 @@ def app_gateway(others: Others, row: Record) -> Optional[Spare]:
 
 def waf_product(others: Others, row: Record) -> str:
     """Give what a WAF v2 gateway is priced as: the cheaper one, unless its network is known to lack DDoS protection."""
-    subnets = [network.record("properties").optional_record("subnet") for network in records(row, "networks")]
+    subnets = [network.record("properties").optional_record("subnet") for network in row.any_records("networks")]
     networks = {id_of(subnet).split("/subnets/")[0] for subnet in subnets}
     return WAF_V2 if networks & others.unprotected else WAF_V2_PROTECTED
 

@@ -37,6 +37,7 @@ TIER_SIZES = (
     (16384, "70"),
     (32767, "80"),
 )
+TIER_GIB = tuple(size for size, _ in TIER_SIZES)
 HDD_TIER_SIZES = TIER_SIZES[3:]
 STANDARD_SSD = "Standard SSD Managed Disks"
 TIER_PRODUCTS = ("Premium SSD Managed Disks", STANDARD_SSD, "Standard HDD Managed Disks")

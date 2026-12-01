@@ -8,6 +8,8 @@ from dataclasses import replace
 from typing import List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.azure import (
+    NO_GRAPH,
+    NO_SIZE,
     AzureCli,
     AzureScope,
     DataDiskRef,
@@ -26,10 +28,8 @@ from zoorik.disks.model import DataDisk, Disk, Inventory, NotAssessed, ScopeRead
 from zoorik.errors import AssessmentError
 from zoorik.system.workers import parallel
 
-NOT_READABLE = "Resource Graph cannot read it (no Reader access?)"
 UNMANAGED = "unmanaged (VHD) disk; not priced"
 NO_RECORD = "disk details not readable"
-NO_SIZE = "disk size not reported"
 NO_NAME = "a VM with no name"
 
 # The resource type that runs each managed resource group, by its subscription and lowercase name.
@@ -82,7 +82,7 @@ class AzureInventory:
             readable = self._cli.readable_subscriptions(tuple(sub.id for sub in subscriptions))
         except AssessmentError as error:
             return (), [Unread(AZURE, sub.name, f"Resource Graph: {error}") for sub in subscriptions]
-        return readable, [Unread(AZURE, sub.name, NOT_READABLE) for sub in subscriptions if sub.id not in readable]
+        return readable, [Unread(AZURE, sub.name, NO_GRAPH) for sub in subscriptions if sub.id not in readable]
 
     def _with_limits(self, vms: Sequence[Vm], progress: Progress) -> List[Vm]:
         """Give each VM what its size allows, from its subscription's Compute SKUs in its region, read in parallel."""

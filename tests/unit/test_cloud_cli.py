@@ -8,7 +8,7 @@ from tests.replay.scenarios import call
 from tests.unit.clis import CloudTestCase, answer, aws, az, failing
 from zoorik.cloud.aws import AWS, NOT_DELIVERED
 from zoorik.cloud.azure import AZURE
-from zoorik.cloud.cli import THROTTLE_WAITS, CloudCli, kubeconfig_file, summary, utc_text, utc_time
+from zoorik.cloud.cli import THROTTLE_WAITS, CloudCli, by_then, kubeconfig_file, parts, summary, utc_text, utc_time
 from zoorik.errors import AccessDenied, CommandFailed, NotSignedIn, Throttled, UnexpectedResponse
 
 THROTTLED = "ERROR: (TooManyRequests) The request is being throttled."
@@ -141,7 +141,7 @@ class WindowsArgumentsTest(CloudTestCase):
 
 
 class HelpersTest(CloudTestCase):
-    """summary, utc_text, utc_time and kubeconfig_file."""
+    """summary, the times, parts and kubeconfig_file."""
 
     def test_summary_is_one_short_line(self) -> None:
         """An empty error is unknown, and a long first line is shortened to 100 characters."""
@@ -151,6 +151,22 @@ class HelpersTest(CloudTestCase):
     def test_times_are_written_as_the_apis_take_them(self) -> None:
         """A UTC time is written to the second, with a Z."""
         self.assertEqual(utc_text(datetime(2026, 1, 5, 9, 30, 15, 999, tzinfo=timezone.utc)), "2026-01-05T09:30:15Z")
+
+    def test_a_time_is_by_then_whatever_is_written_after_its_seconds(self) -> None:
+        """At 09:00:00, one of that second is, and one of the next isn't."""
+        moment = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+        for text in ("2026-01-05T09:00:00Z", "2026-01-05T09:00:00.999+00:00", "2025-12-31T23:59:59.000Z"):
+            self.assertTrue(by_then(text, moment), text)
+        for text in ("2026-01-05T09:00:01Z", "2026-01-05T09:00:01.000+00:00"):
+            self.assertFalse(by_then(text, moment), text)
+
+    def test_items_are_cut_in_parts_of_at_most_the_size_in_their_order(self) -> None:
+        """45 in parts of 20 are 20, 20 and 5; none give no part."""
+        items = [f"vm-{number:02}" for number in range(45)]
+        cut = parts(items, 20)
+        self.assertEqual([len(part) for part in cut], [20, 20, 5])
+        self.assertEqual([item for part in cut for item in part], items)
+        self.assertEqual(parts([], 20), [])
 
     def test_times_are_read_to_the_second(self) -> None:
         """Whatever the API writes after it; a text that gives its zone before then is no time."""

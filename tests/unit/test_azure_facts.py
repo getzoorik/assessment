@@ -2,11 +2,11 @@
 
 import unittest
 from dataclasses import replace
-from typing import Optional, Tuple, Union
+from typing import Dict, Optional, Tuple, Union
 from unittest import mock
 
 from tests.unit.records import aks_record
-from zoorik.cloud.azure import AksCluster, AksSku, AzureCli, Container
+from zoorik.cloud.azure import AksCluster, AksSku, AzureCli, Container, Holder
 from zoorik.environment import Labels
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
 from zoorik.kubernetes.azure_facts import AzureFacts
@@ -21,13 +21,18 @@ GROUP = Container("sub-one", True, "group-one", {}, "")
 LONG_TERM = "AKSLongTermSupport"
 
 
+def held(*containers: Container) -> Dict[Holder, Container]:
+    """Give subscriptions and resource groups by what they are, in lowercase."""
+    return {(each.subscription.lower(), each.name.lower() if each.group else ""): each for each in containers}
+
+
 class FactsTestCase(unittest.TestCase):
     """A test that reads facts of made-up records."""
 
     def setUp(self) -> None:
         """Answer with a subscription and a group that say nothing, and with PRICES."""
         self.cli = mock.create_autospec(AzureCli, instance=True)
-        self.cli.containers.return_value = [SUBSCRIPTION, GROUP]
+        self.cli.containers.return_value = held(SUBSCRIPTION, GROUP)
         self.fees = mock.create_autospec(AzureFees, instance=True)
         self.fees.cluster.side_effect = lambda region, fee: PRICES[fee]
 
@@ -41,12 +46,12 @@ class LabelsTest(FactsTestCase):
 
     def test_the_levels_go_from_the_cluster_to_its_subscription(self) -> None:
         """Its tags, its name, its group's, its subscription's: each level of tags ahead of its name."""
-        self.cli.containers.return_value = [
+        self.cli.containers.return_value = held(
             Container("sub-one", False, "Alpha", {"env": "prod"}, "MSDNDevTest_2014-09-01"),
             Container("sub-two", False, "Beta", {"env": "other"}, "PayAsYouGo_2014-09-01"),
             Container("sub-two", True, "group-one", {"env": "other"}, ""),
             Container("SUB-ONE", True, "Group-One", {"env": "qa"}, ""),
-        ]
+        )
         record = aks_record(tags={"env": "dev", "team": "one"}, subscription="Sub-One", resource_group="GROUP-one")
         levels = (("dev",), ("cluster-one",), ("qa",), ("Group-One",), ("prod",), ("Alpha",))
         self.assertEqual(self.facts(record).labels, Labels(levels, True))
@@ -60,7 +65,7 @@ class LabelsTest(FactsTestCase):
             ("", False),
         ):
             with self.subTest(offer):
-                self.cli.containers.return_value = [Container("sub-one", False, "Alpha", {}, offer), GROUP]
+                self.cli.containers.return_value = held(Container("sub-one", False, "Alpha", {}, offer), GROUP)
                 self.assertIs(self.facts(aks_record()).labels.test_offer, test)
 
     def test_what_isnt_listed_says_nothing(self) -> None:
@@ -70,14 +75,12 @@ class LabelsTest(FactsTestCase):
         """
         test = Container("sub-one", False, "Dev", {"env": "dev"}, "MSDNDevTest_2014-09-01")
         for listed in ([], [test]):
-            self.cli.containers.return_value = listed
+            self.cli.containers.return_value = held(*listed)
             self.assertEqual(self.facts(aks_record()).labels, Labels(((), ("cluster-one",)), False))
 
-    def test_the_subscriptions_are_read_once(self) -> None:
-        """One read serves every cluster."""
-        facts = AzureFacts(self.cli, ["sub-one", "sub-two"], self.fees)
-        for _ in range(2):
-            facts.facts(aks_record())
+    def test_the_subscriptions_are_read_together(self) -> None:
+        """One read serves the clusters of all of them."""
+        AzureFacts(self.cli, ["sub-one", "sub-two"], self.fees).facts(aks_record())
         self.assertEqual(self.cli.containers.mock_calls, [mock.call(("sub-one", "sub-two"))])
 
 
@@ -91,20 +94,20 @@ class TierTest(FactsTestCase):
     def test_a_non_production_cluster_on_the_standard_tier_could_be_free(self) -> None:
         """Its own tags say so, or its group's name, or the offer of its subscription."""
         self.assertEqual(self.tier(aks_record("Standard", tags={"env": "dev"})), TO_FREE)
-        self.cli.containers.return_value = [SUBSCRIPTION, Container("sub-one", True, "group-one-test", {}, "")]
+        self.cli.containers.return_value = held(SUBSCRIPTION, Container("sub-one", True, "group-one-test", {}, ""))
         self.assertEqual(self.tier(aks_record("Standard", resource_group="group-one-test")), TO_FREE)
         test = Container("sub-one", False, "Alpha", {}, "MSDNDevTest_2014-09-01")
-        self.cli.containers.return_value = [test, GROUP]
+        self.cli.containers.return_value = held(test, GROUP)
         self.assertEqual(self.tier(aks_record("Standard")), TO_FREE)
 
     def test_a_production_cluster_keeps_its_tier(self) -> None:
         """One that says so, one that says nothing, and one whose group says so below a subscription that doesn't."""
         self.assertIsNone(self.tier(aks_record("Standard", tags={"env": "prod"})))
         self.assertIsNone(self.tier(aks_record("Standard")))
-        self.cli.containers.return_value = [
+        self.cli.containers.return_value = held(
             Container("sub-one", False, "Dev", {}, "MSDNDevTest_2014-09-01"),
             Container("sub-one", True, "group-one", {"env": "prod"}, ""),
-        ]
+        )
         self.assertIsNone(self.tier(aks_record("Standard")))
 
     def test_only_a_base_cluster_on_the_standard_tier_could_be_free(self) -> None:
@@ -134,12 +137,12 @@ class TierTest(FactsTestCase):
         test = Container("sub-one", False, "Dev", {"env": "dev"}, "MSDNDevTest_2014-09-01")
         for listed in ([], [test], [GROUP]):
             with self.subTest(listed):
-                self.cli.containers.return_value = listed
+                self.cli.containers.return_value = held(*listed)
                 self.assertEqual(self.tier(aks_record("Standard")), reason)
                 self.assertEqual(self.tier(aks_record("Standard", tags={"env": "dev"})), TO_FREE)
                 self.assertIsNone(self.tier(aks_record("Standard", tags={"env": "prod"})))
         for value, found in (("dev", TO_FREE), ("prod", None)):
-            self.cli.containers.return_value = [Container("sub-one", True, "group-one", {"env": value}, "")]
+            self.cli.containers.return_value = held(Container("sub-one", True, "group-one", {"env": value}, ""))
             self.assertEqual(self.tier(aks_record("Standard")), found, value)
 
     def test_the_name_of_a_group_whose_tags_werent_read_says_nothing(self) -> None:

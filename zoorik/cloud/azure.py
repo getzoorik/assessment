@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
-from zoorik.cloud.cli import DEFAULT_TIMEOUT, CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
+from zoorik.cloud.cli import DEFAULT_TIMEOUT, CloudCli, Host, Reason, Tool, Window, kubeconfig_file, parts, utc_text
 from zoorik.cloud.fields import Listed, Record, listed, records_of
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
@@ -23,7 +23,7 @@ from zoorik.errors import (
     Throttled,
     UnexpectedResponse,
 )
-from zoorik.format import count
+from zoorik.format import GIB, count
 from zoorik.system.memo import Memo
 
 # A subscription that never turned any plan of Defender for Cloud on.
@@ -78,9 +78,10 @@ AZURE = Tool(
 CLUSTERS_TIMEOUT = 180.0
 RUN_COMMAND_TIMEOUT = 300.0
 SKUS_TIMEOUT = 300.0
-# How often the result of a command invoke is read while the command runs, and the states it ends in.
+# How often the result of a command invoke is read while the command runs.
 COMMAND_POLL_SECONDS = 10.0
-COMMAND_ENDED = ("Succeeded", "Failed", "Canceled")
+# The states that a command and a change of a resource end in.
+ENDED = ("Succeeded", "Failed", "Canceled")
 COMMAND_RESULTS_API = "2025-07-01"
 GRAPH_URL = "/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"
 # Resource Graph takes at most 1,000 subscriptions in one query, and gives at most 1,000 rows a page.
@@ -214,6 +215,13 @@ LARGEST_LOCAL_GB = 2040
 RESOURCE_GROUP_TYPE = "microsoft.resources/subscriptions/resourcegroups"
 # A cluster's powerState.code when it is stopped.
 STOPPED = "Stopped"
+# The power state of a VM that runs.
+RUNNING = "PowerState/running"
+# The ids of the Dev/Test offers, such as MSDNDevTest_2014-09-01 and CSPDEVTEST_2018-05-01, hold this in some case.
+TEST_OFFER = "devtest"
+# Why a subscription and a disk have nothing counted.
+NO_GRAPH = "Resource Graph cannot read it (no Reader access?)"
+NO_SIZE = "disk size not reported"
 # A pool with one of these settings keeps machines it doesn't run, stopped, instead of deleting them.
 STOP_SETTINGS = ("scaleDownMode", "scaleSetEvictionPolicy")
 STOPS = "Deallocate"
@@ -236,8 +244,8 @@ POOL_VMS_QUERY = """computeresources
 | order by id asc"""
 # The id of a Uniform scale set's VM holds its set's, with this; a Flexible set's VM is a VM of its own.
 UNIFORM_SET = "/virtualmachinescalesets/"
-# The resource type whose resource groups hold AKS node VMs, in lowercase: Azure compares resource types without case.
-CLUSTER_NODES = "microsoft.containerservice/managedclusters"
+# The type of an AKS cluster, whose resource groups hold its VMs, in lowercase: Azure compares types without case.
+MANAGED_CLUSTER = "microsoft.containerservice/managedclusters"
 PROVIDER_TYPE = re.compile(r"/providers/([^/]+/[^/]+)", re.IGNORECASE)
 # The type of a resource group whose managedBy names none. It is no AKS cluster's: those name their type.
 UNKNOWN = "unknown"
@@ -540,6 +548,15 @@ class Container:
     # A subscription's offer, such as MSDNDevTest_2014-09-01; "" for a resource group.
     offer: str
 
+    @property
+    def test_offer(self) -> bool:
+        """Tell whether it is a subscription on an offer for development and testing."""
+        return TEST_OFFER in self.offer.lower()
+
+
+# A subscription's id and a resource group's name in it, "" for the subscription itself, in lowercase.
+Holder = Tuple[str, str]
+
 
 @dataclass(frozen=True)
 class Changes:
@@ -755,7 +772,7 @@ class ComputeSku:
         if not self._flag("EphemeralOSDiskSupported"):
             return 0
         if CACHE in places:
-            return min(LARGEST_LOCAL_GB, (self._integer("CachedDiskBytes") or 0) // 2**30)
+            return min(LARGEST_LOCAL_GB, (self._integer("CachedDiskBytes") or 0) // GIB)
         if TEMPORARY in places:
             return min(LARGEST_LOCAL_GB, self.temp_disk_mb // 1024)
         return 0
@@ -844,7 +861,7 @@ class AzureCli:
         self._set_vms: Memo[Tuple[str, ...], Listed[VmRecord]] = Memo(self._read_set_vms)
         self._disks: Memo[Tuple[str, ...], Listed[DiskRecord]] = Memo(self._read_disks)
         self._groups: Memo[Tuple[str, ...], List[ManagedGroup]] = Memo(self._read_groups)
-        self._containers: Memo[Tuple[str, ...], List[Container]] = Memo(self._read_containers)
+        self._containers: Memo[Tuple[str, ...], Dict[Holder, Container]] = Memo(self._read_containers)
         self._changes: Memo[Tuple[str, ...], Changes] = Memo(self._read_changes)
         self._skus: Memo[Tuple[str, str], RegionSkus] = Memo(self._read_skus)
         self._os_disks: Memo[Tuple[str, ...], Mapping[str, OsDisk]] = Memo(self._read_os_disks)
@@ -917,7 +934,7 @@ class AzureCli:
         ]
         deadline = self._clock.monotonic() + timeout
         answer = Record(self._cli.read(argv, timeout), "az aks command invoke")
-        if answer.optional_text("provisioningState") not in COMMAND_ENDED:
+        if answer.optional_text("provisioningState") not in ENDED:
             answer = self._command_result(cluster, answer.text("id"), deadline)
         state = answer.text("provisioningState")
         if state != "Succeeded":
@@ -939,7 +956,7 @@ class AzureCli:
             self._clock.sleep(COMMAND_POLL_SECONDS)
             answer = Record(self._rest("get", url), "az aks command invoke's result")
             result = answer.optional_record("properties")
-            if result is not None and result.optional_text("provisioningState") in COMMAND_ENDED:
+            if result is not None and result.optional_text("provisioningState") in ENDED:
                 return result
         raise CommandTimedOut("no answer in time")
 
@@ -1002,7 +1019,7 @@ class AzureCli:
         plan = Record(answer, "Microsoft.Security/pricings").record("properties")
         return plan.text("pricingTier") == PLAN_ON and plan.text("freeTrialRemainingTime") == NO_TRIAL
 
-    def containers(self, subscriptions: Sequence[str]) -> List[Container]:
+    def containers(self, subscriptions: Sequence[str]) -> Mapping[Holder, Container]:
         """Read the subscriptions and their resource groups, with their tags; read once per run.
 
         One that can't be read is left out.
@@ -1024,7 +1041,7 @@ class AzureCli:
         properties = Record(self._rest("get", url), "Azure Compute").record("properties")
         return ReservedMachines(
             charged=properties.record("instanceView").record("utilizationInfo").integer("currentCapacity"),
-            vms=len(_records(properties, "virtualMachinesAssociated")),
+            vms=len(properties.any_records("virtualMachinesAssociated")),
         )
 
     def run_shell_script(self, vm: str, script: str) -> str:
@@ -1032,7 +1049,7 @@ class AzureCli:
         self._started.run_command(vm)
         argv = ["az", "vm", "run-command", "invoke", "--ids", vm, "--command-id", "RunShellScript", "--scripts", script]
         answer = Record(self._cli.read(argv, RUN_COMMAND_TIMEOUT), "az vm run-command invoke")
-        message = "".join(status.optional_text("message") or "" for status in _records(answer, "value"))
+        message = "".join(status.optional_text("message") or "" for status in answer.any_records("value"))
         if STDOUT_MARK not in message:
             raise UnexpectedResponse("unexpected answer: az vm run-command invoke gave no [stdout] part")
         return message.split(STDOUT_MARK, 1)[1].split(STDERR_MARK, 1)[0]
@@ -1111,9 +1128,10 @@ class AzureCli:
         rows = self._graph(MANAGED_GROUPS_QUERY, subscriptions)
         return [ManagedGroup(row.text("subscriptionId"), row.text("name"), row.text("managedBy")) for row in rows]
 
-    def _read_containers(self, subscriptions: Tuple[str, ...]) -> List[Container]:
+    def _read_containers(self, subscriptions: Tuple[str, ...]) -> Dict[Holder, Container]:
         """Read the subscriptions and their resource groups, each row apart."""
-        return list(listed(self._graph(CONTAINERS_QUERY, subscriptions), _container).read)
+        found = listed(self._graph(CONTAINERS_QUERY, subscriptions), _container).read
+        return {(each.subscription.lower(), each.name.lower() if each.group else ""): each for each in found}
 
     def _read_changes(self, subscriptions: Tuple[str, ...]) -> Changes:
         """Read what changed in the subscriptions: a disk with an earlier owner was detached from it."""
@@ -1145,11 +1163,10 @@ class AzureCli:
     def _graph(self, query: str, subscriptions: Sequence[str]) -> List[Record]:
         """Run one Resource Graph query over the subscriptions, GRAPH_BATCH at a time, following every page."""
         rows: List[Record] = []
-        for start in range(0, len(subscriptions), GRAPH_BATCH):
-            batch = list(subscriptions[start : start + GRAPH_BATCH])
+        for batch in parts(subscriptions, GRAPH_BATCH):
             options: Dict[str, object] = {"$top": GRAPH_BATCH, "resultFormat": "objectArray"}
             while True:
-                body = {"subscriptions": batch, "query": query, "options": options}
+                body = {"subscriptions": list(batch), "query": query, "options": options}
                 page = Record(self._rest("post", GRAPH_URL, body), "Resource Graph")
                 rows.extend(page.records("data"))
                 token = page.optional_text("$skipToken")
@@ -1227,7 +1244,7 @@ def in_uniform_set(vm: str) -> bool:
 
 def cluster_node(managed_by: Optional[str]) -> bool:
     """Tell whether a VM is an AKS cluster's node, from the resource type that runs its resource group."""
-    return managed_by is not None and managed_by.lower() == CLUSTER_NODES
+    return managed_by is not None and managed_by.lower() == MANAGED_CLUSTER
 
 
 def _directory_label(tenant: str, accounts: Sequence[Record]) -> str:
@@ -1319,7 +1336,7 @@ def _vm(row: Record) -> VmRecord:
         size=row.text("size"),
         os_type=row.text("osType"),
         power=row.text("power"),
-        data_disks=tuple(_data_disk(disk) for disk in _records(row, "dataDisks")),
+        data_disks=tuple(_data_disk(disk) for disk in row.any_records("dataDisks")),
         facts=_vm_facts(row, row.optional_record("osDisk")),
     )
 
@@ -1441,15 +1458,15 @@ def _resource_metrics(record: Record, dimension: str) -> ResourceMetrics:
         if code is not None and code != "Success":
             error = error or code
         name = metric.record("name").text("value")
-        for found in _records(metric, "timeseries"):
-            points = tuple(_metric_point(point) for point in _records(found, "data"))
+        for found in metric.any_records("timeseries"):
+            points = tuple(_metric_point(point) for point in found.any_records("data"))
             series.append(MetricSeries(name, _dimension_value(found, dimension), points))
     return ResourceMetrics(tuple(series), error)
 
 
 def _dimension_value(series: Record, dimension: str) -> str:
     """Give a series' value of the dimension, whose name Azure Monitor writes in either case; "" where it has none."""
-    for metadata in _records(series, "metadatavalues"):
+    for metadata in series.any_records("metadatavalues"):
         if metadata.record("name").text("value").lower() == dimension.lower():
             return metadata.text("value")
     return ""
@@ -1475,12 +1492,6 @@ def _os_disk(row: Record) -> Tuple[str, Optional[OsDisk]]:
     return row.text("id"), known
 
 
-def _records(record: Record, key: str) -> List[Record]:
-    """Read a list of objects that Azure may leave out, as none."""
-    found = record.optional_records(key)
-    return [] if found is None else found
-
-
 def _texts(record: Record, key: str) -> Set[str]:
     """Read a list of texts that Azure may leave out, as none."""
     found = record.optional_texts(key)
@@ -1490,7 +1501,7 @@ def _texts(record: Record, key: str) -> Set[str]:
 def _capabilities(record: Record) -> Dict[str, str]:
     """Read a record's capabilities; one without its name or its value isn't listed."""
     found: Dict[str, str] = {}
-    for capability in _records(record, "capabilities"):
+    for capability in record.any_records("capabilities"):
         name, value = capability.optional_text("name"), capability.optional_text("value")
         if name is not None and value is not None:
             found[name] = value
@@ -1500,7 +1511,7 @@ def _capabilities(record: Record) -> Dict[str, str]:
 def _ultra_ssd_zones(info: Record) -> Set[str]:
     """Give the zones of one location that offer Ultra Disk with a SKU; zoneDetails lists only zones with extras."""
     zones: Set[str] = set()
-    for detail in _records(info, "zoneDetails"):
+    for detail in info.any_records("zoneDetails"):
         if _capabilities(detail).get("UltraSSDAvailable") == "True":
             zones |= _texts(detail, "Name")
     return zones
@@ -1512,14 +1523,14 @@ def _sku(item: Record) -> ComputeSku:
     A SKU that lists no location is offered nowhere. A restriction of zones that names none of them restricts them all,
     and any other restriction, the whole region.
     """
-    locations = _records(item, "locationInfo")
+    locations = item.any_records("locationInfo")
     zones: Set[str] = set()
     ultra_zones: Set[str] = set()
     for info in locations:
         zones |= _texts(info, "zones")
         ultra_zones |= _ultra_ssd_zones(info)
     offered = bool(locations)
-    for restriction in _records(item, "restrictions"):
+    for restriction in item.any_records("restrictions"):
         if restriction.optional_text("type") == "Zone":
             named = restriction.optional_record("restrictionInfo")
             restricted = set() if named is None else _texts(named, "zones")

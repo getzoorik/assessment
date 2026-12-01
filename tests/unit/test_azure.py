@@ -817,7 +817,7 @@ class ResourceGraphTest(CloudTestCase):
         self.assertEqual(AzureCli(host, StartedCommands()).autoscaled(("sub-one",)), {"/sets/on", "/sets/unset"})
 
     def test_subscriptions_and_resource_groups_are_read_with_their_tags(self) -> None:
-        """A resource group by its type, in either case; one that can't be read is left out. They are read once."""
+        """A resource group by its type, both in either case; one that can't be read is left out. They are read once."""
         subscription = {
             "type": "microsoft.resources/subscriptions",
             "subscriptionId": "sub-one",
@@ -828,17 +828,17 @@ class ResourceGraphTest(CloudTestCase):
         group = {
             "type": "Microsoft.Resources/subscriptions/resourceGroups",
             "subscriptionId": "sub-one",
-            "name": "group-one",
+            "name": "Group-One",
             "tags": None,
             "offer": None,
         }
         rows = [subscription, group, {**group, "name": None}]
         host, _ = self.host([graph_call(CONTAINERS_QUERY, ["sub-one"], {"data": rows})])
         cli = AzureCli(host, StartedCommands())
-        expected = [
-            Container("sub-one", False, "Alpha", {"env": "prod"}, "MSDNDevTest_2014-09-01"),
-            Container("sub-one", True, "group-one", {}, ""),
-        ]
+        expected = {
+            ("sub-one", ""): Container("sub-one", False, "Alpha", {"env": "prod"}, "MSDNDevTest_2014-09-01"),
+            ("sub-one", "group-one"): Container("sub-one", True, "Group-One", {}, ""),
+        }
         self.assertEqual([cli.containers(each) for each in (("sub-one",), ["sub-one"])], [expected, expected])
 
     def test_a_vm_row_that_cannot_be_read_leaves_out_only_itself(self) -> None:

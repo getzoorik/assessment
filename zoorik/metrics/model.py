@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Dict, Mapping, Optional, Protocol, Sequence
 
 from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
@@ -125,8 +125,3 @@ def add_hour(hours: Dict[str, Load], stamp: str, ops: bool, write: bool, value: 
         hours[stamp] = Load(hour.iops + value, hour.throughput, hour.write_iops + written, hour.write_throughput)
     else:
         hours[stamp] = Load(hour.iops, hour.throughput + value, hour.write_iops, hour.write_throughput + written)
-
-
-def parts(items: Sequence[str], size: int) -> List[Tuple[str, ...]]:
-    """Cut items into parts of at most size, in their order."""
-    return [tuple(items[start : start + size]) for start in range(0, len(items), size)]

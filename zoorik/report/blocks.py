@@ -60,7 +60,7 @@ _SMALL_LINES = LineMetrics(8.25, 6.75)
 _KPI_LABEL = Style(7.875, MUTED)
 _KPI_LABEL_LINES = line_metrics(7.875, 1.4)
 _TITLE = Style(8.25, INK, True)
-_ASIDE = Style(8.25, MUTED)
+NOTE = Style(8.25, MUTED)
 _NAME = Style(10.5, INK, True)
 _META = Style(7.5, MUTED)
 _PILL = Style(8.25, GREEN_INK, True)
@@ -297,7 +297,7 @@ class Title:
     def draw(self, pdf: Pdf, left: float, right: float, y: float) -> None:
         """Draw the title from left and the aside up to right, their baseline 8.25 points below y."""
         pdf.text(left, y + 8.25, self.title, _TITLE)
-        pdf.text(right, y + 8.25, self.aside, _ASIDE, "r")
+        pdf.text(right, y + 8.25, self.aside, NOTE, "r")
 
 
 @dataclass(frozen=True)

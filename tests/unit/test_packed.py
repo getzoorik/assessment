@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 from unittest import mock
 
 from tests.unit.fleet import GIB, TYPE, api_pod, disk, local_volume, machine, peaks, placed, pool, state, taint
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import (
     AffinityTerm,
     LabelSelector,
@@ -16,7 +17,6 @@ from zoorik.kubectl.objects import (
     Toleration,
     with_kept_labels,
 )
-from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes import packing
 from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM

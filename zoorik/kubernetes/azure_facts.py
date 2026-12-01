@@ -1,14 +1,13 @@
 """AKS clusters' facts: from each one's record, its subscription's and resource group's tags, and AKS's list prices."""
 
 from dataclasses import replace
-from typing import Dict, Optional, Sequence, Tuple, Union
+from typing import Optional, Sequence, Tuple, Union
 
-from zoorik.cloud.azure import STOPPED, AksCluster, AksSku, AzureCli, Container
+from zoorik.cloud.azure import ENDED, STOPPED, AksCluster, AksSku, AzureCli
 from zoorik.environment import Labels, non_production, tag_texts
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.facts import Facts, Fee, fee_price
 from zoorik.pricing.fees import AksFee, AzureFees
-from zoorik.system.memo import Memo
 
 # What a cluster pays, by its SKU. A Base cluster on the Premium tier pays for long-term support, when its plan has it.
 FREE = AksSku("Base", "Free")
@@ -19,13 +18,6 @@ LONG_TERM_PLAN = "AKSLongTermSupport"
 FREE_TIER_MACHINES = 1000
 NOT_LISTED = "subscription and resource group tags not readable: Azure Resource Graph doesn't list them"
 NO_TIER = "cluster fees not known: no known pricing tier"
-# The states a change of a cluster or a pool ends in.
-ENDED = ("Succeeded", "Failed", "Canceled")
-# The ids of the Dev/Test offers, such as MSDNDevTest_2014-09-01 and CSPDEVTEST_2018-05-01, hold this in some case.
-TEST_OFFER = "devtest"
-
-# A subscription's id and a resource group's name in it, "" for the subscription itself, in lowercase.
-Holder = Tuple[str, str]
 
 
 def long_term(record: AksCluster) -> bool:
@@ -37,11 +29,10 @@ class AzureFacts:
     """The facts of some subscriptions' clusters."""
 
     def __init__(self, cli: AzureCli, subscriptions: Sequence[str], fees: AzureFees) -> None:
-        """Read the tags of subscriptions and of their resource groups through cli, once, and price fees with fees."""
+        """Read the tags of subscriptions and of their resource groups through cli, and price fees with fees."""
         self._cli = cli
         self._fees = fees
         self._subscriptions = tuple(subscriptions)
-        self._holders: Memo[Tuple[str, ...], Dict[Holder, Container]] = Memo(self._read_holders)
 
     def facts(self, record: AksCluster) -> Facts:
         """Give one cluster's facts; Azure refuses any change to a stopped one, so it has no fee to take away."""
@@ -60,25 +51,18 @@ class AzureFacts:
         levels = [tag_texts(record.tags), (record.name,)]
         subscription = record.subscription.lower()
         try:
-            holders = self._holders.get(self._subscriptions)
+            holders = self._cli.containers(self._subscriptions)
         except AssessmentError as error:
             return Labels(tuple(levels), False), f"subscription and resource group tags not readable: {error}"
-        offer = ""
+        test_offer = False
         for name in (record.resource_group.lower(), ""):
             holder = holders.get((subscription, name))
             if holder is None:
                 # A level that isn't there may say either, so nothing beyond it is heard.
                 return Labels(tuple(levels), False), NOT_LISTED
             levels += [tag_texts(holder.tags), (holder.name,)]
-            offer = holder.offer.lower()
-        return Labels(tuple(levels), TEST_OFFER in offer), None
-
-    def _read_holders(self, subscriptions: Tuple[str, ...]) -> Dict[Holder, Container]:
-        """Read the subscriptions and their resource groups."""
-        return {
-            (each.subscription.lower(), each.name.lower() if each.group else ""): each
-            for each in self._cli.containers(subscriptions)
-        }
+            test_offer = holder.test_offer
+        return Labels(tuple(levels), test_offer), None
 
     def _tier(self, record: AksCluster, labels: Labels, unread: Optional[str]) -> Union[Fee, str, None]:
         """Give the Standard tier's fee of a non-production cluster, which the Free tier doesn't charge.

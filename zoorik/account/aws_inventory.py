@@ -21,10 +21,11 @@ from zoorik.account.model import (
     Power,
     Stays,
 )
-from zoorik.account.reading import Unread, left_out, made_since, scheduled_on, unreadable
+from zoorik.account.reading import Unread, claim_of, left_out, made_since, scheduled_on, unreadable
 from zoorik.cloud.aws import (
     GROUP_TAG,
     NAME_TAG,
+    WINDOWS_OPERATION,
     AttachedVolume,
     AutoScalingGroup,
     AwsCli,
@@ -55,8 +56,6 @@ CLAIM_NAMESPACE = "kubernetes.io/created-for/pvc/namespace"
 CLAIM_NAME = "kubernetes.io/created-for/pvc/name"
 SPOT = "spot"
 OWN_HARDWARE = ("dedicated", "host")
-# What is charged for an instance that pays for Windows, and for nothing else of Microsoft's.
-WINDOWS = "RunInstances:0002"
 # A stopped instance isn't charged for, nor is one that is stopping.
 CHARGED = ("pending", "running")
 # What is in the name of the instance profile that lets an instance run Amazon ECS tasks.
@@ -215,7 +214,7 @@ def disk_of(volume: EbsVolume, known: Known) -> AccountDisk:
         cached=False,
         new=made_since(volume.created, known.start),
         held=held_by(volume, known),
-        claim=claim_of(volume.tags),
+        claim=claim_of(volume.tags, CLAIM_NAMESPACE, CLAIM_NAME),
         has=traits(volume, holders, known.types),
     )
 
@@ -240,12 +239,6 @@ def held_with(holder: VolumeHolder, known: Known) -> Optional[Held]:
     if node:
         return Held.MACHINE
     return Held.SERVICE if serviced(instance) else None
-
-
-def claim_of(tags: Mapping[str, str]) -> str:
-    """Name the Kubernetes volume claim a volume was made for; "" for none."""
-    namespace, name = tags.get(CLAIM_NAMESPACE, ""), tags.get(CLAIM_NAME, "")
-    return f"{namespace}/{name}" if namespace and name else ""
 
 
 def traits(
@@ -286,7 +279,7 @@ def machine_of(instance: Ec2Instance, known: Known) -> Machine:
         zone=instance.facts.zone,
         kind=instance.instance_type,
         linux=instance.platform is None,
-        windows=instance.facts.operation == WINDOWS,
+        windows=instance.facts.operation == WINDOWS_OPERATION,
         capacity=Capacity.SPOT if instance.lifecycle == SPOT else Capacity.REGULAR,
         power=Power.ON if instance.state in CHARGED else Power.OFF,
         stays=stays_of(instance, its_group, known.types.get(instance.instance_type)),

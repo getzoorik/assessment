@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
-from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
+from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, parts, utc_text
 from zoorik.cloud.fields import Listed, Record, listed, parse_json, texts_of
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
@@ -71,6 +71,8 @@ PRICE_LIST_REGION = "us-east-1"
 EC2_PRICES = "AmazonEC2"
 # The Price List's code for EKS, whose products are what its clusters pay.
 EKS_PRICES = "AmazonEKS"
+# What is charged for an instance that pays for Windows, and for nothing else of Microsoft's.
+WINDOWS_OPERATION = "RunInstances:0002"
 # A region's whole price list, and its whole list of instance types, take minutes to page through.
 PRICE_LIST_TIMEOUT = 300.0
 INSTANCE_TYPES_TIMEOUT = 300.0
@@ -592,7 +594,7 @@ class AwsCli:
     def in_service(self, region: str) -> FrozenSet[str]:
         """Name the instances that a region's Auto Scaling groups have in service."""
         groups = self._describe_groups(region)
-        members = listed((each for group in groups for each in group.optional_records("Instances") or ()), _member)
+        members = listed((each for group in groups for each in group.any_records("Instances")), _member)
         return frozenset(name for name, state in members.read if state == IN_SERVICE)
 
     def write_kubeconfig(self, region: str, cluster: str) -> str:
@@ -611,13 +613,13 @@ class AwsCli:
 
     def instances_by_id(self, region: str, ids: Sequence[str]) -> List[Ec2Instance]:
         """Read instances of a region by their ids, also those a list hides, such as EKS Auto Mode's."""
-        parts = [ids[start : start + INSTANCES_A_CALL] for start in range(0, len(ids), INSTANCES_A_CALL)]
-        return [each for part in parts for each in self._describe_instances(region, ["--instance-ids", *part]).read]
+        reads = (self._describe_instances(region, ["--instance-ids", *part]) for part in parts(ids, INSTANCES_A_CALL))
+        return [each for found in reads for each in found.read]
 
     def volumes_by_id(self, region: str, ids: Sequence[str]) -> List[EbsVolume]:
         """Read volumes of a region by their ids, also those a list hides, such as EKS Auto Mode's."""
-        parts = [ids[start : start + VOLUMES_A_CALL] for start in range(0, len(ids), VOLUMES_A_CALL)]
-        return [each for part in parts for each in self._describe_volumes(region, ["--volume-ids", *part]).read]
+        reads = (self._describe_volumes(region, ["--volume-ids", *part]) for part in parts(ids, VOLUMES_A_CALL))
+        return [each for found in reads for each in found.read]
 
     def auto_scaling_groups(self, region: str) -> Mapping[str, AutoScalingGroup]:
         """Read the Auto Scaling groups of a region, by their names; one that can't be read is left out."""
@@ -821,8 +823,7 @@ class AwsCli:
     def balancer_tags(self, region: str, balancers: Sequence[str]) -> Dict[str, Mapping[str, str]]:
         """Read the tags of load balancers, by their ARN: those that can be read."""
         tags: Dict[str, Mapping[str, str]] = {}
-        for start in range(0, len(balancers), TAGS_AT_ONCE):
-            arns = balancers[start : start + TAGS_AT_ONCE]
+        for arns in parts(balancers, TAGS_AT_ONCE):
             argv = ("elbv2", "describe-tags", "--resource-arns", *arns)
             records = self._region_records(region, "TagDescriptions", *argv)
             tags.update(listed(records, lambda record: (record.text("ResourceArn"), _tags(record) or {})).read)
@@ -1037,7 +1038,7 @@ def _series(record: Record) -> CloudWatchSeries:
 
 def _instance(record: Record) -> Ec2Instance:
     """Read one instance of aws ec2 describe-instances."""
-    volumes = [_attached_volume(mapping) for mapping in record.optional_records("BlockDeviceMappings") or ()]
+    volumes = [_attached_volume(mapping) for mapping in record.any_records("BlockDeviceMappings")]
     return Ec2Instance(
         id=record.text("InstanceId"),
         instance_type=record.text("InstanceType"),
@@ -1055,7 +1056,7 @@ def _instance(record: Record) -> Ec2Instance:
 def _instance_facts(record: Record) -> InstanceFacts:
     """Read how an instance is bought and what it may become."""
     placement, options = record.optional_record("Placement"), record.optional_record("CpuOptions")
-    interfaces = _records(record, "NetworkInterfaces")
+    interfaces = record.any_records("NetworkInterfaces")
     return InstanceFacts(
         launched=_text(record, "LaunchTime"),
         operation=_text(record, "UsageOperation"),
@@ -1081,7 +1082,7 @@ def _instance_facts(record: Record) -> InstanceFacts:
 
 def _limited_image(record: Record) -> bool:
     """Tell whether an instance's image is one that not every type takes."""
-    sold = any(_text(code, "ProductCodeType") == "marketplace" for code in _records(record, "ProductCodes"))
+    sold = any(_text(code, "ProductCodeType") == "marketplace" for code in record.any_records("ProductCodes"))
     return sold or _text(record, "Architecture") == "i386" or _text(record, "VirtualizationType") == "paravirtual"
 
 
@@ -1094,18 +1095,13 @@ def _network_feature(interface: Record) -> bool:
 
 def _addresses(interface: Record) -> int:
     """Count the addresses and blocks of them of a network interface, of IPv4 or of IPv6, whichever it has more of."""
-    return max(sum(len(_records(interface, key)) for key in keys) for keys in ADDRESSES)
+    return max(sum(len(interface.any_records(key)) for key in keys) for keys in ADDRESSES)
 
 
 def _tags(record: Record) -> Optional[Dict[str, str]]:
     """Read a thing's tags; None when it has none."""
     tags = record.optional_records("Tags")
     return None if tags is None else {tag.text("Key"): tag.optional_text("Value") or "" for tag in tags}
-
-
-def _records(record: Record, key: str) -> List[Record]:
-    """Read records that AWS may leave out, as none."""
-    return record.optional_records(key) or []
 
 
 def _text(record: Optional[Record], key: str) -> str:
@@ -1144,7 +1140,7 @@ def _volume(record: Record) -> EbsVolume:
         managed=_says(record.optional_record("Operator"), "Managed"),
         holders=tuple(
             VolumeHolder(_text(held, "InstanceId"), _says(held, "DeleteOnTermination"))
-            for held in record.optional_records("Attachments") or ()
+            for held in record.any_records("Attachments")
         ),
     )
 
@@ -1194,7 +1190,7 @@ def _type_facts(record: Record, network: Record, optimized: Optional[Record]) ->
     """Read what says which instances a type may hold."""
     cards = network.records("NetworkCards")
     listed_under = [(record.optional_record(key), devices) for key, devices in ACCELERATORS]
-    devices = [device for info, key in listed_under if info is not None for device in _records(info, key)]
+    devices = [device for info, key in listed_under if info is not None for device in info.any_records(key)]
     return TypeFacts(
         current=_says(record, "CurrentGeneration"),
         clock_ghz=record.record("ProcessorInfo").optional_number("SustainedClockSpeedInGhz"),
@@ -1358,7 +1354,7 @@ def _inbound(record: Record) -> InboundRule:
         ("PrefixListIds", "PrefixListId"),
         ("UserIdGroupPairs", "GroupId"),
     )
-    sources = frozenset(each.text(name) for key, name in lists for each in record.optional_records(key) or ())
+    sources = frozenset(each.text(name) for key, name in lists for each in record.any_records(key))
     # A rule for every protocol names no ports: it lets every port in.
     first, last = record.optional_integer("FromPort"), record.optional_integer("ToPort")
     return InboundRule(record.text("IpProtocol"), first or 0, LAST_PORT if last is None else last, sources)

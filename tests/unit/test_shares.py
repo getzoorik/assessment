@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 
 from tests.unit.fleet import api_pod, machine, placed, pool, state
-from zoorik.kubectl.usage import MEBIBYTE
+from zoorik.format import MEBIBYTE
 from zoorik.kubernetes.model import Workload
 from zoorik.kubernetes.shares import Freed, split, workload_results
 

@@ -11,6 +11,7 @@ from typing import List
 from zoorik.format import usd
 from zoorik.report.blocks import (
     GAP,
+    NOTE,
     SECTION_GAP,
     Card,
     Cell,
@@ -42,7 +43,6 @@ MONTHS_A_YEAR = 12
 NO_BREAK = "\u00a0"
 COLUMNS = (Column(0.68), Column(0.18), Column(0.14, "r"))
 LINE = Style(12)
-NOTE = Style(8.25, MUTED)
 
 
 def page_one(report: Report, parts: Parts, disclosed: str) -> None:

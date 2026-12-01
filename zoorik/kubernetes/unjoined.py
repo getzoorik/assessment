@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Protocol, Sequence, Tuple, Union
 
-from zoorik.cloud.cli import utc_text
+from zoorik.cloud.cli import by_then
 from zoorik.cloud.keys import PLATFORM_NAMESPACES
 from zoorik.errors import AssessmentError, PriceNotFound
 from zoorik.format import count
@@ -33,8 +33,6 @@ CHANGING = "a change is running on the cluster"
 NO_PROVIDER_ID = "a node doesn't say which machine it is"
 # A machine may take this long to join its cluster.
 JOINING = timedelta(hours=1)
-# A UTC time to the second, such as 2026-01-05T09:00:00, is the first part of every form the clouds write it in.
-TO_THE_SECOND = 19
 
 
 @dataclass(frozen=True)
@@ -70,7 +68,7 @@ class Unused:
 
 def had_time(started: str, now: datetime) -> bool:
     """Tell whether a machine has had the time to join its cluster, by when it started."""
-    return "" < started[:TO_THE_SECOND] <= utc_text(now - JOINING)[:TO_THE_SECOND]
+    return bool(started) and by_then(started, now - JOINING)
 
 
 def without_node(machines: Sequence[PoolMachine], nodes: Sequence[Node]) -> List[PoolMachine]:

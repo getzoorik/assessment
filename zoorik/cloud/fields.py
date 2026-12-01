@@ -171,6 +171,10 @@ class Record:
         value = self._fields.get(key)
         return None if value is None else records_of(value, f"{self.path}.{key}")
 
+    def any_records(self, key: str) -> List["Record"]:
+        """Read a list of objects that isn't there when it is empty."""
+        return self.optional_records(key) or []
+
     def texts(self, key: str) -> List[str]:
         """Read a required list of texts."""
         return self._present(key, self.optional_texts(key))

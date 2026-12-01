@@ -4,7 +4,7 @@ from dataclasses import replace
 from typing import Iterable, List, Mapping, Tuple
 
 from zoorik.account.billing import Billing, BillRegions, Paid, a_month, added, joined
-from zoorik.cloud.aws import AwsCli, AwsCost, PriceDimension
+from zoorik.cloud.aws import WINDOWS_OPERATION, AwsCli, AwsCost, PriceDimension
 from zoorik.cloud.cli import Window
 from zoorik.errors import UnexpectedResponse
 from zoorik.pricing.aws_ebs import GB_MONTH_UNITS, AwsEbsPrices
@@ -15,9 +15,8 @@ MACHINES = ("Amazon Elastic Compute Cloud - Compute",)
 DISKS = ("EC2 - Other",)
 USED = ("Usage",)
 COMMITTED = ("DiscountedUsage", "SavingsPlanCoveredUsage")
-# The operations of a Linux and of a Windows machine with no other software in their price.
+# The operation of a Linux machine with no other software in its price.
 LINUX = "RunInstances"
-WINDOWS = "RunInstances:0002"
 # What the usage type of a machine's hours holds, and that of the capacity reserved for one while none uses it.
 BOX = "BoxUsage"
 UNUSED_BOX = "UnusedBox"
@@ -50,8 +49,8 @@ class AwsBills:
         used, committed = machine_hours(all_used), machine_hours(all_committed)
         if all_committed and not committed:
             raise UnexpectedResponse("unexpected answer: Cost Explorer names no machine its commitments pay for")
-        windows = [as_used(row) for row in committed if row.keys[1] == WINDOWS]
-        others = [as_used(row) for row in committed if row.keys[1] != WINDOWS]
+        windows = [as_used(row) for row in committed if row.keys[1] == WINDOWS_OPERATION]
+        others = [as_used(row) for row in committed if row.keys[1] != WINDOWS_OPERATION]
         linux = joined(lambda region: self._machines.usage(region, System.LINUX), regions.machines)
         covered = [paid for _, paid in priced(others, linux)]
         if windows:

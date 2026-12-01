@@ -10,6 +10,7 @@ from zoorik.format import cents, count
 from zoorik.report.blocks import (
     CARD_GAP,
     GAP,
+    NOTE,
     SECTION_GAP,
     Card,
     Cell,
@@ -24,7 +25,6 @@ from zoorik.report.blocks import (
 from zoorik.report.figures import assumption, less, saving_cell, titled, to_the_cent
 from zoorik.report.names import Names
 from zoorik.report.parts import APART, Parts
-from zoorik.report.pdf import MUTED, Style
 from zoorik.savings import Item, Saving
 
 TITLE = "What you can save with a few manual steps"
@@ -34,7 +34,6 @@ ITEM_COLUMNS = (Column(0.52), Column(0.34), Column(0.14, "r"))
 # An item table's columns when no item has a change to give.
 NAME_COLUMNS = (Column(0.86), Column(0.14, "r"))
 LEFT = "Worked out on what is left after the saving above, with its own total."
-NOTE = Style(8.25, MUTED)
 
 
 def manual_section(report: Report, number: int, parts: Parts) -> None:

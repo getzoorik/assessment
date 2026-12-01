@@ -17,6 +17,7 @@ from tests.replay.redact import narrow_pod_items
 from tests.replay.scenarios import az_call, call
 from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster, AksSku
 from zoorik.cloud.fields import Record
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.api import PAGE_SIZE, Scaling, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
 from zoorik.kubectl.objects import (
@@ -32,7 +33,7 @@ from zoorik.kubectl.objects import (
     read_autoscaler,
     slim,
 )
-from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, MEBIBYTE, SampleWindow, Usage, peaks, top_table
+from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow, Usage, peaks, top_table
 
 KUBECONFIG = "<temp>/kube/one.yaml"
 TOP = ("top", "pods", "-A", "--containers", "--no-headers")

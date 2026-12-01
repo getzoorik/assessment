@@ -8,6 +8,7 @@ from zoorik.cloud.cli import Window
 from zoorik.environment import Labels, tag_texts
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.facts import Facts, Fee, fee_price
+from zoorik.metrics.model import METRIC_DAYS
 from zoorik.pricing.fees import AwsFees
 from zoorik.system.clock import Clock
 
@@ -21,7 +22,6 @@ EXTENDED_SUPPORT = "EXTENDED_SUPPORT"
 STANDARD_SUPPORT = "STANDARD_SUPPORT"
 # A control plane goes back to standard only while its database (etcd) holds no more than this (8 GB).
 STANDARD_DATABASE = 8_000_000_000
-DATABASE_DAYS = 14
 NO_POLICY = "EKS doesn't give the cluster's upgrade policy"
 NO_DATABASE_SIZE = "control plane database size not read"
 
@@ -62,9 +62,7 @@ class AwsFacts:
         """Give the most bytes a control plane's database held in the last days, or why that wasn't read."""
         end = self._clock.now().replace(minute=0, second=0, microsecond=0)
         try:
-            sizes = self._cli.database_sizes(
-                record.region, record.name, Window(end - timedelta(days=DATABASE_DAYS), end)
-            )
+            sizes = self._cli.database_sizes(record.region, record.name, Window(end - timedelta(days=METRIC_DAYS), end))
         except AssessmentError as error:
             return f"{NO_DATABASE_SIZE}: {error}"
         return max(sizes) if sizes else NO_DATABASE_SIZE

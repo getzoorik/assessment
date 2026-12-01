@@ -2,15 +2,13 @@
 
 from typing import List, Sequence, Union
 
-from zoorik.cloud.azure import SPOT, AksCluster, AzureCli, PoolVm
+from zoorik.cloud.azure import ENDED, RUNNING, SPOT, AksCluster, AzureCli, PoolVm
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.objects import Node
-from zoorik.kubernetes.azure_facts import ENDED
 from zoorik.kubernetes.unjoined import PoolMachine, had_time, without_node
 from zoorik.pricing.machines import Capacity
 from zoorik.system.clock import Clock
 
-RUNNING = "PowerState/running"
 # A stopped machine that starts again keeps the time it was created, so it can't be told from one that never joined.
 MAY_BE_STARTING = "a pool that stops its machines may be starting them"
 NO_NODE_GROUP = "VMs not readable: the cluster's record gives no node resource group"

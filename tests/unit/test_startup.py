@@ -8,9 +8,10 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from tests.unit.fleet import GIB, api_pod, machine, peaks, placed, pool, state
 from tests.unit.test_packed import names
 from tests.unit.test_part_search import cheaper, offer
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import ADDON_MODE, Container, InitContainer, LimitItem, LimitRange, OwnerRef
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubectl.usage import MEBIBYTE, ContainerKey, Peak
+from zoorik.kubectl.usage import ContainerKey, Peak
 from zoorik.kubernetes.collect import LOCAL_VOLUME, NO_CONTROLLER
 from zoorik.kubernetes.model import ClusterState, Pod, Resources, Workload
 from zoorik.kubernetes.placement import requests_of

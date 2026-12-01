@@ -8,11 +8,11 @@ from tests.replay.fake_cloud import VirtualClock
 from tests.replay.scenarios import FACTS
 from zoorik.cloud.cli import utc_text
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.metrics.model import MEGABYTE, Load, add_hour, metric_window, parts, peak_of
+from zoorik.metrics.model import MEGABYTE, Load, add_hour, metric_window, peak_of
 
 
 class WindowTest(unittest.TestCase):
-    """metric_window, add_hour and parts."""
+    """metric_window and add_hour."""
 
     def test_the_window_is_the_14_days_to_the_start_of_this_hour(self) -> None:
         """A run at 09:30 reads from 09:00 fourteen days before to 09:00 today."""
@@ -30,14 +30,6 @@ class WindowTest(unittest.TestCase):
     def test_two_loads_add_up_figure_by_figure(self) -> None:
         """1 + 10, 2 + 20, 3 + 30 and 4 + 40."""
         self.assertEqual(Load(1, 2, 3, 4).plus(Load(10, 20, 30, 40)), Load(11, 22, 33, 44))
-
-    def test_items_are_cut_in_parts_of_at_most_the_size_in_their_order(self) -> None:
-        """45 in parts of 20 are 20, 20 and 5; none give no part."""
-        items = [f"vm-{number:02}" for number in range(45)]
-        cut = parts(items, 20)
-        self.assertEqual([len(part) for part in cut], [20, 20, 5])
-        self.assertEqual([item for part in cut for item in part], items)
-        self.assertEqual(parts([], 20), [])
 
 
 class PeakTest(unittest.TestCase):

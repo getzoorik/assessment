@@ -13,7 +13,7 @@ from zoorik.disks.model import AzureLimits, EbsLimits
 from zoorik.format import GIB, MIB_PER_GIB, SECONDS_PER_MINUTE, half_up
 from zoorik.metrics.model import DEMAND_FACTOR, Load
 from zoorik.pricing.aws_ebs import GP3_BASE_IOPS, GP3_BASE_MBPS
-from zoorik.pricing.azure_disks import TIER_SIZES
+from zoorik.pricing.azure_disks import TIER_GIB
 from zoorik.pricing.disk_limits import (
     GP3_IOPS_PER_GIB,
     GP3_MAX_IOPS,
@@ -52,7 +52,6 @@ MIN_VM_SLOTS = 8
 RESERVED_SLOTS = 1
 
 PREMIUM_V1 = "Premium_LRS"
-V1_TIER_GIB = tuple(size for size, _ in TIER_SIZES)
 
 # How the disk method lays out a new pool on AWS: the hold size, then equal gp3 volumes. A pool is held at most 90%
 # full, the high edge of the band every VM starts with.
@@ -127,12 +126,12 @@ def pool_size_gib(used_gib: int) -> int:
 
 def tier_up(gib: int, v2: bool) -> int:
     """Size a disk: any size on Premium SSD v2; on Premium SSD the smallest at or above gib, at most the largest."""
-    return gib if v2 else next((tier for tier in V1_TIER_GIB if tier >= gib), V1_TIER_GIB[-1])
+    return gib if v2 else next((tier for tier in TIER_GIB if tier >= gib), TIER_GIB[-1])
 
 
 def tier_down(gib: int, v2: bool) -> int:
     """Size a disk: any size on Premium SSD v2; on Premium SSD the largest at or below gib, at least the smallest."""
-    return gib if v2 else max((tier for tier in V1_TIER_GIB if tier <= gib), default=V1_TIER_GIB[0])
+    return gib if v2 else max((tier for tier in TIER_GIB if tier <= gib), default=TIER_GIB[0])
 
 
 def elastic_floor(v2: bool) -> int:
