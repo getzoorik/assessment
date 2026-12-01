@@ -399,6 +399,12 @@ The same disks, with a type that does the same work and answers as soon, but tha
 - **Azure:** a Premium SSD without Write Accelerator, whose work a Standard SSD of its size and redundancy does without bursts. The VM is stopped and deallocated for the change, and bursting turned off first; a cluster's volume needs its app stopped. A Standard SSD's operations cost extra, which is taken off the saving: the last 14 days' average a second, plus one for each 256 KiB, at the region's dearest list price for them. A disk without 14 days of metrics stays.
 - **AWS:** an io1 volume becomes gp3 with the IOPS and MB/s that do the work, unless several instances share it. Nothing is stopped.
 
+### Stopped VMs still billed
+
+An Azure VM that was shut down from the inside (its state is Stopped) is charged for like one that runs, until it is deallocated. It saves its list price, with Windows where it pays for that, for a 730-hour month.
+
+Not counted: a VM on a dedicated host or reserved capacity, which are charged for all the same, one whose OS disk is its host's, which can't be deallocated, and one that another Azure service manages.
+
 ### Cheaper VM types
 
 Every VM that runs and isn't a cluster's machine is compared with the types its cloud offers it where it is. It saves its list price less the cheapest one's, for the share of a 730-hour month that it ran in the last 14 days. The report states the assumption beside the figure: the next 14 days are like the last 14, and 30% is kept on top of the busiest minute. On AWS, an instance without detailed monitoring has its busiest 5 minutes.
@@ -441,6 +447,7 @@ The same for a Linux VM that is rebuilt from an arm64 image, on an ARM type. The
 - in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
 - how many disks, attached and attached to nothing, have no list price, and how many a cluster or another service may manage;
 - how many attached disks have no metrics the run could read, host caching and no metrics, or no list price for a type they could become or for its operations;
+- how many stopped VMs have no list price;
 - how many VMs that run have no CPU metrics, no list price or a type their cloud doesn't list, and how many keep today's memory, disk speed or all of today's figures, with the reason.
 
 ## Where the figures come from

@@ -117,6 +117,7 @@ class AccountAssessmentTest(CloudTestCase):
             ("Disks attached to nothing", ("a disk not read",)),
             ("Cheaper disk types", ("a disk not read",)),
             ("Cheaper disks with a 99% speed promise", ("a disk not read",)),
+            ("Stopped VMs still billed", ("a VM not read",)),
             ("Cheaper VM types", ("a VM not read",)),
             ("ARM VM types", ("a VM not read",)),
         ]
@@ -127,7 +128,7 @@ class AccountAssessmentTest(CloudTestCase):
         uses = VmUses({"one": use(28.0, 22.5), "two": use(28.0, 22.5)})
         azure = estate(machines=(machine("one", "large", EASTUS),))
         aws = estate(machines=(machine("two", "large", VIRGINIA),))
-        row = self.assessed([azure_cloud(azure, uses), aws_cloud(aws, uses)])[3]
+        row = self.assessed([azure_cloud(azure, uses), aws_cloud(aws, uses)])[4]
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("one", 154.76), ("two", 154.76)])
 
     def test_the_disks_of_a_vm_are_known_whether_or_not_they_are_saved_on_elsewhere(self) -> None:
@@ -137,12 +138,12 @@ class AccountAssessmentTest(CloudTestCase):
         """
         uses = VmUses({"one": use(28.0, 22.5)}, {"one-os": {"10:00": Load(1900, 60e6, 0, 0)}})
         held = estate(machines=(machine("one", "large", slots=1),))
-        self.assertEqual(len(self.assessed([azure_cloud(held, uses)])[3].items), 1)
+        self.assertEqual(len(self.assessed([azure_cloud(held, uses)])[4].items), 1)
         new = disk("one-os", P10, EASTUS, new=True)
         small = replace(SMALL, gives=SMALL.gives._replace(iops=9_999))
         cloud = azure_cloud(estate(new, machines=held.machines), uses)
         cloud = replace(cloud, machines=replace(cloud.machines, types=Types(LARGE, small)))
-        self.assertEqual(self.assessed([cloud], taken={"/disks/one-os"})[3].items, ())
+        self.assertEqual(self.assessed([cloud], taken={"/disks/one-os"})[4].items, ())
 
     def test_a_vm_whose_disks_are_in_a_pool_keeps_what_they_need(self) -> None:
         """Its 8 places for disks: the smaller type has 4."""
@@ -152,7 +153,7 @@ class AccountAssessmentTest(CloudTestCase):
         cloud = replace(cloud, machines=replace(cloud.machines, types=Types(LARGE, small)))
         for pooled, items in ((frozenset(), 1), (frozenset(("/vms/one",)), 0)):
             with self.subTest(pooled):
-                self.assertEqual(len(self.assessed([cloud], pooled_vms=pooled)[3].items), items)
+                self.assertEqual(len(self.assessed([cloud], pooled_vms=pooled)[4].items), items)
 
     def test_the_metrics_are_those_of_the_window_that_was_read(self) -> None:
         """Even when they are read after the hour has passed."""
@@ -228,9 +229,22 @@ class AccountAssessmentTest(CloudTestCase):
         uses = VmUses({"vm-one": use(28.0, 22.5)}, {"data-one": {"10:00": Load(1900, 60e6, 0, 0)}})
         prices = Prices({"Standard_D8s_v5": 0.384, "Standard_D4as_v5": 0.172})
         cloud = azure_account(AzureCli(host, StartedCommands()), AZURE_SCOPE, azure_prices(), prices, uses)
-        row = self.assessed([cloud])[3]
+        row = self.assessed([cloud])[4]
         expected = [("vm-one", "Standard_D8s_v5 to Standard_D4as_v5", 154.76)]
         self.assertEqual([(item.name, item.change, item.dollars) for item in row.items], expected)
+        self.assertEqual(row.unread, ())
+
+    def test_azures_stopped_vms_from_its_records(self) -> None:
+        """0.096 x 730 = $70.08. One that is deallocated costs nothing."""
+        vms = [
+            azure_account_tests.vm(power="PowerState/stopped"),
+            azure_account_tests.vm("vm-two", power="PowerState/deallocated"),
+        ]
+        host, _ = self.host(azure_account_tests.Account({"vms": vms}).calls)
+        prices = Prices({"Standard_D8s_v5": 0.096})
+        cloud = azure_account(AzureCli(host, StartedCommands()), AZURE_SCOPE, azure_prices(), prices, NOTHING)
+        row = self.assessed([cloud])[3]
+        self.assertEqual([(item.name, item.dollars) for item in row.items], [("vm-one", 70.08)])
         self.assertEqual(row.unread, ())
 
     def test_awss_vms_from_its_records(self) -> None:
@@ -247,7 +261,7 @@ class AccountAssessmentTest(CloudTestCase):
         uses = VmUses({"i-01": use(28.0, 22.5)}, {"vol-root-01": hours, "vol-data-01": hours})
         prices = Prices({"m5.2xlarge": 0.384, "m5.xlarge": 0.192})
         cloud = aws_account(AwsCli(host, StartedCommands()), AwsScope(ACCOUNT, (EU,)), EbsPrices(), prices, uses)
-        row = self.assessed([cloud])[3]
+        row = self.assessed([cloud])[4]
         expected = [("i-01", "m5.2xlarge to m5.xlarge", 140.16)]
         self.assertEqual([(item.name, item.change, item.dollars) for item in row.items], expected)
         self.assertEqual(row.unread, ())

@@ -1,7 +1,7 @@
 """The VMs that run, each with its list price and what it did: what the rows that change them count by."""
 
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.account.disks import no_price
 from zoorik.account.machines import CloudMachines
@@ -20,6 +20,8 @@ NO_METRICS = f"no CPU metrics in the last {METRIC_DAYS} days"
 WINDOW_HOURS = METRIC_DAYS * 24
 # A VM of another service, or on a dedicated host, isn't charged for by itself.
 APART = frozenset((Stays.SERVICE, Stays.HOST))
+# One that can't be stopped, or may end with it, or whose capacity is charged for all the same.
+NEVER_OFF = APART | {Stays.RESERVATION, Stays.OS_ON_HOST, Stays.ENDS}
 
 
 @dataclass(frozen=True)
@@ -60,10 +62,6 @@ def read_fleet(
     def use_of(machine: Machine) -> MachineUse:
         return clouds[machine.place.cloud].metrics.machine(machine.key, window)
 
-    def price_of(machine: Machine) -> float:
-        prices = clouds[machine.place.cloud].prices
-        return prices.hourly(machine.place.region, machine.kind, machine.capacity, machine.system)
-
     asked = spread([machine for machine in own if machine.power is Power.ON or machine.group in groups])
     uses: Dict[MetricKey, Optional[MachineUse]] = {}
     left: Dict[MetricKey, str] = {}
@@ -76,7 +74,7 @@ def read_fleet(
         else:
             uses[machine.key] = use
     running: List[Running] = []
-    for machine, price in zip(on, parallel(price_of, on, console.progress(f"{WHAT} prices"))):
+    for machine, price in zip(on, prices_of(on, clouds, console)):
         found = uses.get(machine.key)
         if isinstance(price, AssessmentError):
             left[machine.key] = no_price(price, machine.place.region)
@@ -84,3 +82,15 @@ def read_fleet(
             running.append(Running(machine, machine.kind, price, min(found.hours, WINDOW_HOURS)))
     unread = left_out_each(WHAT, (left[machine.key] for machine in on if machine.key in left))
     return Fleet(tuple(running), uses, unread)
+
+
+def prices_of(
+    machines: Sequence[Machine], clouds: Mapping[str, CloudMachines], console: ConsolePart
+) -> Sequence[Union[float, AssessmentError]]:
+    """Give each VM's list price an hour, as it is bought and with the system it pays for, or why it has none."""
+
+    def hourly(machine: Machine) -> float:
+        prices = clouds[machine.place.cloud].prices
+        return prices.hourly(machine.place.region, machine.kind, machine.capacity, machine.system)
+
+    return parallel(hourly, machines, console.progress(f"{WHAT} prices"))

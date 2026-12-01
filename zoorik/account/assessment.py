@@ -16,6 +16,7 @@ from zoorik.account.free_disks import free_disks
 from zoorik.account.machines import CloudMachines
 from zoorik.account.model import AccountEstate, AccountInventory
 from zoorik.account.running import read_fleet
+from zoorik.account.stopped_machines import stopped_machines
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope
 from zoorik.cloud.cli import Window
@@ -104,6 +105,7 @@ class AccountAssessment:
         machines = [machine for estate in account.estates for machine in estate.machines]
         clouds = {cloud.key: cloud.machines for cloud in self._clouds}
         unread = [text for estate in account.estates for text in estate.machines_unread]
+        yield lacking(unread, stopped_machines(machines, clouds, self._console))
         fleet = read_fleet(machines, clouds, account.window, self._console)
         disks = {cloud.key: cloud.disks for cloud in self._clouds}
         every = [disk for estate in account.estates for disk in estate.disks]
