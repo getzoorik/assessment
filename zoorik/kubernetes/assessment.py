@@ -59,6 +59,7 @@ from zoorik.kubernetes.steps.cheaper_types import Candidate, CheaperTypes, Plann
 from zoorik.kubernetes.steps.gp3_disks import Gp3Disks
 from zoorik.kubernetes.steps.gpu_machines import GpuMachines, gpu_plans, unread_gpus
 from zoorik.kubernetes.steps.managed_autoscalers import ManagedAutoscalers
+from zoorik.kubernetes.steps.nights import Nights, plan
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.quiet_times import Autoscalers, FewerCopies
@@ -139,11 +140,12 @@ def aws_clusters(
 
 @dataclass(frozen=True)
 class Reading:
-    """A cluster the run read: its name, what was read, and the cluster as the steps see it."""
+    """A cluster the run read: its name, what was read, the cluster as the steps see it, and the facts beside it."""
 
     cluster: ClusterId
     source: ClusterRead
     collected: Collected
+    facts: Facts
 
 
 class KubernetesAssessment:
@@ -178,7 +180,7 @@ class KubernetesAssessment:
             else:
                 source, no_node = result
                 nobody_uses.append(no_node)
-                assessed.append(Reading(cluster, source, collect(cluster, source)))
+                assessed.append(Reading(cluster, source, collect(cluster, source), facts[cluster]))
                 self._console.line(read_line(cluster, source))
         listed = self._type_lists(assessed)
         planned = self._plans(assessed, listed)
@@ -190,7 +192,7 @@ class KubernetesAssessment:
             clusters.append(assess(each, types_of(cluster, listed), prices, planned[cluster], extras[cluster]))
             # What a cluster with no apps costs is what the steps leave of it.
             left = clusters[-1].after
-            nobody_uses.append(cluster_with_no_apps(cluster, each.source.snapshot, facts[cluster], left))
+            nobody_uses.append(cluster_with_no_apps(cluster, each.source.snapshot, each.facts, left))
         # A cluster with no apps is counted whole, with its fees.
         idle = tuple(each.cluster for each in assessed if no_apps(each.source.snapshot) is True)
         fees = [(cluster, own) for cluster, own in facts.items() if cluster not in idle]
@@ -630,6 +632,7 @@ def assess(
         WindowsMachines(windows, unread_windows(today)),
         GpuMachines(gpu_offers(reading.cluster, today, planned, prices, extras), unread_gpus(today, types)),
         ArmMachines(Pipeline([arm_types, *again], tail), unread_arm(reading.source, planned)),
+        Nights(reading.cluster.name, reading.facts.off, plan(snapshot, reading.facts, today.machines)),
     ]
     manual, left = fleet_rows(reading.cluster, fleet, search, own_steps, tail)
     if no_apps(snapshot) is True:

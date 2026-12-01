@@ -8,7 +8,7 @@
    {
     "cloud": "azure",
     "count": 1,
-    "kind": "Standard_D4s_v5",
+    "kind": "Standard_F4s_v2",
     "region": "westeurope",
     "system": "Linux"
    }
@@ -19,7 +19,7 @@
      {
       "cloud": "azure",
       "count": 1,
-      "kind": "Standard_D4s_v5",
+      "kind": "Standard_F4s_v2",
       "region": "westeurope",
       "system": "Linux"
      }
@@ -100,6 +100,27 @@
       "items": [],
       "row": "ARM machines",
       "todo": "Build the images for arm64 too, and add an ARM pool.",
+      "unread": []
+     },
+     {
+      "assumption": "nobody uses them outside 12 hours on weekdays",
+      "items": [
+       {
+        "change": "apps off 108 of 168 hours",
+        "dollars": 7,
+        "kind": "ns-",
+        "name": "shop",
+        "place": {
+         "account": "sub-one",
+         "cloud": "azure",
+         "cluster": "cluster-private",
+         "namespace": "shop",
+         "region": "westeurope"
+        }
+       }
+      ],
+      "row": "Non-production off at nights and weekends",
+      "todo": "Set a start and stop schedule: 12 hours, Monday to Friday.",
       "unread": []
      }
     ],

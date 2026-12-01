@@ -153,6 +153,13 @@
       "row": "ARM machines",
       "todo": "Build the images for arm64 too, and add an ARM pool.",
       "unread": []
+     },
+     {
+      "assumption": "nobody uses them outside 12 hours on weekdays",
+      "items": [],
+      "row": "Non-production off at nights and weekends",
+      "todo": "Set a start and stop schedule: 12 hours, Monday to Friday.",
+      "unread": []
      }
     ],
     "not_machines": 0,

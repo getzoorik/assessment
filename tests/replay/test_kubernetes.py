@@ -461,6 +461,7 @@ class OwnStepsTest(unittest.TestCase):
                 ("Spare Windows machines", []),
                 ("Cheaper GPU machines", []),
                 ("ARM machines", []),
+                ("Non-production off at nights and weekends", []),
             ],
         )
 
@@ -468,7 +469,7 @@ class OwnStepsTest(unittest.TestCase):
         """Step 7's reason says why, and nothing is counted: old's 332 and report's 152 stay."""
         calls = d4s_reads("cluster-one", own_steps(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
         rows = run(azure_scenario("own", calls, D4S_PRICES)).result.manual
-        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), *[(0, ())] * 4])
+        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), *[(0, ())] * 5])
 
     def test_unread_cron_jobs_leave_the_scheduled_jobs_as_they_are_and_say_why(self) -> None:
         """Old's 332 stays, and the row has the reason. A cluster with no scheduled job's pods has none."""
@@ -589,13 +590,13 @@ class ArmTest(unittest.TestCase):
                 outcome = run(aks_arm(version))
                 self.assertEqual(outcome.unused, [])
                 cluster = outcome.result.clusters[0]
-                self.assertEqual([row.month for row in cluster.manual], [484, 249, 0, 0, 69])
+                self.assertEqual([row.month for row in cluster.manual], [484, 249, 0, 0, 69, 0])
                 self.assertEqual(self.row(cluster), ([69], ()))
 
     def test_an_aks_cluster_with_defender_on_an_old_kubernetes_takes_none(self) -> None:
         """The other steps save what they do, and the row says why."""
         cluster = run(aks_arm("1.29.0")).result.clusters[0]
-        self.assertEqual([row.month for row in cluster.manual], [484, 249, 0, 0, 0])
+        self.assertEqual([row.month for row in cluster.manual], [484, 249, 0, 0, 0, 0])
         self.assertEqual(self.row(cluster)[1], ("ARM machines need Kubernetes 1.30 with Defender",))
 
     def test_an_eks_cluster(self) -> None:

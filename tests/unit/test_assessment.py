@@ -15,14 +15,16 @@ from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import NO_VOLUMES, TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
+from zoorik.environment import OFF_ROW, Labels
 from zoorik.errors import AssessmentError
-from zoorik.kubectl.api import Storage
+from zoorik.kubectl.api import Namespaces, Storage
 from zoorik.kubectl.objects import (
     ADDON_MODE,
     CsiNode,
     InitContainer,
     LimitItem,
     LimitRange,
+    Namespace,
     OwnerRef,
     PersistentVolumeClaim,
     Waiting,
@@ -50,6 +52,7 @@ from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.discovery import Found
 from zoorik.kubernetes.extras import Extra
+from zoorik.kubernetes.facts import Facts, Off
 from zoorik.kubernetes.model import (
     ClusterId,
     ClusterRead,
@@ -83,6 +86,12 @@ def prices(regular: Price, spot: Price) -> Dict[PriceKey, Price]:
         (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR, System.LINUX): NO_PRICE,
         (AZURE, REGION, OTHER_TYPE, Capacity.SPOT, System.LINUX): NO_PRICE,
     }
+
+
+def reading_of(source: ClusterRead, *says: str) -> Reading:
+    """Give the reading of a cluster that stops whole, and whose tags say nothing, or whether it is production."""
+    facts = Facts(Labels((says,), False), None, None, 0.0, True, None, Off.STOPPED)
+    return Reading(CLUSTER, source, collect(CLUSTER, source), facts)
 
 
 def using(pods: Sequence[ApiPod]) -> Mapping[ContainerKey, Peak]:
@@ -244,7 +253,7 @@ class EquippedTest(unittest.TestCase):
         )
         pods = [api_pod("db-0", claims=("data-db-0",), node="aks-db-0"), api_pod("web-0", node="aks-apps-0")]
         source = aks_read(nodes, pods, storage=storage)
-        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        reading = reading_of(source)
         hourly = {
             **prices(0.2, NO_SPOT_PRICE),
             (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR, System.LINUX): 0.1,
@@ -312,7 +321,7 @@ class AssessTest(unittest.TestCase):
         for name, price in hourly.items():
             listed[(AZURE, REGION, name, Capacity.REGULAR, System.LINUX)] = price
             listed[(AZURE, REGION, name, Capacity.SPOT, System.LINUX)] = f"no spot price for {name} in westeurope"
-        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()), Costs())
+        result = assess(reading_of(source), {}, listed, Planned({}, ()), Costs())
         figures = [(each.name, each.before, each.after) for each in result.steps if each.saving]
         self.assertEqual(figures, [("Spare machines", 657, 438), ("One big pool", 438, 219)])
 
@@ -323,7 +332,7 @@ class AssessTest(unittest.TestCase):
         """
         nodes = [node(name, {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for name in ("m1", "m2")]
         source = aks_read(nodes, [api_pod("x", 1000, node="m1"), api_pod("y", 1000, node="m2")])
-        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        reading = reading_of(source)
         hourly = prices(0.2, NO_SPOT_PRICE)
         costs = Costs({TYPE: Extra(21.68)}, ("machine disks not known for 1 machine",))
         found = [assess(reading, {}, hourly, Planned({}, ()), each) for each in (costs, Costs())]
@@ -343,7 +352,7 @@ class AssessTest(unittest.TestCase):
         source = aks_read(nodes, pods)
         listed = {**prices(0.2, NO_SPOT_PRICE), (AZURE, REGION, TYPE, Capacity.REGULAR, System.WINDOWS): 0.4}
         listed[(AZURE, REGION, TYPE, Capacity.SPOT, System.WINDOWS)] = NO_SPOT_PRICE
-        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        reading = reading_of(source)
         result = assess(reading, {}, listed, Planned({}, ()), Costs())
         (row,) = [row for row in result.manual if row.row == "Spare Windows machines"]
         self.assertEqual((result.today, result.after), (730, 730))
@@ -369,7 +378,7 @@ class AssessTest(unittest.TestCase):
         listed = prices(0.2, 0.08)
         listed[(AZURE, REGION, TYPE, Capacity.REGULAR, System.WINDOWS)] = 0.4
         listed[(AZURE, REGION, TYPE, Capacity.SPOT, System.WINDOWS)] = 0.18
-        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()), Costs())
+        result = assess(reading_of(source), {}, listed, Planned({}, ()), Costs())
         self.assertEqual((result.gpu_machines, result.windows_machines), (2, 0))
         (row,) = [row for row in result.manual if row.row == "Cheaper GPU machines"]
         self.assertEqual(row.unread, ("GPU machines: their GPU isn't known to be whole",))
@@ -397,11 +406,28 @@ class AssessTest(unittest.TestCase):
         ):
             with self.subTest(number=number, spot=spot):
                 source = aks_read(nodes, pods, storage=storage)
-                reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+                reading = reading_of(source)
                 result = assess(reading, {}, prices(0.2, spot), Planned({}, ()), costs)
                 expected = AllDay(AZURE, REGION, TYPE, number, System.LINUX)
                 self.assertEqual(result.all_day, (expected,) if number else ())
                 self.assertEqual(tuple(each for each in result.cost_notes if "on spot" not in each), note)
+
+    def test_a_cluster_that_isnt_production_goes_off_in_the_last_row_and_is_committed_to_no_machine(self) -> None:
+        """Three machines at $146 that three cores each fill, 108 of the week's 168 hours: 438 x 108 / 168 is $282."""
+        nodes = [node(f"m{n}", {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for n in range(3)]
+        started = READ_AT - timedelta(days=2)
+        pods = [
+            api_pod(f"web-{each.name}", 3000, node=each.name, controller=("StatefulSet", "web"), started=started)
+            for each in nodes
+        ]
+        source = aks_read(nodes, pods, namespaces=Namespaces((Namespace("shop", {}),), None))
+        for says, expected, machines in (("dev", [282], []), ("live", [], [3])):
+            with self.subTest(says):
+                reading = reading_of(source, says)
+                result = assess(reading, {}, prices(0.2, NO_SPOT_PRICE), Planned({}, ()), Costs())
+                row = result.manual[-1]
+                self.assertEqual((row.row, [item.dollars for item in row.items]), (OFF_ROW, expected))
+                self.assertEqual([each.count for each in result.all_day], machines)
 
     def test_the_big_pool_is_packed_before_the_search_and_again_after_it(self) -> None:
         """A pod on a regular machine of 4 cores at $0.20, $146, and one on a spot machine of 4 at $0.10, $73.
@@ -457,7 +483,7 @@ class AssessTest(unittest.TestCase):
             aks_read(nodes, pods, usage=Usage({}, "metrics-server is not installed")),
             aks_read(nodes, put_back, usage=read),
         ]
-        readings = [Reading(CLUSTER, source, collect(CLUSTER, source)) for source in sources]
+        readings = [reading_of(source) for source in sources]
         hourly = prices(0.2, NO_SPOT_PRICE)
         found = [assess(each, {}, hourly, Planned({}, ()), Costs()) for each in readings]
         self.assertEqual([(each.today, each.after) for each in found], [(292, 146), (292, 292), (292, 292)])
@@ -472,7 +498,7 @@ class AssessTest(unittest.TestCase):
         x = api_pod("x", 1000, controller=("ReplicaSet", "x"), node="m1", init_containers=(setup,))
         y = api_pod("y", 2000, controller=("ReplicaSet", "y"), node="m2")
         source = aks_read(nodes, [x, y], usage=Usage(using([x, replace(y, containers=x.containers)]), None))
-        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        reading = reading_of(source)
         result = assess(reading, {}, prices(0.2, NO_SPOT_PRICE), Planned({}, ()), Costs())
         self.assertEqual((result.today, result.after), (292, 146))
         found = [(each.name, each.cpu, each.memory, each.share) for each in result.workloads]
@@ -587,7 +613,7 @@ class AssessTest(unittest.TestCase):
                 candidates.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
             found.append(tuple(candidates))
         planned = Planned({regular: found[0]}, (), arm={regular: found[1]})
-        return assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, planned, Costs())
+        return assess(reading_of(source), {}, listed, planned, Costs())
 
     def with_a_broken_app(
         self, pods: Sequence[ApiPod], spot: Price, candidates: Mapping[str, Tuple[int, float]]
@@ -611,7 +637,7 @@ class AssessTest(unittest.TestCase):
             room = TypeRoom({"cpu": cpu, "memory": 8 * 2**30, "pods": 110}, {})
             planned.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
         regular = Planned({Part(Capacity.REGULAR, "amd64"): tuple(planned)}, ())
-        return assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, regular, Costs())
+        return assess(reading_of(source), {}, listed, regular, Costs())
 
     def regular_and_spot(
         self,
@@ -637,7 +663,7 @@ class AssessTest(unittest.TestCase):
         listed = {**prices(0.2, 0.1), (AZURE, REGION, name, Capacity.SPOT, System.LINUX): price}
         room = TypeRoom({"cpu": cores, "memory": 15 * 2**30, "pods": 110}, {})
         planned = {Part(Capacity.SPOT, "amd64"): (Candidate(kind(name), room, {"zone-1": frozenset()}),)}
-        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        reading = reading_of(source)
         result = assess(reading, {}, listed, Planned(planned, ()), Costs())
         return [(each.name, each.before, each.after) for each in result.steps if each.saving]
 
@@ -718,7 +744,7 @@ class MayHavePricesTest(unittest.TestCase):
                 agent_pool = "kubernetes.azure.com/agentpool"
                 labels = [{TYPE_LABEL: TYPE, OS_LABEL: each, agent_pool: each} for each in systems]
                 source = aks_read([node(each[agent_pool], each) for each in labels])
-                self.assertEqual(may_have_prices(Reading(CLUSTER, source, collect(CLUSTER, source))), may)
+                self.assertEqual(may_have_prices(reading_of(source)), may)
 
 
 class LineResultsTest(unittest.TestCase):
