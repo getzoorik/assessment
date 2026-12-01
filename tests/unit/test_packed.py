@@ -24,7 +24,7 @@ from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONT
 from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, Rate, StepResult, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
+from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month, packed
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.pricing.machines import Capacity
@@ -104,13 +104,47 @@ def large(name: str) -> Machine:
 
 
 class OrderTest(unittest.TestCase):
-    """The machine that opens first."""
+    """The machine that opens first, and the packings again with one that opened as the last to open."""
 
     def test_room_for_more_than_the_pods_ask_for_is_worth_nothing(self) -> None:
         """One pod of 2 cores: 4 cores at $146 open before 8 at $219, which cost less a core: $365 to $146."""
         before = state([pool()], [large("large"), machine("m")], [placed(api_pod("p", 2000), "large")])
-        after = SpareMachines().apply(before)
+        with mock.patch.object(packed, "WORK", 1):
+            after = SpareMachines().apply(before)
         self.assertEqual((month(before), month(after)), (365, 146))
+
+    def test_a_machine_goes_that_the_others_can_do_without(self) -> None:
+        """Six pods of 1 core: a small machine (4 cores, $73) and a large one (8 cores, $219), which holds them all.
+
+        The small one has 4/6 of their room, 73 / (4/6) = 109.5, and opens first; with it last, $292 becomes $219.
+        """
+        pods = [placed(api_pod(f"p{n}", 1000), "large" if n else "small") for n in range(6)]
+        before = state([pool()], [large("large"), machine("small", hourly=0.1, machine_type="small")], pods)
+        for work, expected in ((1, 292), (packed.WORK, 219)):
+            with self.subTest(work), mock.patch.object(packed, "WORK", work):
+                after = SpareMachines().apply(before)
+                self.assertEqual((month(before), month(after)), (292, expected))
+
+    def test_the_machines_of_a_type_go_one_by_one(self) -> None:
+        """Four pods of 3 cores on two large machines at $219, and four machines of 3 cores at $0.13, $94.90: $818.
+
+        A large one costs the least a core, 219 / 8, but holds two pods: 2 x 219 = $438. With one of them last it is
+        219 + 2 x 94.9 = $408.80, and with the other last too 4 x 94.9, $380.
+        """
+        three = {"cpu": 3000, "memory": 16 * GIB, "pods": 110}
+        machines = [machine(f"s{n}", hourly=0.13, machine_type="small", allocatable=three) for n in range(4)]
+        machines += [large("l0"), large("l1")]
+        before = state([pool()], machines, [placed(api_pod(f"p{n}", 3000), f"l{n % 2}") for n in range(4)])
+        after = SpareMachines().apply(before)
+        self.assertEqual((month(before), month(after), names(after)), (818, 380, ["s0", "s1", "s2", "s3"]))
+
+    def test_no_machine_goes_for_more_of_a_cost_with_no_price(self) -> None:
+        """Two large machines, $438 and two disks with no price, or four small ones, $380 and four: the large two."""
+        three = {"cpu": 3000, "memory": 16 * GIB, "pods": 110}
+        machines = [machine(f"s{n}", rate=Rate(0.13, uncounted=(1, 0)), allocatable=three) for n in range(4)]
+        machines += [replace(large(name), rate=Rate(0.3, uncounted=(1, 0))) for name in ("l0", "l1")]
+        before = state([pool()], machines, [placed(api_pod(f"p{n}", 3000), f"l{n % 2}") for n in range(4)])
+        self.assertEqual(names(SpareMachines().apply(before)), ["l0", "l1"])
 
 
 class FitAndPinningTest(unittest.TestCase):
@@ -685,7 +719,7 @@ class BlockedMoveTest(unittest.TestCase):
                 self.assertEqual((month(before), month(big_pool(before))), (219, expected))
 
     def test_a_pod_that_selects_a_type_label_moves_only_to_that_type(self) -> None:
-        """q-1 selects D: it moves to r's D machine at $0.15, not to p's E at $0.10, and q's machine goes."""
+        """q-1 selects D, so r's D machine at $0.15 holds all three, $110, and not p's E at $0.10, $73."""
         r = pool("r")
         other = "Standard_E4s_v5"
         p1 = machine("p1", pool=CHEAP.id, labels={TYPE_LABEL: other}, hourly=0.1, machine_type=other)
@@ -694,8 +728,8 @@ class BlockedMoveTest(unittest.TestCase):
         pods = [on("p-1", p1, {}), on("q-1", q1, {"node_selector": {TYPE_LABEL: TYPE}}), on("r-1", r1, {})]
         before = state([CHEAP, DEAR, r], [p1, q1, r1], pods)
         after = big_pool(before)
-        self.assertEqual((month(before), month(after)), (329, 110 + 73))
-        self.assertEqual(where(after), {"p-1": "p1", "q-1": "r1", "r-1": "p1"})
+        self.assertEqual((month(before), month(after)), (329, 110))
+        self.assertEqual(where(after), {"p-1": "r1", "q-1": "r1", "r-1": "r1"})
 
 
 class StepThatAddsMachines:

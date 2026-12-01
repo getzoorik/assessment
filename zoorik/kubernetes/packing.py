@@ -30,6 +30,8 @@ from zoorik.kubernetes.placement import (
 
 # The most rounds one packing runs; one that needs more isn't applied.
 ROUNDS = 100
+# What placing a pod on a packing's board costs, in checks of a pod against a machine.
+PLACING = 40
 
 
 @dataclass(frozen=True)
@@ -166,6 +168,12 @@ def pack(job: Job) -> Optional[Packing]:
             return Packing(attempt.machines(), attempt.where, placed, rounds)
         stuck += found
     return None
+
+
+def checks(job: Job, packing: Optional[Packing], machines: int) -> int:
+    """Count the checks of a pod against a machine that packing a job took, with so many machines to pack onto."""
+    rounds = ROUNDS if packing is None else packing.rounds
+    return rounds * (PLACING * (len(job.pods) + len(job.fixed)) + len(job.pods) * machines)
 
 
 class Round:

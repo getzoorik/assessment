@@ -2,23 +2,27 @@
 
 Spare machines packs each pool's pods onto its own machines. One big pool packs the pods of every open machine onto the
 open machines of the whole cluster, with those that an earlier step removed among them. A pod that may not move keeps
-its machine, and so does one that finds no other. A packing that breaks the spread of a pod that an earlier one moved,
-and that it doesn't move again, is left out. A cluster with machines in System pools keeps at least one of them, which
-opens first.
+its machine, and so does one that finds no other. The pods are packed again with the dearest machine that opened as the
+last to open, for as long as that costs less. A packing that breaks the spread of a pod that an earlier one moved, and
+that it doesn't move again, is left out. A cluster with machines in System pools keeps at least one of them, which opens
+first.
 """
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from typing import AbstractSet, Dict, Iterable, List, Mapping, Sequence, Tuple
+from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Phase, Pod, Resources
-from zoorik.kubernetes.packing import Job, pack, spreads
+from zoorik.kubernetes.packing import Job, Packing, checks, pack, spreads
 from zoorik.kubernetes.placement import Board, Placed, demand_of, empty_room, overheads
 from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, fleet_month, grows
 
 # Cheapest first: a machine's month per share of the pods' demand, or, for a machine with no room for that demand, last.
 Rank = Tuple[int, Fraction, str]
+
+# No packing of a set of machines starts once those before it have made so many checks of a pod against a machine.
+WORK = 10_000_000
 
 
 def per_share(machine: Machine, room: Resources, demand: Resources) -> Rank:
@@ -62,7 +66,7 @@ def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
     ranked = sorted(machines, key=lambda each: per_share(each, empty_room(each, overhead[each.pool]).free, demand))
     opened = first_opened(ranked, {placed.machine.name for placed in among.fixed}, among.others)
     first = {machine.name for machine in opened}
-    packing = pack(
+    packing = cheapest(
         Job(
             pods=among.moving,
             homes={pod.key: running[pod.node] for pod in among.moving},
@@ -77,9 +81,44 @@ def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
     if packing is None:
         return state
     left = (*among.others, *packing.machines)
-    cheaper = fleet_month(left) < fleet_month(state.machines) and not grows(left, state.machines)
     after = moved(state, left, packing.where)
-    return after if cheaper and keeps_spread(state, after, packing.placed) else state
+    return after if costs_less(left, state.machines) and keeps_spread(state, after, packing.placed) else state
+
+
+def cheapest(job: Job) -> Optional[Packing]:
+    """Pack a job, and again with a machine that the packing opened as the last to open, for as long as that costs less.
+
+    It is the last opened machine of the dearest type, until that doesn't cost less, and then of the next type.
+    """
+    best = pack(job)
+    work = checks(job, best, len(job.candidates))
+    waiting = {machine.name for machine in job.candidates}
+    kept: Set[Optional[str]] = set()
+    while best is not None and work < WORK:
+        opened = [each for each in best.machines if each.name in waiting and each.machine_type not in kept]
+        if not opened:
+            break
+        last = {each.machine_type: each for each in opened}
+        dearest = max(last.values(), key=lambda each: (fleet_month([each]), each.name))
+        others = tuple(each for each in job.candidates if each.name != dearest.name)
+        again = replace(job, candidates=(*others, dearest))
+        packing = pack(again)
+        work += checks(again, packing, len(again.candidates))
+        if packing is not None and costs_less(packing.machines, best.machines):
+            job, best = again, packing
+        else:
+            kept.add(dearest.machine_type)
+    return best
+
+
+def cost_of(machines: Iterable[Machine]) -> float:
+    """Give what machines cost a month, to the millionth of a dollar, so that equal costs compare as equal."""
+    return round(fleet_month(machines), 6)
+
+
+def costs_less(new: Sequence[Machine], old: Sequence[Machine]) -> bool:
+    """Tell whether machines cost less than others, and have no more of a cost the run can't price."""
+    return cost_of(new) < cost_of(old) and not grows(new, old)
 
 
 def first_opened(ranked: Sequence[Machine], kept: AbstractSet[str], others: Sequence[Machine]) -> List[Machine]:

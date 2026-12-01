@@ -23,7 +23,7 @@ from typing import Callable, Dict, FrozenSet, Hashable, Iterable, Iterator, List
 from zoorik.kubectl.objects import DO_NOT_SCHEDULE, Taint
 from zoorik.kubernetes.collect import TYPE_LABEL
 from zoorik.kubernetes.model import ONE_POOL, ClusterState, Machine, Pod, Rate, Resources
-from zoorik.kubernetes.packing import ROUNDS, Job, Packing, largest_share, pack
+from zoorik.kubernetes.packing import Job, Packing, checks, largest_share, pack
 from zoorik.kubernetes.placement import (
     ARCH_LABEL,
     HOSTNAME,
@@ -43,7 +43,7 @@ from zoorik.kubernetes.placement import (
     zone_label,
 )
 from zoorik.kubernetes.steps import fleet_month, grows
-from zoorik.kubernetes.steps.packed import keeps_spread, moved, sides
+from zoorik.kubernetes.steps.packed import cost_of, keeps_spread, moved, sides
 from zoorik.pricing.machines import Capacity
 
 BETA_TYPE_LABEL = "beta.kubernetes.io/instance-type"
@@ -52,8 +52,6 @@ TYPE_NAME_LABELS = frozenset({TYPE_LABEL, BETA_TYPE_LABEL})
 NAME_LABELS = TYPE_NAME_LABELS | {HOSTNAME}
 # What the name of every machine a step makes starts with: no node's name has a slash.
 NEW = "new"
-# What placing a pod on a packing's board costs, in checks of a pod against a machine.
-PLACING = 40
 # The most checks one part's search makes: with 3,000 pods and 300 types, about 5 seconds. More finds next to nothing.
 WORK = 10_000_000
 
@@ -225,11 +223,6 @@ def machines_needed(demand: Resources, spare: Resources, room: Resources) -> Opt
             return None
         needed = max(needed, -(-left // each))
     return needed
-
-
-def cost_of(machines: Iterable[Machine]) -> float:
-    """Give what machines cost a month, to the millionth of a dollar, so that equal costs compare as equal."""
-    return round(fleet_month(machines), 6)
 
 
 def lower_bound(staying: float, needed: int, offer: Offer) -> float:
@@ -420,9 +413,7 @@ class PartSearch:
     def _packed(self, job: Job, needed: int) -> Optional[Packing]:
         """Pack a job that needs so many new machines, and count the checks it makes."""
         packing = pack(job)
-        rounds = ROUNDS if packing is None else packing.rounds
-        placing = PLACING * (len(job.pods) + len(job.fixed))
-        self._work += rounds * (placing + len(job.pods) * (len(job.opened) + needed))
+        self._work += checks(job, packing, len(job.opened) + needed)
         return packing
 
     def _lacks_system(self, machines: Sequence[Machine]) -> bool:
