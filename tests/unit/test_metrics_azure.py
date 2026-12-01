@@ -123,6 +123,19 @@ class DisksTest(AzureUseCase):
         self.assertEqual([hours[HOUR_TWO].iops for hours in found], [10, 900])
         self.assertEqual(peak_of(found, 1e6).iops, 910)
 
+    def test_figures_of_no_lun_are_no_disks(self) -> None:
+        """Azure Monitor gave a series without one, and one it names oddly."""
+        points = [point(HOUR_ONE, maximum=9, average=9)]
+        named = series(DATA_METRICS[0], {0: [point(HOUR_ONE, maximum=7, average=7)], None: points})
+        odd = json.loads(json.dumps(series(DATA_METRICS[0], {1: points})).replace('"1"', '"one"'))
+        args = monitor_args(["vm-one"], DATA_METRICS, aggregation="Maximum,Average", filter="LUN eq '*'", top="500")
+        answer = az_call(args, {"values": [vm_metrics("vm-one", [named, odd])]})
+        use = self.use(*listing("vm-one"), AZURE_CLOUD, changes(), answer)
+        self.assertEqual(
+            [use.disk(DISK, key("vm-one"), lun, metric_window(self.clock)) for lun in (0, 1)],
+            [{HOUR_ONE: Load(7, 0, 0, 0)}, {}],
+        )
+
     def test_a_lun_with_no_figures_has_none(self) -> None:
         """Nothing was at LUN 5 in the window."""
         use = self.use(*listing("vm-one"), *monitor({"vm-one": {0: [hour(HOUR_ONE, (1, 1), (1, 1))]}}))
@@ -221,6 +234,16 @@ class BatchesTest(AzureUseCase):
             ["Azure Monitor gave no metrics", "Azure Monitor gave no metrics (InternalError)", "7.0"],
         )
 
+    def test_a_vm_azure_monitor_leaves_out_takes_no_other_with_it(self) -> None:
+        """What the VMs did, their data disks apart, says nothing of vm-a."""
+        args = monitor_args(["vm-a", "vm-b"], MACHINE_METRICS, aggregation=FIGURES)
+        values = {"values": [vm_metrics("vm-b", [metric("Percentage CPU", point(HOUR_ONE, maximum=7, count=120))])]}
+        data = data_metrics({"vm-a": {}, "vm-b": {}})
+        use = self.use(*listing("vm-a", "vm-b"), AZURE_CLOUD, az_call(args, values), data)
+        with self.assertRaisesRegex(CommandFailed, "^Azure Monitor gave no metrics$"):
+            use.machine(key("vm-a"), metric_window(self.clock))
+        self.assertEqual(use.machine(key("vm-b"), metric_window(self.clock)).cpu, 7.0)
+
 
 class MachineTest(AzureUseCase):
     """AzureUse.machine."""
@@ -228,6 +251,15 @@ class MachineTest(AzureUseCase):
     def reads(self, *metrics: Json) -> List[Call]:
         """Make the answers that measure one VM with no data disk, with the metrics given."""
         return [*listing("vm-one"), AZURE_CLOUD, machines({"vm-one": metrics}), data_metrics({"vm-one": {}})]
+
+    def test_the_metrics_by_their_own_names(self) -> None:
+        """Azure Monitor refuses a whole call that names one it doesn't have."""
+        of_a_vm = ("Percentage CPU", "Available Memory Bytes", "Network Out Total")
+        of_a_disk = ("Read Operations/Sec", "Write Operations/Sec", "Read Bytes/sec", "Write Bytes/sec")
+        of_the_os_disk = tuple(f"OS Disk {name}" for name in of_a_disk)
+        of_the_temporary_disk = tuple(f"Temp Disk {name}" for name in of_a_disk[:2])
+        self.assertEqual(MACHINE_METRICS, (*of_a_vm, *of_the_os_disk, *of_the_temporary_disk))
+        self.assertEqual(DATA_METRICS, tuple(f"Data Disk {name}" for name in of_a_disk))
 
     def test_a_machine_is_its_busiest_and_tightest_minutes_and_the_hours_it_ran(self) -> None:
         """120 CPU samples are an hour and 30 a quarter of one, 55% at most; 4 GiB left at least.
@@ -258,10 +290,15 @@ class MachineTest(AzureUseCase):
         points = (point(HOUR_ONE, maximum=6e6, count=110), point(HOUR_TWO, maximum=1e6, count=50))
         self.assertEqual(self.machine(*self.reads(metric("Network Out Total", *points))).sent, 2e5)
 
+    def test_one_sample_more_than_an_hours_minutes_is_a_minute_with_two(self) -> None:
+        """61 samples: 2 x 6,000,000 / 60 = 200,000 a second. An hour that doesn't say its number adds nothing."""
+        points = (point(HOUR_ONE, maximum=6e6, count=61), point(HOUR_TWO, maximum=1e6))
+        self.assertEqual(self.machine(*self.reads(metric("Network Out Total", *points))).sent, 2e5)
+
     def test_the_network_isnt_known_without_the_samples_a_minute_holds(self) -> None:
-        """Azure Monitor gave the largest sample, and not how many there were."""
-        points = point(HOUR_ONE, maximum=6e6)
-        self.assertIsNone(self.machine(*self.reads(metric("Network Out Total", points))).sent)
+        """Azure Monitor gave the largest sample, and not how many there were, or the other way round."""
+        for points in (point(HOUR_ONE, maximum=6e6), point(HOUR_ONE, count=60)):
+            self.assertIsNone(self.machine(*self.reads(metric("Network Out Total", points))).sent)
 
     def test_the_memory_of_a_vm_that_started_is_read_by_minutes(self) -> None:
         """Hours of 0, 4.5 and 5 GiB left: the first is the start's. Its minutes of 0, 4.2 and 4 GiB give 4 GiB."""

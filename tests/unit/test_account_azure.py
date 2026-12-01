@@ -249,6 +249,26 @@ class DisksTest(AccountCase):
                 self.assertEqual((found.vm, found.cached, found.held), (None, True, None))
                 self.assertFalse(found.has & {DiskTrait.V2_OFFERED, DiskTrait.PREMIUM_VM})
 
+    def test_a_disk_beside_one_that_is_not_managed_is_found(self) -> None:
+        """Its VM's record lists the other by where it is kept, and the VM takes it along."""
+        row = vm_row("vm-one", [{"lun": 0, "caching": "ReadOnly", "vhd": {}}, attached(3, "data-one", 512)])
+        self.assertEqual(self.disk(data(), vms=[row]).lun, 3)
+        found = self.machine(row, disks=[data()])
+        self.assertEqual(
+            [(disk.id, disk.lun, disk.cached) for disk in found.disks[1:]],
+            [("", 0, True), (disk_id("data-one", GROUP.upper()), 3, False)],
+        )
+        self.assertIn(Feature.PREMIUM, found.has)
+
+    def test_how_fast_a_disks_vm_is_without_its_cache_may_not_be_known(self) -> None:
+        """Its size isn't listed, or doesn't say."""
+        silent = {**vm_size("Standard_D8_v5", 16, 12800, 290_000_000), "capabilities": []}
+        for size in ("Standard_Gone", "Standard_D8_v5"):
+            account = Account({"disks": [data()], "vms": [vm(size=size)]}, skus=[skus(D8S, silent)])
+            (found,) = self.estate(account).disks
+            with self.subTest(size):
+                self.assertEqual((found.vm_iops, found.vm_mbps), (0, 0))
+
     def test_a_cached_disk_says_so(self) -> None:
         """As the VM's record lists it."""
         ref = {**attached(3, "data-one", 512), "caching": "ReadOnly"}
@@ -489,11 +509,16 @@ class MachinesTest(AccountCase):
             ({"security": "TrustedLaunch"}, {Feature.SCSI, Feature.GENERATION_2, Feature.TRUSTED_LAUNCH}),
             ({"osDisk": accelerated}, {Feature.SCSI, Feature.GENERATION_2, Feature.WRITE_ACCELERATOR}),
             (
-                {"dataDisks": [{**attached(3, "data-one", 512), "writeAcceleratorEnabled": True}]},
+                {
+                    "dataDisks": [
+                        attached(2, "data-two", 512),
+                        {**attached(3, "data-one", 512), "writeAcceleratorEnabled": True},
+                    ]
+                },
                 {Feature.SCSI, Feature.GENERATION_2, Feature.WRITE_ACCELERATOR},
             ),
         ):
-            disks = [disk_row(name, 128, "E30", "StandardSSD_LRS") for name in ("data-one", "vm-one-os")]
+            disks = [disk_row(name, 128, "E30", "StandardSSD_LRS") for name in ("data-one", "data-two", "vm-one-os")]
             with self.subTest(changed):
                 self.assertEqual(self.machine(vm(**changed), disks=disks).has, has)
 
@@ -638,6 +663,13 @@ class ScaleSetsTest(AccountCase):
         unknown = self.machines(*rows)["vm-one"]
         self.assertEqual((unknown.group, unknown.fixed, unknown.new), (set_id("flex").lower(), False, False))
         self.assertEqual(unknown.stays, {Stays.MIXED})
+
+    def test_a_flexible_sets_vm_keeps_terms_of_its_own(self) -> None:
+        """Its set says none of them."""
+        for changed, stay in (({"priority": "Spot"}, Stays.SPOT), ({"host": "/hosts/one"}, Stays.HOST)):
+            found = self.machine(vm(scaleSet=set_id("flex"), **changed), sets=[scale_set("flex")])
+            with self.subTest(changed):
+                self.assertEqual(found.stays, {stay})
 
     def test_a_flexible_sets_vm_resized_in_the_window_is_new(self) -> None:
         """Its own size changes apart from the set's."""

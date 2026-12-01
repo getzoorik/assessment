@@ -191,7 +191,7 @@ class AwsTypeTest(unittest.TestCase):
     def test_how_many_volumes_and_interfaces_a_type_takes(self) -> None:
         """What it lists; else 39 on Xen, and on Nitro the 28 less the first interface and the disks of its host."""
         for changes, slots in (
-            ({"max_attachments": 27}, 27),
+            ({"max_attachments": 63}, 63),
             ({"max_attachments": None, "ebs_nvme": "unsupported"}, 39),
             ({"max_attachments": None}, 27),
             ({"max_attachments": None, "store_disks": 2, "store_nvme": "required"}, 25),

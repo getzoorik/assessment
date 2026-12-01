@@ -162,6 +162,12 @@ class CacheTest(unittest.TestCase):
         ):
             self.assertEqual((found.least.cached_iops, found.least.cached_mbps), (20_000, 2000))
 
+    def test_one_cached_disk_is_enough(self) -> None:
+        """The VM's other disk isn't cached."""
+        disks = (*CACHED, MachineDisk("/disks/two", 0, cached=False))
+        found = need(loads=DiskLoad(load(1500, 80), load(500, 30), load(1000, 50)), disks=disks).least
+        self.assertEqual((found.cached_iops, found.cached_mbps), (1300, 65))
+
     def test_a_temporary_disk_that_did_nothing_is_not_needed(self) -> None:
         """A Linux VM's, when its metrics say so."""
         today = vm_type("D8ds", 8, 32, gives={"temp_disk": 307_200}, has=frozenset((Feature.TEMP_DISK,)))
@@ -216,6 +222,7 @@ class MetByTest(unittest.TestCase):
         found = VmNeed("x86", 8, amounts(8, 32), "", frozenset(), frozenset(("1",)))
         self.assertTrue(found.met_by(TODAY))
         self.assertTrue(found.met_by(vm_type("x", 8 - 1e-12, 32)))
+        self.assertTrue(found.met_by(replace(TODAY, zones=frozenset(("1",)))))
 
     def test_each_figure_must_be_held(self) -> None:
         """One less of any of them doesn't do."""

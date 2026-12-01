@@ -112,7 +112,7 @@ class AccountAssessmentTest(CloudTestCase):
 
     def test_a_disk_that_is_saved_on_elsewhere_is_in_no_row(self) -> None:
         """The disk part's pool takes it, so its whole cost is in that saving, however its id is written."""
-        azure = estate(disk("a", P10, EASTUS, has=TO_V2), free("b", P10, EASTUS))
+        azure = estate(disk("A", P10, EASTUS, has=TO_V2), free("b", P10, EASTUS))
         rows = self.assessed([azure_cloud(azure)], taken={"/disks/a", "/DISKS/b"})
         self.assertEqual({row.items for row in rows}, {()})
 

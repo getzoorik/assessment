@@ -27,6 +27,10 @@ class WindowTest(unittest.TestCase):
         add_hour(hours, HOUR_ONE, False, True, 10e6)
         self.assertEqual(hours, {HOUR_ONE: Load(500, 10e6, 200, 10e6)})
 
+    def test_two_loads_add_up_figure_by_figure(self) -> None:
+        """1 + 10, 2 + 20, 3 + 30 and 4 + 40."""
+        self.assertEqual(Load(1, 2, 3, 4).plus(Load(10, 20, 30, 40)), Load(11, 22, 33, 44))
+
     def test_items_are_cut_in_parts_of_at_most_the_size_in_their_order(self) -> None:
         """45 in parts of 20 are 20, 20 and 5; none give no part."""
         items = [f"vm-{number:02}" for number in range(45)]

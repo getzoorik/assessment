@@ -221,6 +221,23 @@ class MachineTest(AwsUseCase):
         self.assertEqual((found.hours, found.cpu, found.memory_left), (1, 10.0, None))
         self.assertEqual(found.memory_note, "memory use not readable: access denied")
 
+    def test_an_instance_cloudwatch_fails_on_is_not_measured(self) -> None:
+        """One of its three series failed."""
+        answered = metric_data([{LATER: 10.0}, {}, {}])
+        results = answered["MetricDataResults"]
+        assert isinstance(results, list)
+        results[0]["StatusCode"] = "InternalError"
+        call = aws_call(machine({LATER: 10.0}, {}, {}).argv[1:-2], answered)
+        with self.assertRaisesRegex(CommandFailed, r"^CloudWatch gave no figures \(InternalError\)$"):
+            self.machine(agents(), call)
+
+    def test_an_instance_of_a_type_that_is_not_listed_has_the_rest_measured(self) -> None:
+        """Its agent says what share of its memory is in use, and nothing says of how much."""
+        listed = instances({**instance(1, "x9.large", []), "LaunchTime": BEFORE})
+        use = self.use(*listed, agents(AGENT), machine({LATER: 10.0}, {}, {}, {LATER: 75.0}))
+        found = use.machine(ONE, metric_window(self.clock))
+        self.assertEqual((found.hours, found.cpu, found.memory_left), (1, 10.0, None))
+
     def test_instances_are_read_25_a_call(self) -> None:
         """26 instances are a call of 25 with 3 series each, and one of 1."""
         ids = [f"i-0{number}" for number in range(100, 126)]

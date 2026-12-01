@@ -193,15 +193,15 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual(saved(found, measured(found, 1800, 60)), [(change, 52.94)])
 
     def test_a_cached_disks_vm_must_do_what_its_host_answers_too(self) -> None:
-        """4,900 x 1.3 = 6,370 IOPS, and the VM does 6,400 without its cache; 111 x 1.3 = 144.3 MB/s, and it does 145.
+        """4,923 x 1.3 = 6,399.9 IOPS, and the VM does 6,400 without its cache; 111 x 1.3 = 144.3 MB/s, and it does 145.
 
-        82.2272 + 3,370 x 0.000007 x 730 = 99.4479, $99.45: $35.72. 82.2272 + 20 x 0.000055 x 730 = 83.0302, $83.03:
+        82.2272 + 3,400 x 0.000007 x 730 = 99.6012, $99.60: $35.57. 82.2272 + 20 x 0.000055 x 730 = 83.0302, $83.03:
         $52.14. 4,924 x 1.3 = 6,401.2 and 112 x 1.3 = 145.6 are more than it does. A disk with no cache asks that of its
         VM today: 5,000 IOPS and 145.6, so 146 MB/s, are 82.2272 + 10.22 + 0.84315 = 93.29035, $93.29: $41.88.
         """
         found = data("db", P30, cached=True)
-        change = "P30 to Premium SSD v2, 6,370 IOPS, 125 MB/s, with host caching off"
-        self.assertEqual(saved(found, measured(found, 4900, 10)), [(change, 35.72)])
+        change = "P30 to Premium SSD v2, 6,400 IOPS, 125 MB/s, with host caching off"
+        self.assertEqual(saved(found, measured(found, 4923, 10)), [(change, 35.57)])
         change = "P30 to Premium SSD v2, 3,000 IOPS, 145 MB/s, with host caching off"
         self.assertEqual(saved(found, measured(found, 10, 111)), [(change, 52.14)])
         self.assertEqual(saved(found, measured(found, 4924, 10)), [])

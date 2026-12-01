@@ -70,8 +70,9 @@ class DiskLoadsTest(unittest.TestCase):
 
     def test_a_disk_that_came_to_the_vm_in_the_window(self) -> None:
         """What it did before isn't in the VM's hours. A scale set's VM comes with disks of its own."""
+        for name in ("data", "Data"):
+            self.assertIsNone(load_of(known=(KNOWN[0], disk(name, P10, EASTUS, new=True))))
         known = (KNOWN[0], disk("data", P10, EASTUS, new=True))
-        self.assertIsNone(load_of(known=known))
         self.assertIsNotNone(load_of(machine(disks=(OS, DATA), group="/sets/one"), known=known))
 
     def test_a_cached_disk_that_did_more_than_it_can_alone(self) -> None:
@@ -86,6 +87,13 @@ class DiskLoadsTest(unittest.TestCase):
             assert found is not None
             with self.subTest(busy):
                 self.assertIs(found.cached is UNKNOWN, relies)
+
+    def test_a_cached_disk_is_found_however_its_id_is_written(self) -> None:
+        """The VM's record writes it in capitals, and the disk's own does not."""
+        vm = machine(disks=(MachineDisk("/disks/OS", OS_DISK, cached=True),))
+        found = load_of(vm, {"OS": OS_HOURS})
+        assert found is not None
+        self.assertEqual(found.cached, Load(300, 10, 0, 0))
 
     def test_a_standard_hdd_bursts_no_higher_than_it_says(self) -> None:
         """500 IOPS and 60 MB/s are its own."""
