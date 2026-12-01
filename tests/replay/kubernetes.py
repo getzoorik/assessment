@@ -29,6 +29,7 @@ from tests.replay.clusters import (
     owner,
     pod,
     small_objects,
+    status,
     top,
     volume,
 )
@@ -373,6 +374,48 @@ def quiet_hours() -> Cluster:
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
 
 
+def own_steps() -> Cluster:
+    """Make a System pool of one machine that only critical add-ons tolerate, and a pool apps of nine, a pod on each.
+
+    Each pod asks 3000m and 2 GiB and peaks at 2700m and 1000 MiB. Both of old's have crashed for three hours, 40 times
+    each. nightly's is a CronJob's. api runs 5, and its autoscaler, which Helm installed, has a minimum of 5. web is 1.
+    """
+    scaled = autoscaler("shop", "api", labels={"app.kubernetes.io/managed-by": "Helm"})
+    scaled["spec"]["minReplicas"] = 5
+    critical = [{"key": "CriticalAddonsOnly", "value": "true", "effect": "NoSchedule"}]
+    copies = {"old": 2, "nightly": 1, "api": 5, "web": 1}
+    names = [(app, f"{app}-{number}") for app in copies for number in range(1, copies[app] + 1)]
+    crashing = {"started": "2026-01-05T06:30:00Z", "statuses": [status("app", "CrashLoopBackOff", 40)]}
+    controllers = {app: owner("ReplicaSet", f"{app}-7b9c8d6f5") for app in copies}
+    controllers["nightly"] = owner("Job", "nightly-29459640")
+    pods = [
+        pod(
+            "shop",
+            name,
+            f"apps-{number}",
+            [container("app", {"cpu": "3", "memory": "2Gi"})],
+            labels={"app": app},
+            owners=[controllers[app]],
+            **(crashing if app == "old" else {}),
+        )
+        for number, (app, name) in enumerate(names, 1)
+    ]
+    objects: Dict[str, List[Json]] = {
+        "nodes": [aks_node("system-1", taints=critical), *(aks_node(f"apps-{n}", "apps") for n in range(1, 10))],
+        "pods": pods,
+        "replicasets": [
+            owned("shop", controllers[app]["name"], [owner("Deployment", app)]) for app in ("old", "api", "web")
+        ],
+        "jobs": [owned("shop", controllers["nightly"]["name"], [owner("CronJob", "nightly")])],
+        "persistentvolumeclaims": [],
+        "persistentvolumes": [],
+        "csinodes": [],
+        "limitranges": [],
+        "horizontalpodautoscalers": [scaled],
+    }
+    return Cluster(objects, (top(*(f"shop  {name}  app  2700m  1000Mi" for _, name in names)),))
+
+
 def with_disks() -> Cluster:
     """Make a System pool of four machines, with a db pod that has a disk on two of them and a web pod on the others.
 
@@ -508,6 +551,17 @@ def aks_quiet_hours_not_counted() -> KubernetesScenario:
     calls = d4s_reads("cluster-quiet", quiet_hours(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
     prices = (machine_prices(D4S_ITEMS[0]), AZURE_PRICES)
     return azure_scenario("aks-quiet-hours-not-counted", with_answers(calls, OS_DISKS_REFUSED, PLAN_REFUSED), prices)
+
+
+def aks_own_steps() -> KubernetesScenario:
+    """Read the cluster with the customer's own steps with kubectl: $1,660 a month to $1,494, then $1,260.
+
+    A machine is 146 + 20 = $166 with its P10. After step 1 each pod asks 2970m and 1100 MiB, so one fits a machine. In
+    one big pool the System machine, whose taint is its pool's, takes one of the nine, so apps needs eight machines: a
+    saving of $166. Two of the nine move to spot, at 730 x 0.04 + 20 = 49.20 each: 98 + 7 x 166 is $1,260. Without old's
+    two pods the cluster has seven machines, two of them on spot: 98 + 5 x 166 is $928, so the customer saves $332.
+    """
+    return azure_scenario("aks-own-steps", d4s_reads("cluster-steps", own_steps(), None), D4S_PRICES)
 
 
 def aks_volumes_not_read() -> KubernetesScenario:
@@ -965,6 +1019,7 @@ SCENARIOS = (
     aks_public(),
     aks_quiet_hours(),
     aks_quiet_hours_not_counted(),
+    aks_own_steps(),
     aks_volumes_not_read(),
     aks_private(),
     aks_authorized_ranges(),

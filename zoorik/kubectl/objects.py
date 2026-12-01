@@ -8,9 +8,11 @@ never read.
 
 import string
 from dataclasses import dataclass, replace
+from datetime import datetime
 from fractions import Fraction
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from zoorik.cloud.cli import utc_time
 from zoorik.cloud.fields import Record
 from zoorik.errors import UnexpectedResponse
 from zoorik.kubectl.quantity import quantity, resources
@@ -190,6 +192,8 @@ AFFINITY_TERM = Fields(
         )
     }
 )
+# Of a container's status, how often it has restarted, and why it waits to run; what it said when it ended is not kept.
+STATUSES = Each(Fields({"restartCount": WHOLE, "state": Fields({"waiting": Fields({"reason": WHOLE})})}))
 NODE = Fields(
     {
         "metadata": Fields({"name": WHOLE, "labels": WHOLE}),
@@ -230,7 +234,9 @@ POD = Fields(
                 "resourceClaims": Each(Fields({})),
             }
         ),
-        "status": Fields({"phase": WHOLE}),
+        "status": Fields(
+            {"phase": WHOLE, "startTime": WHOLE, "containerStatuses": STATUSES, "initContainerStatuses": STATUSES}
+        ),
     }
 )
 OWNED = Fields({"metadata": Fields({"name": WHOLE, "namespace": WHOLE, "ownerReferences": OWNERS})})
@@ -574,8 +580,16 @@ class SpreadConstraint:
 
 
 @dataclass(frozen=True)
+class Waiting:
+    """A container or init container that waits to run: Kubernetes' word for why, and how often it has restarted."""
+
+    reason: str
+    restarts: int
+
+
+@dataclass(frozen=True)
 class Pod:
-    """A pod that has not ended: where it runs, what it asks for, and what limits where it may run."""
+    """A pod that has not ended: where it runs, what it asks for, what limits where it may run, and how it does."""
 
     namespace: str
     name: str
@@ -602,6 +616,9 @@ class Pod:
     claims: Tuple[str, ...]
     # It claims a device, such as a GPU, by a resource claim.
     device_claims: bool
+    # When its node took it on, in UTC; None for a pod no node has.
+    started: Optional[datetime]
+    waiting: Tuple[Waiting, ...]
 
     @property
     def static(self) -> bool:
@@ -858,9 +875,18 @@ def _claim(record: Record, pod: str) -> str:
     return f"{pod}-{record.text('name')}" if claim is None else claim.text("claimName")
 
 
+def _waiting(status: Optional[Record]) -> Iterator[Waiting]:
+    """Read the containers and init containers of a pod that wait to run."""
+    for each in (*_records(status, "initContainerStatuses"), *_records(status, "containerStatuses")):
+        state = each.optional_record("state")
+        waits = None if state is None else state.optional_record("waiting")
+        if waits is not None:
+            yield Waiting(_text(waits, "reason"), each.integer("restartCount"))
+
+
 def read_pod(record: Record) -> Pod:
     """Read one pod, as slim kept it."""
-    metadata, spec = record.record("metadata"), record.record("spec")
+    metadata, spec, status = record.record("metadata"), record.record("spec"), record.optional_record("status")
     affinity = spec.optional_record("affinity")
     node_affinity = None if affinity is None else affinity.optional_record("nodeAffinity")
     pod_lists = spec.optional_record("resources")
@@ -891,6 +917,8 @@ def read_pod(record: Record) -> Pod:
         spread=tuple(_spread(item) for item in _records(spec, "topologySpreadConstraints")),
         claims=tuple(_claim(item, metadata.text("name")) for item in _records(spec, "volumes")),
         device_claims=bool(_records(spec, "resourceClaims")),
+        started=utc_time(_text(status, "startTime")),
+        waiting=tuple(_waiting(status)),
     )
 
 

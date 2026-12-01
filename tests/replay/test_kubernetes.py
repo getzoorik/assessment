@@ -276,6 +276,17 @@ class QuietHoursTest(unittest.TestCase):
         self.assertEqual([(line.capacity, line.quiet) for line in cluster.lines], [("regular", 3), ("regular", 1)])
 
 
+class OwnStepsTest(unittest.TestCase):
+    """What the customer saves with steps of their own, on a cluster read with kubectl."""
+
+    def test_the_customers_steps_take_the_cluster_from_1260_to_928(self) -> None:
+        """Without old's two pods: 98 for two machines on spot, and 5 x 166 for the others. It asked 2 x 2970m."""
+        cluster = only_cluster("aks-own-steps")
+        self.assertEqual((cluster.today, cluster.after), (1660, 1260))
+        rows = [(row.row, [(item.name, item.change, item.dollars) for item in row.items]) for row in cluster.manual]
+        self.assertEqual(rows, [("broken pods", [("old", "2 pods in CrashLoopBackOff", 332)])])
+
+
 class PartOneTest(unittest.TestCase):
     """The rows the steps count in, on the clusters of the scenarios."""
 

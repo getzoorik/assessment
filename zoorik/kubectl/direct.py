@@ -99,7 +99,8 @@ class DirectKubeApi:
             raise failure(checked.stderr)
         items: Dict[str, List[Json]] = {kind.name: self._list(kind) for kind in KINDS}
         optional = {kind.name: self._list_or_reason(kind) for kind in OPTIONAL_KINDS}
-        return snapshot(items, optional, self._usage(window))
+        read_at = self._clock.now().replace(tzinfo=None)
+        return snapshot(items, optional, self._usage(window), read_at)
 
     def _convert(self) -> None:
         """Make the kubeconfig sign in through kubelogin with the Azure CLI's sign-in."""

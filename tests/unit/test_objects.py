@@ -1,7 +1,9 @@
 """The allowlist: what is kept of each kind, the jq filter generated from it, and the typed objects read from it."""
 
+import json
 import unittest
 from dataclasses import replace
+from datetime import datetime
 from fractions import Fraction
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -10,9 +12,11 @@ from tests.replay.clusters import (
     CONTROLLER,
     DEFAULT_TOLERATIONS,
     LINUX_ONLY,
+    READ_AT,
     SMALL,
     SPREAD,
     SPREAD_PREFERRED,
+    STARTED,
     WEB_LABELS,
     autoscaler,
     container,
@@ -20,6 +24,7 @@ from tests.replay.clusters import (
     node,
     owner,
     pod,
+    status,
     volume,
     writer,
 )
@@ -65,6 +70,7 @@ from zoorik.kubectl.objects import (
     SpreadConstraint,
     Taint,
     Toleration,
+    Waiting,
     Writer,
     jq,
     jq_filter,
@@ -101,7 +107,7 @@ def read_small() -> Snapshot:
         kind.name: slim_page(page(kind.list_kind, list(SMALL.objects[kind.name])), kind).items
         for kind in (*KINDS, *OPTIONAL_KINDS)
     }
-    return snapshot({kind.name: kept[kind.name] for kind in KINDS}, kept, NO_USAGE)
+    return snapshot({kind.name: kept[kind.name] for kind in KINDS}, kept, NO_USAGE, READ_AT)
 
 
 def pods_by_name(read: Snapshot) -> Dict[str, Pod]:
@@ -161,7 +167,11 @@ class SlimTest(unittest.TestCase):
                     "topologySpreadConstraints": [SPREAD, SPREAD_PREFERRED],
                     "volumes": [],
                 },
-                "status": {"phase": "Running"},
+                "status": {
+                    "phase": "Running",
+                    "startTime": STARTED,
+                    "containerStatuses": [{"restartCount": 0, "state": {}}, {"restartCount": 0, "state": {}}],
+                },
             },
         )
 
@@ -344,9 +354,9 @@ class ReadTest(unittest.TestCase):
             {"status": {"nodeInfo": {}}},
             {"status": {"capacity": None}},
         ]
-        for status in cases:
-            with self.subTest(status=status):
-                self.assertEqual(without(status), Node("node-one", {}, (), None, {}, {}, None))
+        for given in cases:
+            with self.subTest(status=given):
+                self.assertEqual(without(given), Node("node-one", {}, (), None, {}, {}, None))
         version = without({"status": {"nodeInfo": {"kubeletVersion": "v1.30.4"}}})
         self.assertEqual(version, Node("node-one", {}, (), None, {}, {}, "v1.30.4"))
 
@@ -379,12 +389,39 @@ class ReadTest(unittest.TestCase):
         )
         kept = slim_page(page("PodList", [two_owners]), PODS).items
         read = snapshot(
-            {**{kind.name: [] for kind in KINDS}, "pods": kept}, {kind.name: [] for kind in OPTIONAL_KINDS}, NO_USAGE
+            {**{kind.name: [] for kind in KINDS}, "pods": kept},
+            {kind.name: [] for kind in OPTIONAL_KINDS},
+            NO_USAGE,
+            READ_AT,
         )
         self.assertEqual(read.pods[0].controller, OwnerRef("ReplicaSet", "batch-7c9d8b"))
         self.assertEqual(self.pods["web-6d4b75cb6d-abcde"].controller, OwnerRef("ReplicaSet", "web-6d4b75cb6d"))
         self.assertIsNone(self.pods["step-one"].controller)
         self.assertIsNone(self.pods["debug"].controller)
+
+    def test_how_a_pod_does_is_read(self) -> None:
+        """When its node took it on, and which of its containers wait to run, why, and after how many restarts."""
+        statuses = [status("app", "CrashLoopBackOff", 16), status("proxy", "ImagePullBackOff"), status("agent")]
+        inits = [status("setup", "PodInitializing")]
+        raw = pod("shop", "web-0", "node-one", [container("app")], statuses=statuses)
+        raw["status"]["initContainerStatuses"] = inits
+        kept = slim(raw, POD, "pod")
+        self.assertNotIn("private", json.dumps(kept["status"]))
+        read = read_pod(Record(kept, "pod"))
+        self.assertEqual(read.started, datetime(2026, 1, 1))
+        self.assertEqual(
+            read.waiting,
+            (Waiting("PodInitializing", 0), Waiting("CrashLoopBackOff", 16), Waiting("ImagePullBackOff", 0)),
+        )
+
+    def test_a_pod_no_node_has_says_nothing_of_how_it_does(self) -> None:
+        """No time and no container's status; nor does one whose time, state or reason the API server left out."""
+        waiting = self.pods["web-6d4b75cb6d-fghij"]
+        self.assertEqual((waiting.started, waiting.waiting), (None, ()))
+        raw = pod("shop", "web-0", "node-one", [container("app")], started="5 Jan 2026")
+        raw["status"]["containerStatuses"] = [{"restartCount": 1}, {"restartCount": 2, "state": {"waiting": {}}}]
+        read = read_pod(Record(slim(raw, POD, "pod"), "pod"))
+        self.assertEqual((read.started, read.waiting), (None, (Waiting("", 2),)))
 
     def test_a_pod_owned_by_a_node_is_static(self) -> None:
         """Only the pod whose controller is a Node is static."""

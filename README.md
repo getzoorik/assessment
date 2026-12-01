@@ -62,7 +62,7 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
 
 In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges and HorizontalPodAutoscalers. It keeps only these fields:
 - **nodes:** name, labels, provider id, taints, capacity, allocatable and kubelet version;
-- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), whether it has a device claim, the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
+- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), whether it has a device claim, the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Also when its machine took the pod on and, of each container and init container, how often it has restarted and, when it waits to run, the reason's name. Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
 - **ReplicaSets and Jobs:** name, namespace and controller;
 - **volume claims and volumes:** names, the claim's namespace and volume, the volume's id, zone and region labels, node affinity, CSI driver and disk type;
 - **CSINodes:** each node's CSI drivers and their attach limits;
@@ -117,7 +117,7 @@ Apart from the two steps below, the assessment only reads, and it writes only th
 
 ### One short-lived pod, only in AKS clusters read through command invoke
 
-An AKS cluster whose API server is private, or limited to authorized IP ranges, is read through `az aks command invoke`, one call per cluster. Azure starts a short-lived pod of its own in the cluster's `aks-command` namespace. The reads and the usage samples run in that pod, and the pod sends back only the fields above and each container's peak, compressed. Azure's CLI stops waiting after 5 minutes, so the run then reads the command's result until it ends.
+An AKS cluster whose API server is private, or limited to authorized IP ranges, is read through `az aks command invoke`, one call per cluster. Azure starts a short-lived pod of its own in the cluster's `aks-command` namespace. The reads and the usage samples run in that pod, and the pod sends back only the fields above, the cluster's time and each container's peak, compressed. Azure's CLI stops waiting after 5 minutes, so the run then reads the command's result until it ends.
 
 - Azure documents this pod as requesting 200m CPU and 500 MiB of memory. The report leaves it out.
 - Azure records each call in the activity log.
@@ -343,6 +343,15 @@ Only Linux machines are priced. A machine whose labels don't give its type, or t
 **Usage:**
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
 - Without metrics-server there is no usage. The cluster's pods then keep today's requests, and the report says why.
+
+### What you can change on a cluster yourself
+
+No step above changes these. Each is its own row, at list prices over 730 hours a month.
+
+**Broken pods.** An app whose every pod is broken does no work, so you can delete it or scale it to 0. The report states the assumption beside the figure: the broken apps aren't needed.
+- A pod is broken when its machine took it on an hour or more ago, and one of its containers or init containers crashes again and again, or can't start. It crashes when it waits in CrashLoopBackOff and has restarted at least once for every ten minutes since then. It can't start when it has never run, and waits in ImagePullBackOff, ErrImagePull, InvalidImageName, ErrImageNeverPull, CreateContainerConfigError or CreateContainerError.
+- An app is broken when every pod of it that the run read is, so one that is broken in part isn't counted. Neither are the platform's own pods (those of `kube-system`, of the clouds' add-ons, and with the label `addonmanager.kubernetes.io/mode`) and static pods.
+- The broken apps leave the cluster as steps 1 to 6 leave it, and it is packed and searched again (steps 3 and 4). A machine with a GPU goes when only they were on it, unless it has no price or is of an AKS System pool. The saving is what the cluster costs after step 10 with them, less what it costs after step 10 without them.
 
 ### Disks
 

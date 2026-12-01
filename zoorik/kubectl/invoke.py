@@ -1,17 +1,19 @@
 """The command-invoke read: one az aks command invoke per cluster, every kind and the window's peaks in one answer.
 
 The script runs inside the cluster. It lists each kind through the jq filter generated from the allowlist, takes the
-window's kubectl top samples and reduces them there to one table of each container's peak, so the answer holds one
-table whatever the window. Everything goes back through gzip and base64.
+cluster's time, then the window's kubectl top samples and reduces them there to one table of each container's peak, so
+the answer holds one table whatever the window. Everything goes back through gzip and base64.
 """
 
 import base64
 import dataclasses
 import gzip
 import zlib
+from datetime import datetime
 from typing import Dict, List, Optional, Union
 
 from zoorik.cloud.azure import AksCluster, AzureCli
+from zoorik.cloud.cli import utc_time
 from zoorik.cloud.fields import parse_json
 from zoorik.errors import AssessmentError, ClusterUnreadable, UnexpectedResponse
 from zoorik.kubectl.api import PAGE_SIZE, REQUEST_TIMEOUT, REQUEST_TIMEOUT_SECONDS, Snapshot, snapshot
@@ -27,7 +29,10 @@ TOO_LARGE = "its inventory is larger than command invoke can return (512 KB)"
 MARK = "@@"
 BEGIN = f"{MARK}begin"
 END = f"{MARK}end"
+NOW = "now"
 USAGE = "usage"
+# Writes the time as the cluster's objects have it.
+DATE = "date -u +%Y-%m-%dT%H:%M:%SZ"
 # Runs a command as one section: its name, then what it printed, or ! and the start of its error when it failed.
 SECTION = (
     r's(){ echo "@@$1"; shift; if "$@" >"$d/o" 2>"$d/e"; then cat "$d/o"; '
@@ -66,7 +71,7 @@ def script(window: SampleWindow) -> str:
     sections = [
         f"s {kind.name} g {kind.versioned} '{jq_filter(kind)}' {kind.option}" for kind in (*KINDS, *OPTIONAL_KINDS)
     ]
-    body = "; ".join([*sections, f"s {USAGE} t"])
+    body = "; ".join([*sections, f"s {NOW} {DATE}", f"s {USAGE} t"])
     return "; ".join(
         [
             "d=$(mktemp -d) || exit 1",
@@ -134,6 +139,14 @@ def items_or_reason(kind: Kind, text: str) -> Union[List[Json], str]:
         return str(error)
 
 
+def time_section(text: str) -> datetime:
+    """Read the now section: the cluster's time, in UTC."""
+    moment = utc_time(text)
+    if moment is None:
+        raise UnexpectedResponse(f"unexpected answer: command invoke's {NOW} section is not a time")
+    return moment
+
+
 def usage_section(text: str) -> Usage:
     """Read the usage section: the window's peaks, outside the command-invoke pod's namespace, or why there are none."""
     if text.startswith("!"):
@@ -160,5 +173,6 @@ class InvokeKubeApi:
         sections = sections_of(logs)
         items = {kind.name: kind_items(kind, section(sections, kind.name)) for kind in KINDS}
         optional = {kind.name: items_or_reason(kind, section(sections, kind.name)) for kind in OPTIONAL_KINDS}
-        read = snapshot(items, optional, usage_section(section(sections, USAGE)))
+        usage, read_at = usage_section(section(sections, USAGE)), time_section(section(sections, NOW))
+        read = snapshot(items, optional, usage, read_at)
         return dataclasses.replace(read, pods=tuple(pod for pod in read.pods if pod.namespace != INVOKE_NAMESPACE))

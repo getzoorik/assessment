@@ -10,12 +10,14 @@ import gzip
 import hashlib
 import json
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Dict, List, Mapping, Optional, Sequence, Union
 
 from tests.replay.recording import Call
 from tests.replay.redact import narrow_pod_items
-from tests.replay.scenarios import az_call, call
+from tests.replay.scenarios import FACTS, az_call, call
 from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster
+from zoorik.cloud.cli import utc_text
 from zoorik.cloud.fields import Record
 from zoorik.kubectl.api import PAGE_SIZE, Scaling, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
@@ -34,6 +36,11 @@ from zoorik.kubectl.objects import (
 )
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, MEBIBYTE, SampleWindow, Usage, peaks, top_table
 
+# When the kinds of a made-up cluster had been listed: no list takes any time of the run's clock.
+READ_AT = FACTS.started.replace(tzinfo=None)
+NOW = utc_text(READ_AT)
+# Since when the pods run.
+STARTED = "2026-01-01T00:00:00Z"
 KUBECONFIG = "<temp>/kube/one.yaml"
 TOP = ("top", "pods", "-A", "--containers", "--no-headers")
 # The cluster a command invoke reads: private, so the run reads it through command invoke.
@@ -129,8 +136,24 @@ def container(name: str, requests: Optional[Json] = None, limits: Optional[Json]
     return record
 
 
+def status(name: str, waits: str = "", restarts: int = 0) -> Json:
+    """Make a container's status: it runs, or waits to for a reason, with fields the run never reads."""
+    waiting = {"waiting": {"reason": waits, "message": "private-message"}}
+    return {
+        "name": name,
+        "image": f"registry.example.test/private/{name}:1",
+        "ready": not waits,
+        "restartCount": restarts,
+        "state": waiting if waits else {"running": {"startedAt": STARTED}},
+        "lastState": {"terminated": {"exitCode": 1, "message": "private-message"}} if restarts else {},
+    }
+
+
 def pod(namespace: str, name: str, nodename: Optional[str], containers: Sequence[Json], **changes: Json) -> Json:
-    """Make a pod as the API server gives it, with changes to its metadata, spec and status given by key."""
+    """Make a pod as the API server gives it, with changes to its metadata, spec and status given by key.
+
+    Its containers run since STARTED, unless it is on no node.
+    """
     metadata: Dict[str, Json] = {
         "name": name,
         "namespace": namespace,
@@ -151,8 +174,13 @@ def pod(namespace: str, name: str, nodename: Optional[str], containers: Sequence
     if nodename is not None:
         spec["nodeName"] = nodename
     spec.update(changes.pop("spec", {}))
-    status = {"phase": changes.pop("phase", "Running"), "podIP": "10.244.0.12", "hostIP": "10.224.0.4"}
-    return {"metadata": metadata, "spec": spec, "status": status, **changes}
+    found: Dict[str, Json] = {"phase": changes.pop("phase", "Running")}
+    if nodename is not None:
+        found.update(podIP="10.244.0.12", hostIP="10.224.0.4", startTime=changes.pop("started", STARTED))
+        found["containerStatuses"] = changes.pop("statuses", [status(each["name"]) for each in containers])
+        if "initContainers" in spec:
+            found["initContainerStatuses"] = [status(each["name"]) for each in spec["initContainers"]]
+    return {"metadata": metadata, "spec": spec, "status": found, **changes}
 
 
 def owned(namespace: str, name: str, owners: Optional[List[Json]]) -> Json:
@@ -580,7 +608,7 @@ def kept_snapshot(cluster: Cluster, usage: Usage) -> Snapshot:
     """Give the snapshot both read methods make of cluster's kept items, with usage."""
     items = {kind.name: kept(kind, cluster.objects[kind.name]) for kind in KINDS}
     optional = {kind.name: kept(kind, cluster.objects[kind.name]) for kind in OPTIONAL_KINDS}
-    return snapshot(items, optional, usage)
+    return snapshot(items, optional, usage, READ_AT)
 
 
 def without(read: Snapshot, kind: Kind, reason: str) -> Snapshot:
@@ -606,13 +634,13 @@ def peak_table(samples: Sequence[Sample]) -> str:
 
 
 def invoke_text(cluster: Cluster, failures: Optional[Mapping[str, str]] = None) -> str:
-    """Give the sections the script prints before gzip: each kind's kept items, or ! and its error, then the usage."""
+    """Give the sections the script prints before gzip: each kind's kept items or its error, the time and the usage."""
     failed = failures or {}
     lines: List[str] = []
     for kind in (*KINDS, *OPTIONAL_KINDS):
         items = json.dumps(kept(kind, cluster.objects[kind.name]), separators=(",", ":"))
         lines += [f"@@{kind.name}", "!" + failed[kind.name] if kind.name in failed else items]
-    return "\n".join([*lines, "@@usage", peak_table(cluster.samples)]) + "\n"
+    return "\n".join([*lines, "@@now", NOW, "@@usage", peak_table(cluster.samples)]) + "\n"
 
 
 def invoke_logs(text: str) -> str:
@@ -807,6 +835,8 @@ def large_cluster() -> Cluster:
         for index, (namespace, app, stateful) in enumerate(apps)
         for replica in range(REPLICAS)
     ]
+    for index, item in enumerate(pods):
+        item["status"]["startTime"] = utc_text(READ_AT - timedelta(seconds=1013 * index))
     deployments = [(namespace, app) for namespace, app, stateful in apps if not stateful]
     stateful_sets = [(namespace, app) for namespace, app, stateful in apps if stateful]
     tier = {"csi": {"driver": "disk.csi.azure.com", "volumeAttributes": {"skuName": "Premium_LRS"}}}

@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Dict, List, Mapping, Sequence, Tuple, Union
 
 from tests.replay.clusters import (
+    READ_AT,
     SAMPLES,
     SMALL,
     claim,
@@ -41,7 +42,7 @@ def read(objects: Mapping[str, Sequence[Json]], samples: Sequence[str], changes:
         kind.name: kept(kind, objects[kind.name]) for kind in OPTIONAL_KINDS
     }
     optional.update(changes)
-    return snapshot(items, optional, usage_of([top_table(sample) for sample in samples], None))
+    return snapshot(items, optional, usage_of([top_table(sample) for sample in samples], None), READ_AT)
 
 
 def steps(cluster: Snapshot) -> List[StepResult]:

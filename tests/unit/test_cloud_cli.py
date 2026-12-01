@@ -8,7 +8,7 @@ from tests.replay.scenarios import call
 from tests.unit.clis import CloudTestCase, answer, aws, az, failing
 from zoorik.cloud.aws import AWS, NOT_DELIVERED
 from zoorik.cloud.azure import AZURE
-from zoorik.cloud.cli import THROTTLE_WAITS, CloudCli, kubeconfig_file, summary, utc_text
+from zoorik.cloud.cli import THROTTLE_WAITS, CloudCli, kubeconfig_file, summary, utc_text, utc_time
 from zoorik.errors import AccessDenied, CommandFailed, NotSignedIn, Throttled, UnexpectedResponse
 
 THROTTLED = "ERROR: (TooManyRequests) The request is being throttled."
@@ -141,7 +141,7 @@ class WindowsArgumentsTest(CloudTestCase):
 
 
 class HelpersTest(CloudTestCase):
-    """summary, utc_text and kubeconfig_file."""
+    """summary, utc_text, utc_time and kubeconfig_file."""
 
     def test_summary_is_one_short_line(self) -> None:
         """An empty error is unknown, and a long first line is shortened to 100 characters."""
@@ -151,6 +151,16 @@ class HelpersTest(CloudTestCase):
     def test_times_are_written_as_the_apis_take_them(self) -> None:
         """A UTC time is written to the second, with a Z."""
         self.assertEqual(utc_text(datetime(2026, 1, 5, 9, 30, 15, 999, tzinfo=timezone.utc)), "2026-01-05T09:30:15Z")
+
+    def test_times_are_read_to_the_second(self) -> None:
+        """Whatever the API writes after it; a text that gives its zone before then is no time."""
+        moment = datetime(2026, 1, 5, 9, 30, 15)
+        for text in ("2026-01-05T09:30:15Z", "2026-01-05T09:30:15.678+00:00", "2026-01-05T09:30:15"):
+            with self.subTest(text):
+                self.assertEqual(utc_time(text), moment)
+        for text in ("", "5 Jan 2026", "2026-01-05T09:30Z", "2026-01-05T09:30+01", "2026-01-05T09Z"):
+            with self.subTest(text):
+                self.assertIsNone(utc_time(text))
 
     def test_a_kubeconfig_name_is_the_same_on_every_run(self) -> None:
         """The same cluster gets the same file in the kube folder; another cluster gets another file."""

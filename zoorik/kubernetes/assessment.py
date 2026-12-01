@@ -47,6 +47,7 @@ from zoorik.kubernetes.one_pool import one_pool
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, Step, line_months
 from zoorik.kubernetes.steps.bare_pods import BarePods
+from zoorik.kubernetes.steps.broken_apps import BrokenApps, broken_apps
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Planned, plans
 from zoorik.kubernetes.steps.gp3_disks import Gp3Disks
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
@@ -487,7 +488,7 @@ def assess(
     tail: List[Step] = [fewer_copies, Autoscalers(held), Gp3Disks(), Spot()]
     fleet, first_steps = first.run(today)
     after, last_steps = Pipeline(tail).run(fleet)
-    own_steps: List[ManualStep] = []
+    own_steps: List[ManualStep] = [BrokenApps(broken_apps(snapshot), again)]
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)

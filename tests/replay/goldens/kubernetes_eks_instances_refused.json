@@ -73,7 +73,15 @@
       "today": 1
      }
     ],
-    "manual": [],
+    "manual": [
+     {
+      "assumption": "the broken apps aren't needed",
+      "items": [],
+      "row": "broken pods",
+      "todo": "Delete each broken app or scale it to 0.",
+      "unread": []
+     }
+    ],
     "not_machines": 1,
     "steps": [
      {

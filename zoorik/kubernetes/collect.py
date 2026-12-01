@@ -15,6 +15,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.azure import node_subscription
 from zoorik.cloud.keys import AWS
+from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import CsiNode, Node, OwnerRef, PersistentVolume
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
@@ -95,6 +96,9 @@ LOCAL_VOLUME = "its volume is bound to its node"
 VOLUME_UNKNOWN = "its volume claim is not bound to a volume the run read"
 NAMESPACES_BY_LABEL = "its required affinity selects namespaces by label"
 DEVICE_CLAIM = "its device claim is bound to its node"
+
+# The controller of each ReplicaSet and Job, by its kind, namespace and name.
+Owners = Mapping[Tuple[str, str, str], OwnerRef]
 
 
 @dataclass(frozen=True)
@@ -289,7 +293,12 @@ def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Mac
     return tuple(by_name), tuple(pools[pool] for pool in sorted(pools))
 
 
-def workload_of(pod: ApiPod, owners: Mapping[Tuple[str, str, str], OwnerRef]) -> Workload:
+def owners_of(snapshot: Snapshot) -> Owners:
+    """Give the controller of each ReplicaSet and Job that has one."""
+    return {(owned.kind, owned.namespace, owned.name): owned.controller for owned in snapshot.owners}
+
+
+def workload_of(pod: ApiPod, owners: Owners) -> Workload:
     """Give the pod's workload: the controller above its ReplicaSet or Job, else its own controller, else itself."""
     controller = pod.controller
     if controller is None or pod.static:
@@ -347,7 +356,7 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
     snapshot = read.snapshot
     machines, pools = machines_and_pools(cluster, read)
     by_name = {machine.name: machine for machine in machines}
-    owners = {(owned.kind, owned.namespace, owned.name): owned.controller for owned in snapshot.owners}
+    owners = owners_of(snapshot)
     claims = {(claim.namespace, claim.name): claim.volume_name for claim in snapshot.storage.claims}
     volumes = {volume.name: volume for volume in snapshot.storage.volumes}
     pods: List[Pod] = []
