@@ -385,9 +385,26 @@ class PartOneTest(unittest.TestCase):
         self.assertEqual(part_one(KubernetesResult((), (), (), {})), ())
 
 
+class ManualTest(unittest.TestCase):
+    """What the customer can save with steps of their own, over every cluster."""
+
+    def test_a_row_is_one_over_every_cluster(self) -> None:
+        """$146 and $73 of broken pods are one row of $219, and what both clusters lack is named once."""
+        place = Place(AZURE, "sub-one", REGION, "cluster-one", "shop")
+        rows = [
+            Saving("broken pods", "", "Delete them.", (Item(Kind.WORKLOAD, name, place, "", dollars),), ("not read",))
+            for name, dollars in (("a", 73), ("b", 146))
+        ]
+        result = KubernetesResult(tuple(replace(cluster_result(CLUSTER), manual=(row,)) for row in rows), (), (), {})
+        self.assertEqual(
+            result.manual,
+            (Saving("broken pods", "", "Delete them.", (*rows[1].items, *rows[0].items), ("not read",)),),
+        )
+
+
 def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
     """Give what the part found on a cluster that went through steps, and nothing else of it."""
-    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None, ())
+    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None, (), ())
 
 
 class LineResultsTest(unittest.TestCase):

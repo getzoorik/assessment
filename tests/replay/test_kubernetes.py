@@ -3,7 +3,7 @@
 import dataclasses
 import tempfile
 import unittest
-from typing import Dict, List
+from typing import Dict, List, Sequence, Tuple
 
 from tests.replay import golden
 from tests.replay.clusters import claim, container, owner, pod
@@ -49,6 +49,7 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
+from zoorik.savings import Kind
 from zoorik.system.process import Completed
 
 PART = "Kubernetes"
@@ -88,9 +89,19 @@ def run(scenario: KubernetesScenario) -> Outcome:
     document: Dict[str, object] = {
         "console": fake.console.lines.get(PART, []),
         "started": started.note(),
-        "result": {**dataclasses.asdict(result), "today": result.today, "after": result.after, "saving": result.saving},
+        "result": {
+            **dataclasses.asdict(result, dict_factory=plain),
+            "today": result.today,
+            "after": result.after,
+            "saving": result.saving,
+        },
     }
     return Outcome(result, document, [*runner.unused(), *http.unused()])
+
+
+def plain(fields: Sequence[Tuple[str, object]]) -> Dict[str, object]:
+    """Give a value's fields as JSON takes them: a kind of name by the prefix its hash takes."""
+    return {name: value.value if isinstance(value, Kind) else value for name, value in fields}
 
 
 def result_of(name: str) -> KubernetesResult:

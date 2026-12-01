@@ -4,9 +4,9 @@ Each cluster is read the way its settings choose, a few at a time. The machine t
 may have a price are read once, the candidates of each part of a cluster are planned, and what its machines cost besides
 their price is read. Machines and candidates are priced at list prices, at spot for a part on spot today, and at spot
 too for step 10. Then each cluster becomes one big pool, and the steps run on it in order: first those that change its
-pods and machines, then the tail, which goes by the whole fleet they leave. A cluster that can't be read, a machine that
-can't be priced, and a cluster whose usage, volumes, machine disks or autoscalers can't be read or whose cheaper machine
-types can't be counted are named with the reason.
+pods and machines, then the tail, which goes by the whole fleet they leave. The customer's own steps run on that fleet
+too, apart. A cluster that can't be read, a machine that can't be priced, and a cluster whose usage, volumes, machine
+disks or autoscalers can't be read or whose cheaper machine types can't be counted are named with the reason.
 """
 
 from collections import Counter
@@ -28,6 +28,7 @@ from zoorik.kubernetes.catalogue import SPOT_NODE, AwsCatalogue, AzureCatalogue,
 from zoorik.kubernetes.collect import VOLUME_UNKNOWN, Collected, attach_counts, collect
 from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Readers, Target
 from zoorik.kubernetes.extras import Extra, ExtraReader, Extras, dearest
+from zoorik.kubernetes.manual import ManualStep, fleet_rows
 from zoorik.kubernetes.model import (
     AppResult,
     ClusterId,
@@ -486,6 +487,7 @@ def assess(
     tail: List[Step] = [fewer_copies, Autoscalers(held), Gp3Disks(), Spot()]
     fleet, first_steps = first.run(today)
     after, last_steps = Pipeline(tail).run(fleet)
+    own_steps: List[ManualStep] = []
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)
@@ -502,6 +504,7 @@ def assess(
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
         cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices)),
+        manual=fleet_rows(reading.cluster, fleet, own_steps, tail),
     )
 
 

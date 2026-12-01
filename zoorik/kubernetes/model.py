@@ -14,6 +14,7 @@ from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.pricing.machines import HOURS_PER_MONTH, Capacity
+from zoorik.savings import Saving, joined
 
 MEMORY = "memory"
 PODS = "pods"
@@ -291,6 +292,8 @@ class ClusterResult:
     fewer_copies: Optional[str]
     # What the machines' costs leave out, such as disks that couldn't be read or spot prices, each reason once.
     cost_notes: Tuple[str, ...]
+    # What the customer can save on it with steps of their own, worked out on what the steps leave: a row for each.
+    manual: Tuple[Saving, ...]
 
     @property
     def today(self) -> int:
@@ -353,3 +356,8 @@ class KubernetesResult:
     def saving(self) -> int:
         """Give the saving a month."""
         return self.today - self.after
+
+    @property
+    def manual(self) -> Tuple[Saving, ...]:
+        """Give what the customer can save with steps of their own: each row once, over every assessed cluster."""
+        return joined(saving for cluster in self.clusters for saving in cluster.manual)

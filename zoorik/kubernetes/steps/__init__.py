@@ -12,7 +12,7 @@ each step is settled, which is to run the tail on it, so a step is measured by w
 
 from dataclasses import replace
 from math import fsum
-from typing import Callable, Dict, Iterable, Protocol, Sequence, Tuple
+from typing import Callable, Dict, Iterable, Iterator, Protocol, Sequence, Tuple
 
 from zoorik.format import half_up
 from zoorik.kubernetes.model import WEEK, ClusterState, LineKey, Machine, Rate, StepResult, line_of
@@ -111,12 +111,18 @@ class Pipeline:
     def run(self, state: ClusterState) -> Tuple[ClusterState, Tuple[StepResult, ...]]:
         """Run every step on state, and give the state the last one leaves, before its tail, and each step's costs."""
         results = []
+        for result, left in self.stages(state):
+            results.append(result)
+            state = left
+        return state, tuple(results)
+
+    def stages(self, state: ClusterState) -> Iterator[Tuple[StepResult, ClusterState]]:
+        """Run every step on state, and give each one's costs and the state it leaves, before its tail."""
         before = month(self.settled(state))
         for step in self._steps:
             changed = step.apply(state)
-            after = month(self.settled(changed))
+            after = before if changed is state else month(self.settled(changed))
             if after > before:
                 changed, after = state, before
-            results.append(StepResult(step.name, step.row, step.assumption, step.todo, before, after))
+            yield StepResult(step.name, step.row, step.assumption, step.todo, before, after), changed
             state, before = changed, after
-        return state, tuple(results)
