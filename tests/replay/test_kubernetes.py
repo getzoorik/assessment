@@ -123,11 +123,16 @@ def run(scenario: KubernetesScenario) -> Outcome:
         "result": {
             **dataclasses.asdict(result, dict_factory=plain),
             "today": result.today,
-            "after": result.after,
-            "saving": result.saving,
+            "after": after(result),
+            "saving": result.today - after(result),
         },
     }
     return Outcome(result, document, runner.asked, [*runner.unused(), *http.unused()])
+
+
+def after(result: KubernetesResult) -> int:
+    """Give what the clusters' machines cost a month after the steps."""
+    return sum(cluster.after for cluster in result.clusters)
 
 
 def plain(fields: Sequence[Tuple[str, object]]) -> Dict[str, object]:
@@ -397,7 +402,7 @@ class UnusedTest(unittest.TestCase):
     def test_a_cluster_with_no_apps_counts_whole_and_in_no_other_row(self) -> None:
         """The machine the steps leave, $166 with its P10, and its fee, $73; the Free tier isn't counted for it too."""
         result = result_of("aks-no-apps")
-        self.assertEqual((result.today, result.after), (332, 166))
+        self.assertEqual((result.today, after(result)), (332, 166))
         ((item,),) = [row.items for row in result.unused]
         self.assertEqual((item.name, item.change, round(item.dollars, 2)), ("cluster-idle", "no apps", 239.0))
         self.assertEqual([row.items for row in result.fees], [(), ()])
@@ -431,7 +436,7 @@ class PartOneTest(unittest.TestCase):
         for scenario in SCENARIOS:
             with self.subTest(scenario.name):
                 result = run(scenario).result
-                self.assertEqual(sum(row.month for row in part_one(result)), result.saving)
+                self.assertEqual(sum(row.month for row in part_one(result)), result.today - after(result))
 
     def test_a_row_says_what_it_assumes_and_how_it_is_saved(self) -> None:
         """The quiet-hours cluster saves 332 + 166 on its machines, 83 and 83 at quiet times, and 117 on spot."""

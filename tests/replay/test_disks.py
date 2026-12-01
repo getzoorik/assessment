@@ -3,7 +3,7 @@
 import dataclasses
 import tempfile
 import unittest
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from tests.replay import golden
 from tests.replay.disks import SCENARIOS, DiskScenario
@@ -22,6 +22,7 @@ from zoorik.metrics.azure import AzureUse
 from zoorik.metrics.model import metric_window
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
+from zoorik.report.parts import disks_saving
 
 PART = "Disks"
 BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
@@ -76,7 +77,7 @@ def run(scenario: DiskScenario) -> Outcome:
         "console": fake.console.lines.get(PART, []),
         "questions": prompt.questions,
         "started": started.note(),
-        "result": {**dataclasses.asdict(result), "saving": result.saving, "after": result.after},
+        "result": {**dataclasses.asdict(result), "saving": totals(result)[1], "after": totals(result)[2]},
     }
     return Outcome(result, document, [*runner.unused(), *http.unused(), *prompt.unused()])
 
@@ -84,6 +85,12 @@ def run(scenario: DiskScenario) -> Outcome:
 def result_of(name: str) -> DisksResult:
     """Give the result of the scenario called name."""
     return run(BY_NAME[name]).result
+
+
+def totals(result: DisksResult) -> Tuple[int, int, int]:
+    """Give the disks' cost a month today, the saving that page 1 counts on them, and the cost after it."""
+    saving = disks_saving(result).month
+    return result.today, saving, result.today - saving
 
 
 def vm_named(result: DisksResult, name: str) -> VmResult:
@@ -119,7 +126,7 @@ class DisksFiguresTest(unittest.TestCase):
         result = result_of("linux-vm")
         saving = saving_of(result, "vm-one")
         self.assertEqual((saving.pool_gb, saving.pool_cost, saving.today, saving.monthly), (328, 23.93, 200.0, 176.07))
-        self.assertEqual((result.today, result.saving, result.after), (200, 176, 24))
+        self.assertEqual(totals(result), (200, 176, 24))
 
     def test_the_cost_today_counts_a_shared_disk_once_and_a_half_priced_vms_priced_disk(self) -> None:
         """The shared P20 counts once beside the P30 (70 + 130); a VM with an unpriced disk adds its priced one."""
@@ -138,7 +145,7 @@ class DisksFiguresTest(unittest.TestCase):
         self.assertEqual((saving.pool_gb, saving.pool_cost, saving.monthly), (200, 14.59, 115.41))
         left = "/archive stays on its disks: no list price for E30 LRS in westeurope"
         self.assertEqual(vm_named(result, "vm-one").left, (left,))
-        self.assertEqual((result.today, result.saving, result.after), (130, 115, 15))
+        self.assertEqual(totals(result), (130, 115, 15))
 
     def test_a_vm_in_an_availability_set_saves_on_premium_ssd(self) -> None:
         """Three P10s at 20 against a P30 at 130: 70, beside the shared disk, which stays."""
@@ -157,7 +164,7 @@ class DisksFiguresTest(unittest.TestCase):
         """One VM saves 130 - 14.59 = 115.41, one is named, and one has a disk with no record; page 1 rounds to 115."""
         result = result_of("unreadable-rows")
         self.assertEqual(saving_of(result, "vm-one").monthly, 115.41)
-        self.assertEqual((result.today, result.saving, result.after), (130, 115, 15))
+        self.assertEqual(totals(result), (130, 115, 15))
         named = [(vm.name, vm.reason) for vm in result.not_assessed]
         self.assertEqual(named, [("vm-two", "its record can't be read: dataDisks[0].lun is missing")])
         self.assertEqual(vm_named(result, "vm-three").price_note, "disk details not readable")
@@ -170,7 +177,7 @@ class DisksFiguresTest(unittest.TestCase):
     def test_the_pool_is_sized_for_the_busiest_minute_and_not_for_the_hours_average(self) -> None:
         """2,561 IOPS x 1.3 = 3,329.3 is more than the three P10s' 1,500, which 917 x 1.3 = 1,192.1 is not."""
         result = result_of("busiest-minute")
-        self.assertEqual((result.today, result.saving), (130, 0))
+        self.assertEqual(totals(result), (130, 0, 130))
         self.assertEqual(vm_named(result, "vm-one").reasons, (TOO_BUSY,))
 
     def test_only_a_disk_that_came_from_another_vm_is_not_measured(self) -> None:
@@ -192,7 +199,7 @@ class DisksFiguresTest(unittest.TestCase):
         """
         result = result_of("unreadable-records")
         self.assertEqual(saving_of(result, "i-01").monthly, 40.72)
-        self.assertEqual((result.today, result.saving, result.after), (50, 41, 9))
+        self.assertEqual(totals(result), (50, 41, 9))
         self.assertEqual(
             [(vm.name, vm.reason) for vm in result.not_assessed],
             [

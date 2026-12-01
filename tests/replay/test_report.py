@@ -10,7 +10,7 @@ from tests.replay.test_disks import result_of as disks_of
 from tests.replay.test_kubernetes import ACCESS_DENIED
 from tests.replay.test_kubernetes import result_of as clusters_of
 from zoorik.cloud.keys import AZURE
-from zoorik.disks.model import DisksResult
+from zoorik.disks.model import DisksResult, tally
 from zoorik.kubernetes.assessment import part_one
 from zoorik.kubernetes.discovery import NO_NAME
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult, WorkloadResult
@@ -60,8 +60,9 @@ class PartsTest(unittest.TestCase):
             with self.subTest(kubernetes=kubernetes, disks=disk):
                 clusters, disks = clusters_of(kubernetes), disks_of(disk)
                 parts = gathered(clusters, disks)
-                self.assertEqual(sum(row.month for row in parts.kubernetes), clusters.saving)
-                self.assertEqual(sum(row.month for row in parts.disks), disks.saving)
+                saved = sum(cluster.saving for cluster in clusters.clusters)
+                self.assertEqual(sum(row.month for row in parts.kubernetes), saved)
+                self.assertEqual(sum(row.month for row in parts.disks), tally(disks.in_saving).saving)
 
     def test_a_row_that_saves_nothing_is_left_out(self) -> None:
         """The quiet-hours cluster saves 498, 83, 83 and 117 of today's $830 in four rows, beside a VM's 176."""

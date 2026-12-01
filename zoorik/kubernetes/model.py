@@ -359,16 +359,6 @@ class KubernetesResult:
         """Give the cost a month today of every assessed cluster's priced machines."""
         return sum(cluster.today for cluster in self.clusters)
 
-    @property
-    def after(self) -> int:
-        """Give the cost a month after the steps."""
-        return sum(cluster.after for cluster in self.clusters)
-
-    @property
-    def saving(self) -> int:
-        """Give the saving a month."""
-        return self.today - self.after
-
     def runs_on(self, machine: str) -> bool:
         """Tell whether a machine, by its id in its cloud, is one that a cluster's node is on."""
         end = f"/{machine.lower().lstrip('/')}"

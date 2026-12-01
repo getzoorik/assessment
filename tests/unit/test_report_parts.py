@@ -6,6 +6,7 @@ from dataclasses import replace
 from tests.replay.test_disks import result_of as disks_of
 from tests.unit.rows import FIRST, LAST, parts_of, saving
 from zoorik.cloud.keys import AZURE
+from zoorik.disks.model import tally
 from zoorik.report.parts import DISKS_ROW, Discount, Unread, disks_saving, merged, unread
 from zoorik.savings import DIRECT, Kind, Place
 
@@ -105,7 +106,7 @@ class DisksTest(unittest.TestCase):
         """Each VM in the saving, at whole dollars: linux-vm's row is the $176 its page's tiles and VM line give."""
         disks = disks_of("linux-vm")
         row = disks_saving(disks)
-        self.assertEqual((row.row, row.todo, row.month, disks.saving), (DISKS_ROW, DIRECT, 176, 176))
+        self.assertEqual((row.row, row.todo, row.month, tally(disks.in_saving).saving), (DISKS_ROW, DIRECT, 176, 176))
         self.assertEqual([(item.kind, item.name) for item in row.items], [(Kind.VM, "vm-one")])
 
     def test_a_vm_saves_its_rounded_costs_difference(self) -> None:
@@ -118,10 +119,10 @@ class DisksTest(unittest.TestCase):
         self.assertEqual((item.dollars, item.place), (41, Place(AZURE, vm.vm.account, "westeurope")))
 
     def test_every_estate_adds_up(self) -> None:
-        """The row is DisksResult.saving to the dollar, on each made-up estate with VMs, also one that saves nothing."""
+        """The row is the Disks pages' saving to the dollar, on each made-up estate with VMs, also with no saving."""
         for estate in ("ebs-types", "priced-and-unpriced", "declined", "windows"):
             with self.subTest(estate):
                 disks = disks_of(estate)
                 row = disks_saving(disks)
-                self.assertEqual(row.month, disks.saving)
+                self.assertEqual(row.month, tally(disks.in_saving).saving)
                 self.assertEqual([item.name for item in row.items], [each.vm.name for each in disks.in_saving])
