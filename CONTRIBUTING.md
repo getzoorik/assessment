@@ -204,7 +204,7 @@ By sending a pull request, you agree that your contribution is licensed under Ap
 Maintainers publish the `zoorik` package to PyPI, and its launcher to npm:
 
 1. Bump `__version__` in `zoorik/__init__.py`, and `version` in `npm/package.json` to the same number, in a pull request.
-2. Once it is merged, publish a GitHub release whose tag is `v` plus that version, such as `v2.0.1`.
+2. Once it is merged, publish a GitHub release whose tag is `v` plus that version, such as `v2.1.0`.
 3. The release workflow checks that the tag matches both versions, builds the package with `build` 1.6.1, installs the wheel, and runs `zoorik --version` and `zoorik assess --help`. It publishes to PyPI after a maintainer approves the `pypi` environment, then the same version to npm. PyPI trusts this workflow directly (trusted publishing), so no PyPI token is stored anywhere.
 
 The npm launcher installs exactly its own version from PyPI, so each npm release runs the PyPI release of the same number.
