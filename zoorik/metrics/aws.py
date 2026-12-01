@@ -11,7 +11,7 @@ from zoorik.cloud.aws import AwsCli, CloudWatchSeries, Maxima
 from zoorik.cloud.cli import Window, utc_text, utc_time
 from zoorik.errors import AssessmentError, NotMeasured
 from zoorik.format import SECONDS_PER_MINUTE
-from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey, add_hour, parts
+from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey, add_hour, memory_unread, parts
 from zoorik.system.memo import Memo
 
 # Four metrics of each are the 100 series of one call.
@@ -121,7 +121,7 @@ class AwsUse:
         try:
             return self._agents.get(region), ""
         except AssessmentError as error:
-            return {}, f"memory use not readable: {error}"
+            return {}, memory_unread(error)
 
     def _memory(self, region: str) -> Dict[str, int]:
         """Give the memory of each of a region's instances, in bytes, as its type lists it."""

@@ -6,6 +6,7 @@ from typing import Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
+from zoorik.errors import AssessmentError
 from zoorik.system.clock import Clock
 
 METRIC_DAYS = 14
@@ -96,6 +97,11 @@ def metric_window(clock: Clock) -> Window:
     """Give the last 14 whole days, ending at the start of this hour."""
     end = clock.now().replace(minute=0, second=0, microsecond=0)
     return Window(end - timedelta(days=METRIC_DAYS), end)
+
+
+def memory_unread(error: AssessmentError) -> str:
+    """Say why a VM's memory isn't known."""
+    return f"memory use not readable: {error}"
 
 
 def peak_of(hourlies: Sequence[Hourly], megabyte: float) -> Load:

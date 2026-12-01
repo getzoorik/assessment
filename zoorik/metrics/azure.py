@@ -20,7 +20,18 @@ from zoorik.cloud.azure import (
 from zoorik.cloud.cli import Window
 from zoorik.errors import AssessmentError, CommandFailed, NotMeasured
 from zoorik.format import SECONDS_PER_MINUTE
-from zoorik.metrics.model import METRIC_DAYS, OS_DISK, Average, Hourly, Load, MachineUse, MetricKey, add_hour, parts
+from zoorik.metrics.model import (
+    METRIC_DAYS,
+    OS_DISK,
+    Average,
+    Hourly,
+    Load,
+    MachineUse,
+    MetricKey,
+    add_hour,
+    memory_unread,
+    parts,
+)
 from zoorik.system.memo import Memo
 
 # An answer of 14 days is about 450 KB a VM, and minute by minute the memory alone is more than 1 MB a VM.
@@ -95,8 +106,12 @@ class AzureUse:
         self._disks: Reads[DiskUse] = Memo(self._read_disks)
 
     def machine(self, vm: MetricKey, window: Window) -> MachineUse:
-        """Give what a VM and its disks did in window."""
-        use, disks = self._one(self._machines, vm, window), self._one(self._disks, vm, window)
+        """Give what a VM and its disks did in window, without its data disks where that can't be read."""
+        use = self._one(self._machines, vm, window)
+        try:
+            disks = self._one(self._disks, vm, window)
+        except AssessmentError:
+            return use
         return replace(use, data=disks.hourly, average={**use.average, **disks.average})
 
     def disk(self, disk: str, vm: MetricKey, lun: int, window: Window) -> Hourly:
@@ -145,14 +160,18 @@ class AzureUse:
         """
         batch, window = key
         answers = self._answers(batch.vms, hours_of(batch, MACHINE_METRICS, MACHINE_FIGURES), window)
-        memory = {vm: series for vm, series in answers.items() if not isinstance(series, AssessmentError)}
-        for part in parts([vm for vm, series in memory.items() if started(series)], VMS_A_MINUTES_CALL):
-            for vm, minutes in self._answers(part, memory_minutes(batch, part), window).items():
-                if isinstance(minutes, AssessmentError):
-                    answers[vm] = minutes
-                else:
-                    memory[vm] = minutes
-        return each(answers, lambda vm, series: machine_use(series, memory[vm]))
+        again = [vm for vm, series in answers.items() if not isinstance(series, AssessmentError) and started(series)]
+        minutes: Answers[Series] = {}
+        for part in parts(again, VMS_A_MINUTES_CALL):
+            minutes.update(self._minutes(batch, part, window))
+        return each(answers, lambda vm, series: machine_use(series, minutes.get(vm, series)))
+
+    def _minutes(self, batch: Batch, vms: Tuple[str, ...], window: Window) -> Answers[Series]:
+        """Read the memory some of a batch's VMs had left in each minute, or why it can't be read."""
+        try:
+            return self._answers(vms, memory_minutes(batch, vms), window)
+        except AssessmentError as error:
+            return {vm: error for vm in vms}
 
     def _read_disks(self, key: Tuple[Batch, Window]) -> Answers[DiskUse]:
         """Read what the data disks of a batch's VMs did."""
@@ -199,10 +218,11 @@ def started(series: Series) -> bool:
     return any(point.minimum == 0 for point in points_of(series, MEMORY))
 
 
-def machine_use(series: Series, memory: Series) -> MachineUse:
+def machine_use(series: Series, memory: Union[Series, AssessmentError]) -> MachineUse:
     """Work out what a VM did from its hours, and the memory it had left from the hours or minutes of memory."""
     cpu = points_of(series, CPU)
-    left = [point.minimum for point in points_of(memory, MEMORY) if point.minimum]
+    note, known = (memory_unread(memory), ()) if isinstance(memory, AssessmentError) else ("", memory)
+    left = [point.minimum for point in points_of(known, MEMORY) if point.minimum]
     os_disk = [found for found in series if found.metric in OS_DISK_METRICS]
     local = loads([found for found in series if found.metric in LOCAL_METRICS], busiest).get("", {})
     averages = loads(os_disk, average).get("", {})
@@ -210,7 +230,7 @@ def machine_use(series: Series, memory: Series) -> MachineUse:
         hours=sum(min(1.0, (point.count or 0.0) / CPU_SAMPLES) for point in cpu),
         cpu=max((point.maximum for point in cpu if point.maximum is not None), default=None),
         memory_left=min(left, default=None),
-        memory_note="",
+        memory_note=note,
         sent=sent(points_of(series, SENT)),
         local_operations=max((hour.iops for hour in local.values()), default=None),
         os_disk=loads(os_disk, busiest).get("", {}),

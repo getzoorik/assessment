@@ -285,12 +285,42 @@ class MachineTest(AzureUseCase):
         left = [use.machine(key(name), metric_window(self.clock)).memory_left for name in names]
         self.assertEqual(left, [*([2.0] * 10), 3.0, 1.0])
 
-    def test_the_memory_of_a_vm_whose_minutes_cant_be_read_isnt_guessed(self) -> None:
-        """Azure Monitor leaves the VM out of the answer by minutes, so what it did isn't known."""
+    def test_a_vm_whose_memory_cant_be_read_by_minutes_has_the_rest_measured(self) -> None:
+        """Azure Monitor leaves the VM out of the answer by minutes, or the whole call fails: the reason is kept."""
         args = monitor_args(["vm-one"], (MEMORY,), interval="PT1M", aggregation="Minimum")
-        calls = self.reads(metric(MEMORY, point(HOUR_ONE, minimum=0.0)))
-        with self.assertRaisesRegex(CommandFailed, "^Azure Monitor gave no metrics$"):
-            self.machine(*calls, az_call(args, {"values": []}))
+        calls = self.reads(
+            metric("Percentage CPU", point(HOUR_ONE, maximum=55.0, count=120)),
+            metric(MEMORY, point(HOUR_ONE, minimum=0.0)),
+        )
+        for last, why in (
+            (az_call(args, {"values": []}), "Azure Monitor gave no metrics"),
+            (az_failure(args, "ERROR: (AuthorizationFailed) no access\n"), "access denied"),
+        ):
+            found = self.machine(*calls, last)
+            with self.subTest(why):
+                self.assertEqual((found.hours, found.cpu, found.memory_left), (1.0, 55.0, None))
+                self.assertEqual(found.memory_note, f"memory use not readable: {why}")
+
+    def test_a_vm_whose_data_disks_cant_be_read_has_the_rest_measured(self) -> None:
+        """Nobody knows what its data disks did, which each of them says for itself."""
+        args = monitor_args(["vm-one"], DATA_METRICS, aggregation="Maximum,Average", filter="LUN eq '*'", top="500")
+        calls = [
+            *listing("vm-one"),
+            AZURE_CLOUD,
+            machines(
+                {
+                    "vm-one": [
+                        metric("Percentage CPU", point(HOUR_ONE, maximum=55.0, count=120)),
+                        metric("OS Disk Read Operations/Sec", point(HOUR_ONE, average=3.0)),
+                    ]
+                }
+            ),
+        ]
+        for last in (az_call(args, {"values": []}), az_failure(args, "ERROR: (AuthorizationFailed) no access\n")):
+            found = self.machine(*calls, last)
+            with self.subTest(str(last.outcome)[:40]):
+                self.assertEqual((found.hours, found.cpu), (1.0, 55.0))
+                self.assertEqual(found.average, {OS_DISK: Average(3.0, 0.0)})
 
     def test_the_temporary_disks_reads_and_writes_add_up_in_their_hour(self) -> None:
         """30 + 5 in the first hour and 1 + 20 in the second: 35 operations a second in the busiest minute."""
