@@ -12,6 +12,8 @@ from zoorik.errors import CommandTimedOut, ToolNotInstalled
 
 # subprocess.CREATE_NEW_PROCESS_GROUP, which exists only on Windows; a Windows test checks the two are equal.
 NEW_PROCESS_GROUP = 0x00000200
+# How many programs run at once, whatever asks for them: more cloud CLIs than that fill a Cloud Shell's memory.
+PROGRAMS = 16
 
 
 @dataclass(frozen=True)
@@ -50,20 +52,23 @@ class SubprocessRunner:
     def __init__(self, *, windows: bool) -> None:
         """Start programs as the platform needs; windows is the run's Windows flag."""
         self._windows = windows
+        self._slots = threading.Semaphore(PROGRAMS)
         self._lock = threading.Lock()
         self._live: Set[subprocess.Popen[bytes]] = set()
         self._stopped = False
 
     def run(self, argv: Sequence[str], timeout: float, overrides: Mapping[str, str]) -> Completed:
-        """Run argv within timeout seconds; the program gets the user's environment as it is now, plus overrides."""
+        """Run argv within timeout seconds; the program gets the user's environment as it is now, plus overrides.
+
+        With PROGRAMS of them running, it starts when one ends.
+        """
         tool = argv[0]
         env = {**os.environ, **overrides}
         program = shutil.which(tool, path=env.get("PATH"))
         if program is None:
             raise ToolNotInstalled(f"{tool} is not installed")
-        child = self._start([program, *argv[1:]], env)
-        # Leaving the block closes the pipes and waits for the child, as subprocess.run does.
-        with child:
+        # Leaving the block of a child closes the pipes and waits for it, as subprocess.run does.
+        with self._slots, self._start([program, *argv[1:]], env) as child:
             try:
                 stdout, stderr = child.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
