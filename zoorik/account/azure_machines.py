@@ -61,8 +61,9 @@ NEWER = 1000.0
 X64 = "x64"
 AMD = "a"
 ARM_LETTER = "p"
-# The series of GPUs, of high performance computing and of confidential computing: nothing else is like one of these.
-OWN_SERIES = re.compile(r"[nh]|dc|ec")
+# The series of GPUs, of FPGAs, of high performance computing and of confidential computing: nothing else is like one
+# of these.
+OWN_SERIES = re.compile(r"[nhp]|dc|ec")
 
 
 @dataclass(frozen=True)

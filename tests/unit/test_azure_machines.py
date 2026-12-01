@@ -226,12 +226,13 @@ class AzureTypeTest(unittest.TestCase):
                 self.assertEqual(made(name).gives.generation, generation)
 
     def test_what_sets_a_size_apart(self) -> None:
-        """A size with GPUs, or for high performance or confidential computing, is like none but itself."""
+        """A size with GPUs or FPGAs, or for high performance or confidential computing, is like none but itself."""
         for name, kin in (
             ("Standard_NC6s_v3", "standard_nc6s_v3"),
             ("Standard_NV36ads_A10_v5", "standard_nv36ads_a10_v5"),
             ("Standard_NC80adis_H100_v5", "standard_nc80adis_h100_v5"),
             ("Standard_EC16as_cc_v5", "standard_ec16as_cc_v5"),
+            ("Standard_PB6s", "standard_pb6s"),
             ("Standard_HB120rs_v3", "standard_hb120rs_v3"),
             ("Standard_DC4as_v5", "standard_dc4as_v5"),
             ("Standard_EC4as_v5", "standard_ec4as_v5"),
