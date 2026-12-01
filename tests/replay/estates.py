@@ -9,6 +9,7 @@ parts.
 from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from tests.replay import estate_clusters
 from tests.replay.account import (
     ACCOUNT_DISK_PRICES,
     BATCH,
@@ -22,6 +23,7 @@ from tests.replay.account import (
     D8S_SIZE,
     FREE_DISK,
     FREE_VOLUME,
+    NODES,
     STOPPED,
     aws_bill,
     azure_account,
@@ -69,7 +71,6 @@ from tests.replay.kubernetes import (
     F4S_ITEMS,
     MACHINE_PRICES,
     PRIVATE,
-    VM_TYPES,
     aks_list,
     aks_list_refused,
     aks_private,
@@ -83,6 +84,7 @@ from tests.replay.kubernetes import (
     machine_prices,
     pool_vms,
     region_volumes,
+    set_machine,
 )
 from tests.replay.recording import Call, Fetch
 from tests.replay.scenarios import (
@@ -103,7 +105,7 @@ from tests.replay.scenarios import (
     instance,
 )
 from tests.replay.unused import AZURE_UNUSED, aws_unused, azure_resources, azure_unused_prices, network_balancer
-from zoorik.cloud.azure import SUBSCRIPTIONS_QUERY
+from zoorik.cloud.azure import MANAGED_GROUPS_QUERY, SET_VM_QUERY, SUBSCRIPTIONS_QUERY
 from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.system.env import EnvFacts
@@ -211,21 +213,25 @@ def azure_reads(
 
 
 def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> Estate:
-    """Make both clouds, read over the default window: two clusters, and VMs and disks; a yes for each cloud's VMs.
+    """Make both clouds, read over the default window: five clusters, and VMs and disks; a yes for each cloud's VMs.
 
-    Kubernetes: the public AKS cluster's $830 to $498, $432, $288, then $244, and the EKS cluster's $409 to $297, $34,
-    then $33: $1,239 to $277, a saving of $707 from smaller pods, spare machines and one big pool, $66 from cheaper
-    machine types, $144 from fewer copies at quiet times, $1 from machine disks on gp3 and $44 from spot. Disks: the
-    Azure VM's $200 to $24 and the instance's $50 to $9, so $250 to $33, a saving of $217. Page 1: $1,489 to $310, a
-    saving of $1,179, 79% of the cost today.
+    Kubernetes: the public AKS cluster's $830 to $498, $432, $288, then $244, the EKS cluster's $409 to $297, $34, then
+    $33, and estate_clusters' $1,660 to $1,122, $996 to $172 and $1,909 to $1,887: $5,804 to $3,458. Smaller pods, spare
+    machines and one big pool save 332 + 375 + 166 + 332 = $1,205, cheaper machine types 66 + 197 + 66 + 22 = $351,
+    start-up containers $288, the bare pod $22, fewer copies at quiet times $144, the autoscaler $72, machine disks on
+    gp3 $1 and spot 44 + 175 + 44 = $263. Disks: the Azure VM's $200 to $24 and the instance's $50 to $9, so $250 to
+    $33, a saving of $217. Page 1: $6,054 to $3,491, a saving of $2,563, 42% of the cost today.
 
     The manual steps:
+    - Those on estate_clusters, and ARM machines in place of the public cluster's two that are off at quiet times, one
+      of them on spot: 0.5 x (144.10 + 56.50) is 100.30, and 0.5 x (136.80 + 41.90) 89.35. Broken pods and jobs $421, an
+      autoscaler $216, a Windows machine $312, a GPU one $619, ARM 40 + 11 + 7 = $58, cluster fees $73 and support $365.
     - vm-build and i-09 aren't production and ran all of the window: vm-build, on the cheaper types below, 0.16 x (730 -
-      260.71) = 75.09, and i-09 0.20 x 469.29 = 93.86: $169.
-    - A 1-year commitment to the AKS cluster's regular machine and to vm-one: today's reservation pays for 360 of 720
-      hours at 0.40, 146 a month, so for all 0.17 x 730 = 124.10 of the first, whose share is the largest, and 21.90 of
-      the other's 0.40 x 730 = 292. Of the 270.10 left a commitment saves 0.14 / 0.40, 94.54. To i-07 it saves (0.40 -
-      0.28) x 730 = 87.60: $182.
+      260.71) = 75.09, and i-09 0.20 x 469.29 = 93.86. With cluster-dev's 576 it is $745.
+    - A 1-year commitment to a regular machine of three AKS clusters and to vm-one: today's reservation pays for 360 of
+      720 hours at 0.40, 146 a month, of the three's 3 x 0.17 x 730 = 372.30, whose share is the largest. Of the 226.30
+      left a commitment saves 0.06 / 0.17, 79.87, of vm-one's 0.40 x 730 = 292 0.14 / 0.40, 102.20, and to i-07 (0.40 -
+      0.28) x 730 = 87.60: $270.
     - The EKS cluster's two Ingresses can share a load balancer: 730 x 0.0252 = 18.40 for the one that goes, $18.
     - The EKS cluster's pod on Fargate asks for 0.5 vCPU and 2 GB, and needs 0.25 and 0.5 with room for its peak: 730 x
       (0.5 x 0.04048 + 2 x 0.004445) = 21.26, less 730 x (0.25 x 0.04048 + 0.5 x 0.004445) = 9.01, is $12.
@@ -242,14 +248,17 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
       3.65, and a load balancer, 0.0252 x 730 = 18.40, on AWS: 58.55, $59.
     """
     others = (BUILD, STOPPED)
-    clusters_azure = aks_public(FIVE_MINUTES)
+    others_azure = estate_clusters.made(FIVE_MINUTES)
+    clusters_azure = aks_public(FIVE_MINUTES, estate_clusters.records())
     clusters_aws = eks_node_kinds(FIVE_MINUTES, [DISK_INSTANCE, BATCH])
     disks_azure = linux_vm(*(str(each["name"]) for each in others))
     vms = {"vm-one": vm_series(90, 4), "vm-build": vm_series(20, 24), "vm-stopped": None}
+    public = [set_machine(f"node-{number}") for number in range(1, 7)]
     quiet = {f"i-0{number}": None for number in (*range(1, 7), 8)}
     reads = [
         *aws_signed_in(),
         *clusters_azure.calls,
+        *estate_clusters.reads(others_azure),
         *clusters_aws.calls,
         balancer_list(*map(ingress_balancer, INGRESSES), network_balancer("balancer-idle")),
         *shared_reads(INGRESSES),
@@ -272,16 +281,17 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     shared = [
         bill,
         azure_resources(*AZURE_UNUSED),
-        skus(*VM_TYPES, D8S_SIZE),
+        skus(*estate_clusters.SIZES, D8S_SIZE),
+        az_call(graph_args(MANAGED_GROUPS_QUERY), {"data": [NODES, *estate_clusters.node_groups(others_azure)]}),
+        az_call(graph_args(SET_VM_QUERY), {"data": [*public, *estate_clusters.set_machines(others_azure)]}),
         instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE),
         region_volumes(*DISK_INSTANCE_VOLUMES, BATCH_VOLUME, FREE_VOLUME),
         ec2_list(),
         *ebs_prices(),
     ]
-    nodes = [f"node-{number}" for number in range(1, 7)]
-    calls = azure_reads(reads, [LINUX_VM, *others], [*LINUX_DISKS, BUILD_DISK, FREE_DISK], nodes)
-    prices = [machine_prices(*D4S_ITEMS, *F4S_ITEMS, *D8S_ITEMS, D4PS_ITEM), ACCOUNT_DISK_PRICES]
-    prices += azure_unused_prices()
+    calls = azure_reads(reads, [LINUX_VM, *others], [*LINUX_DISKS, BUILD_DISK, FREE_DISK])
+    machines = machine_prices(*D4S_ITEMS, *F4S_ITEMS, *D8S_ITEMS, D4PS_ITEM, *estate_clusters.ITEMS)
+    prices = [machines, ACCOUNT_DISK_PRICES, CLUSTER_FEES, *azure_unused_prices()]
     run = scenario(name, answered_once(calls, shared), prices, (True, True), ("az", "aws", "kubectl"))
     return Estate(run, options)
 

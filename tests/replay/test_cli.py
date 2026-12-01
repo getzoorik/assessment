@@ -427,48 +427,51 @@ class WholeEstateTest(unittest.TestCase):
     """Page 1 of the whole estate, against the figures its estate works out by hand."""
 
     def test_page_one_adds_both_parts(self) -> None:
-        """$1,239 of machines and $250 of disks are $1,489 today and $310 after: a saving of $1,179, 79%, in six rows.
+        """$5,804 of machines and $250 of disks are $6,054 today and $3,491 after: a saving of $2,563, 42%, in 9 rows.
 
         Page 1's figures, in the order it draws them: the headline's saving and share, the four figures with the
-        saving a year, what the cost today holds, the rows and their total. These clusters have no start-up container,
-        no bare pod and no autoscaler, so those rows aren't there. The 20% is of what spot's row rests on.
+        saving a year, what the cost today holds, the rows and their total. The 20% is of what spot's row rests on.
         """
         first = finished(whole_estate()).pages[0]
         figure = re.compile(r"\(?\u2212?\$[\d,]+\)?,?|\(?\d+%\)?")
         figures = [line for line in first if figure.fullmatch(line)]
-        headline = "$1,179\u00a0a\u00a0month\u00a0(79%)"
+        headline = "$2,563\u00a0a\u00a0month\u00a0(42%)"
         self.assertIn(headline, first)
-        expected = ["$1,489", "$310", "\u2212$1,179", "$14,148", "79%", "($1,239)", "($250),"]
-        rows = ["\u2212$707", "\u2212$66", "\u2212$144", "\u2212$1", "20%", "\u2212$44", "\u2212$217", "\u2212$1,179"]
-        self.assertEqual(figures[: len(expected) + len(rows)], [*expected, *rows])
+        expected = ["$6,054", "$3,491", "\u2212$2,563", "$30,756", "42%", "($5,804)", "($250),"]
+        rows = ["1,205", "351", "288", "22", "144", "72", "1", "20%", "263", "217", "2,563"]
+        shown = [row if row.endswith("%") else f"\u2212${row}" for row in rows]
+        self.assertEqual(figures[: len(expected) + len(shown)], [*expected, *shown])
 
     def test_page_two_counts_each_manual_step(self) -> None:
         """The rows of the second table, each with its dollars, and their total.
 
-        Nights and weekends 169, a commitment 182, load balancers 18, a Fargate pod 12, machines that never joined 219,
-        disks attached to nothing 30, cheaper disks 24 and 9, the stopped VM 146, a cheaper type 146, ARM 29 and what
-        nothing uses 59: $1,043 in all.
+        Of clusters: broken pods and jobs 421, an autoscaler 216, a Windows machine 312, a GPU one 619, ARM 58, nights
+        and weekends 745 and a commitment 270, both with VMs, cluster fees 73, support 365, load balancers 18, a Fargate
+        pod 12 and machines that never joined 219. Of the rest, disks attached to nothing 30, cheaper disks 24 and 9,
+        the stopped VM 146, a cheaper type 146, ARM 29 and what nothing uses 59: $3,771 in all.
         """
-        second = finished(whole_estate()).pages[1]
-        figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]
-        self.assertEqual(figures, ["169", "182", "18", "12", "219", "30", "24", "9", "146", "146", "29", "59", "1,043"])
+        pages = finished(whole_estate()).pages
+        table = [*pages[1], *pages[2][: pages[2].index("Kubernetes")]]
+        figures = [line.lstrip("\u2212$") for line in table if re.fullmatch(r"\u2212\$[\d,]+", line)]
+        clusters = ["421", "216", "312", "619", "58", "745", "270", "73", "365", "18", "12", "219"]
+        self.assertEqual(figures, [*clusters, "30", "24", "9", "146", "146", "29", "59", "3,771"])
 
 
 class DiscountsTest(unittest.TestCase):
     """What the whole estate's saving is worth with the discounts its bills have."""
 
     def test_each_rows_dollars_are_worth_what_their_bill_pays(self) -> None:
-        """$977 of $1,179.
+        """$2,015 of $2,563.
 
         Azure's bill pays 540 and 108 for 1,800 and 360 hours at 0.40, 648 of 864, so 0.75 of a machine's price, and 180
-        of 200 for disks. AWS's pays 259.20 of 288 for machines, and all of 100 for disks. 586 x 0.75 is 439.50, the EKS
-        machines' 375 x 0.9 is 337.50, their gp3 disks' 1 is 1, and the pools' 176 x 0.9 and 41 are 158.40 and 41:
-        977.40.
+        of 200 for disks. AWS's pays 259.20 of 288 for machines, and all of 100 for disks. 1,970 x 0.75 is 1,477.50, the
+        EKS machines' 375 x 0.9 is 337.50, their gp3 disks' 1 is 1, and the pools' 176 x 0.9 and 41 are 158.40 and 41:
+        2,015.40.
         """
         run_of = finished(whole_estate())
-        self.assertIn("With your current discounts: $977 a month", run_of.lines[RUN])
+        self.assertIn("With your current discounts: $2,015 a month", run_of.lines[RUN])
         paid = "At the prices you paid from 4 Dec 2025 to 2 Jan 2026."
-        line = f"With your current discounts: $977 a month . {paid} Assumption: the discount stays the same on what is"
+        line = f"With your current discounts: $2,015 a month . {paid} Assumption: the discount stays the same on what"
         self.assertIn(line, " ".join(run_of.pages[0]).replace("\u00a0", " "))
 
     def test_a_bill_that_says_nothing_is_named(self) -> None:
@@ -545,7 +548,12 @@ class AnonymizeTest(unittest.TestCase):
         names = [
             "cluster-public",
             "cluster-eks",
+            "cluster-steps",
+            "cluster-start",
+            "cluster-dev",
             "system",
+            "win",
+            "gpu",
             "apps-on-demand",
             "apps-spot",
             "workers-self",
@@ -555,6 +563,11 @@ class AnonymizeTest(unittest.TestCase):
             "worker",
             "cart",
             "edge",
+            "api",
+            "debug",
+            "old",
+            "report",
+            "ui",
             "vm-one",
             "i-07",
             "vm-build",
@@ -575,10 +588,10 @@ class AnonymizeTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertRegex(plain, word(name))
                 self.assertNotRegex(hidden, word(name))
-        # The workloads a and b are also words of the report's own text, so their hashes are counted instead: the four
-        # workloads, a and b again as the apps that run fewer copies at quiet times, the two Ingresses and the app on
-        # Fargate.
-        self.assertEqual(len(re.findall(r"(?<![\w-])wl-[0-9a-f]{8}(?![\w-])", hidden)), 9)
+        # The workloads a and b are also words of the report's own text, so their hashes are counted instead: the 11
+        # workloads, a, b and api again as the apps that run fewer copies at quiet times, old, report and api as those
+        # of the customer's own steps, the two Ingresses and the app on Fargate.
+        self.assertEqual(len(re.findall(r"(?<![\w-])wl-[0-9a-f]{8}(?![\w-])", hidden)), 20)
         for kept in ("westeurope", "eu-west-1", "m6i.large", "m6i.2xlarge"):
             with self.subTest(kept):
                 self.assertRegex(hidden, word(kept))

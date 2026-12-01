@@ -244,12 +244,16 @@ CLUSTER_FEES = retail_prices(
 D4S_PRICES = (MACHINE_PRICES, AZURE_PRICES)
 
 
-def set_machine(name: str) -> Json:
+def set_machine(name: str, group: str = NODE_GROUP) -> Json:
     """Make a scale set's machine's row: its own disk is a P10, which goes when the machine goes."""
-    group = f"/subscriptions/{SUB}/resourceGroups/{NODE_GROUP}"
     own = {"diskSizeGB": 128, "managedDisk": {"storageAccountType": "Premium_LRS"}}
-    sets = f"{group}/providers/Microsoft.Compute/virtualMachineScaleSets/pool-system"
-    return vm_row(name, [], id=f"{sets}/virtualMachines/{name}", resourceGroup=NODE_GROUP, osDisk=own)
+    return vm_row(name, [], id=set_machine_id(name, group), resourceGroup=group, osDisk=own)
+
+
+def set_machine_id(name: str, group: str) -> str:
+    """Make the id of a cluster's machine, in its node resource group."""
+    sets = f"/subscriptions/{SUB}/resourceGroups/{group}/providers/Microsoft.Compute/virtualMachineScaleSets"
+    return f"{sets}/pool-system/virtualMachines/{name}"
 
 
 def containers(*others: Json) -> List[Call]:
@@ -275,11 +279,10 @@ def machines_read(names: Sequence[str]) -> List[Call]:
     ]
 
 
-def pool_vm(name: str) -> Json:
+def pool_vm(name: str, group: str = NODE_GROUP) -> Json:
     """Make a D4s v5 of a cluster's system pool as Resource Graph gives it: created two days before the run, it runs."""
-    sets = f"/subscriptions/{SUB}/resourceGroups/{NODE_GROUP}/providers/Microsoft.Compute/virtualMachineScaleSets"
     return {
-        "id": f"{sets}/pool-system/virtualMachines/{name}",
+        "id": set_machine_id(name, group),
         "size": D4S,
         "power": RUNNING,
         "state": "Succeeded",
@@ -293,7 +296,7 @@ def pool_vm(name: str) -> Json:
 def pool_vms(*names: str, group: str = NODE_GROUP) -> Call:
     """Make Resource Graph's answer on the machines of a cluster's pools, called names, in its node resource group."""
     query = POOL_VMS_QUERY.format(group=json.dumps(group))
-    return az_call(graph_args(query), {"data": [pool_vm(name) for name in names]})
+    return az_call(graph_args(query), {"data": [pool_vm(name, group) for name in names]})
 
 
 MACHINES_REFUSED = az_failure(graph_args(SET_VM_QUERY), REFUSED_AZURE)
@@ -483,12 +486,13 @@ def quiet_hours() -> Cluster:
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
 
 
-def own_steps() -> Cluster:
+def own_steps(window: SampleWindow = WINDOW) -> Cluster:
     """Make a System pool of one machine that only critical add-ons tolerate, and a pool apps of nine, a pod on each.
 
-    Each pod asks 3000m and 2 GiB and peaks at 2700m and 1000 MiB. Both of old's have crashed for three hours, 40 times
-    each. report's is a CronJob's that runs at 9:00 each day, for an hour yesterday and for 50 minutes the day before.
-    api runs 5, and its autoscaler, which Helm installed, has a minimum of 5. web is 1.
+    Each pod asks 3000m and 2 GiB and peaks at 2700m and 1000 MiB, in each of the window's samples. Both of old's have
+    crashed for three hours, 40 times each. report's is a CronJob's that runs at 9:00 each day, for an hour yesterday
+    and for 50 minutes the day before. api runs 5, and its autoscaler, which Helm installed, has a minimum of 5. web is
+    1.
     """
     scaled = autoscaler("shop", "api", labels={"app.kubernetes.io/managed-by": "Helm"})
     scaled["spec"]["minReplicas"] = 5
@@ -532,7 +536,8 @@ def own_steps() -> Cluster:
         "cronjobs": [cron_job("shop", "report", "0 9 * * *")],
         "namespaces": [],
     }
-    return Cluster(objects, (top(*(f"shop  {name}  app  2700m  1000Mi" for _, name in names)),))
+    sample = top(*(f"shop  {name}  app  2700m  1000Mi" for _, name in names))
+    return Cluster(objects, (sample,) * window.samples)
 
 
 def sites(nodes: Sequence[Json], pods: Mapping[str, str]) -> Cluster:
