@@ -1,5 +1,8 @@
 """The command-invoke read: one az aks command invoke per cluster, every kind and the window's peaks in one answer."""
 
+import base64
+import gzip
+import lzma
 import os
 import tempfile
 import unittest
@@ -194,8 +197,9 @@ class InvokeReadTest(InvokeTestCase):
             self.invoke("error: the pod was evicted\n")
 
     def test_an_inventory_that_does_not_decode_is_unexpected(self) -> None:
-        """Text between the marks that is not gzip in base64 is refused."""
-        for payload in ("bm90IGd6aXA=", "abc"):
+        """Text between the marks that is no base64, is not packed, or is cut short, is refused."""
+        cut = (base64.b64encode(packed[:-4]).decode("ascii") for packed in (gzip.compress(b"@@"), lzma.compress(b"@@")))
+        for payload in ("bm90IGd6aXA=", "abc", *cut):
             with self.subTest(payload=payload), self.assertRaisesRegex(UnexpectedResponse, "does not decode$"):
                 self.invoke(f"@@begin\n{payload}\n@@end\n")
 
@@ -254,7 +258,7 @@ class InvokeReadTest(InvokeTestCase):
         self.assertEqual(len(large.samples), DEFAULT_WINDOW.samples)
 
 
-@unittest.skipIf(missing_tools(), "the command-invoke script runs on POSIX with sh, jq, awk, sort, gzip and base64")
+@unittest.skipIf(missing_tools(), "the command-invoke script runs on POSIX with sh, jq, awk, sort and base64")
 class ScriptTest(InvokeTestCase):
     """The script itself, run here against a made-up cluster, read by InvokeKubeApi."""
 
@@ -267,6 +271,21 @@ class ScriptTest(InvokeTestCase):
         run = run_script(cluster, window, folder.name, failures)
         self.logs = run.logs
         return run.calls
+
+    def test_the_script_packs_with_what_the_pod_has(self) -> None:
+        """Azure's image has had gzip alone, and xz alone; with neither the answer comes as it is."""
+        starts = {("gzip",): b"\x1f\x8b", ("xz",): b"\xfd7zXZ", ("gzip", "xz"): b"\xfd7zXZ", (): b"@@nodes"}
+        for packers, start in starts.items():
+            with self.subTest(packers), tempfile.TemporaryDirectory() as folder:
+                logs = run_script(SMALL, SampleWindow(0), folder, packers=packers).logs
+                payload = "".join(logs.split("@@begin\n")[1].split("@@end")[0].split())
+                self.assertTrue(base64.b64decode(payload).startswith(start))
+                self.assertEqual(len(self.invoke(logs).pods), 8)
+
+    def test_a_python_that_cannot_read_xz_asks_for_gzip(self) -> None:
+        """Nothing it can't read comes back."""
+        self.assertIn("xz -2 -c", script(SampleWindow(0), xz=True))
+        self.assertNotIn("xz", script(SampleWindow(0), xz=False).split("b | p")[0].split("p(){")[1])
 
     def test_the_script_reads_what_the_direct_read_reads(self) -> None:
         """On the same objects and samples, the script's answer reads as the same snapshot as the direct read."""

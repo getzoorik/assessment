@@ -2,7 +2,7 @@
 
 The script runs inside the cluster. It lists each kind through the jq filter generated from the allowlist, takes the
 cluster's time, then the window's kubectl top samples and reduces them there to one table of each container's peak, so
-the answer holds one table whatever the window. Everything goes back through gzip and base64.
+the answer holds one table whatever the window. Everything goes back packed, in base64.
 """
 
 import base64
@@ -10,7 +10,9 @@ import dataclasses
 import gzip
 import zlib
 from datetime import datetime
-from typing import Dict, List, Optional, Union
+from importlib import import_module
+from importlib.util import find_spec
+from typing import Callable, Dict, List, Optional, Union
 
 from zoorik.cloud.azure import AksCluster, AzureCli
 from zoorik.cloud.cli import utc_time
@@ -29,6 +31,10 @@ TOO_LARGE = "its inventory is larger than command invoke can return (512 KB)"
 MARK = "@@"
 BEGIN = f"{MARK}begin"
 END = f"{MARK}end"
+# What data that xz packed begins with.
+XZ_MAGIC = b"\xfd7zXZ\x00"
+# A Python can be built without what reads xz.
+READS_XZ = find_spec("_lzma") is not None
 NOW = "now"
 USAGE = "usage"
 # Writes the time as the cluster's objects have it.
@@ -66,8 +72,29 @@ def sampler(window: SampleWindow) -> str:
     )
 
 
-def script(window: SampleWindow) -> str:
-    """Write the one shell line that reads every kind and the window's peaks and prints them in gzip and base64."""
+def packer(xz: bool) -> str:
+    """Write the shell function that packs what it reads, with what the pod has of xz and gzip, or not at all.
+
+    Azure's image has had gzip alone, and xz alone.
+    """
+    tools = (*(["xz -2"] if xz else []), "gzip")
+    tries = "; el".join(f"if command -v {tool.split()[0]} >/dev/null; then {tool} -c" for tool in tools)
+    return f"p(){{ {tries}; else cat; fi; }}"
+
+
+def unpacked(data: bytes) -> bytes:
+    """Unpack what the script packed; its first bytes tell how. What begins with the mark came as it is."""
+    if data.startswith(XZ_MAGIC):
+        unpack: Callable[[bytes], bytes] = import_module("lzma").decompress
+        try:
+            return unpack(data)
+        except import_module("lzma").LZMAError:
+            raise ValueError from None
+    return data if data.startswith(MARK.encode()) else gzip.decompress(data)
+
+
+def script(window: SampleWindow, xz: bool = READS_XZ) -> str:
+    """Write the one shell line that reads every kind and the window's peaks and prints them packed, in base64."""
     sections = [
         f"s {kind.name} g {kind.versioned} '{jq_filter(kind)}' {kind.option}" for kind in (*KINDS, *OPTIONAL_KINDS)
     ]
@@ -79,8 +106,9 @@ def script(window: SampleWindow) -> str:
             LIST,
             sampler(window),
             f"b(){{ {body}; }}",
+            packer(xz),
             f"echo {BEGIN}",
-            "b | gzip -c | base64",
+            "b | p | base64",
             f"echo {END}",
             'rm -rf "$d"',
         ]
@@ -99,7 +127,7 @@ def sections_of(logs: str) -> Dict[str, str]:
     payload = "".join(lines[start : lines.index(END, start)])
     try:
         # The script may cut an error in the middle of a character.
-        text = gzip.decompress(base64.b64decode(payload)).decode("utf-8", errors="replace")
+        text = unpacked(base64.b64decode(payload)).decode("utf-8", errors="replace")
     except (ValueError, OSError, EOFError, zlib.error):
         raise UnexpectedResponse("unexpected answer: command invoke gave an inventory that does not decode") from None
     sections: Dict[str, List[str]] = {}

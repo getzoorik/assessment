@@ -2,14 +2,16 @@
 
 A stub kubectl serves the cluster's objects as kubectl get -o json gives them, and the cluster's top samples in turn,
 and a stub date gives the time they were listed at.
-The system's own sh, jq, awk, sort, gzip and base64 do the rest, so a test reads what the script itself prints. The
-script's PATH holds the stubs and links to those tools only, so no real kubectl is reachable from it.
+The system's own sh, jq, awk, sort and base64 do the rest, and stubs of gzip and xz pack what they read, so a test reads
+what the script itself prints. The script's PATH holds the stubs and links to those tools only, so no real kubectl is
+reachable from it.
 """
 
 import json
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from typing import List, Mapping, Optional, Sequence
 
@@ -20,7 +22,7 @@ from zoorik.kubectl.usage import SampleWindow
 
 SHELL = "/bin/sh"
 SYSTEM_PATH = "/usr/bin:/bin"
-TOOLS = ("jq", "awk", "sort", "gzip", "base64", "mktemp", "head", "tr", "cat", "rm")
+TOOLS = ("jq", "awk", "sort", "base64", "mktemp", "head", "tr", "cat", "rm")
 SCRIPT_TIMEOUT = 300
 # Answers kubectl get <name> from <name>.json, without the managed fields unless it is asked for them, or fails with
 # <name>.err; answers the n-th top from top-<n>.txt, or fails with top-<n>.err. Every command it gets is written to
@@ -51,6 +53,12 @@ echo {NOW}
 STUB_SLEEP = """#!/bin/sh
 echo "sleep $*" >>"$STUB_DIR/calls"
 """
+# Packs what it reads, with the Python module that writes what the tool of that name writes.
+STUB_PACKERS = {
+    tool: f"#!{sys.executable} -I\nfrom sys import stdin, stdout\nfrom {module} import compress\n"
+    "stdout.buffer.write(compress(stdin.buffer.read()))\n"
+    for tool, module in (("gzip", "gzip"), ("xz", "lzma"))
+}
 
 
 @dataclass(frozen=True)
@@ -82,9 +90,16 @@ def write(path: str, text: str, mode: int = 0o644) -> None:
 
 
 def run_script(
-    cluster: Cluster, window: SampleWindow, folder: str, failures: Optional[Mapping[str, str]] = None
+    cluster: Cluster,
+    window: SampleWindow,
+    folder: str,
+    failures: Optional[Mapping[str, str]] = None,
+    packers: Sequence[str] = ("gzip",),
 ) -> ScriptRun:
-    """Run window's script in folder against cluster; failures gives the error of each kind that fails, by name."""
+    """Run window's script in folder against cluster, in a pod with packers.
+
+    Failures gives the error of each kind that fails, by name.
+    """
     failed = failures or {}
     tools, stub, temp = (os.path.join(folder, name) for name in ("bin", "cluster", "tmp"))
     for path in (tools, stub, temp):
@@ -97,6 +112,8 @@ def run_script(
     write(os.path.join(tools, "kubectl"), STUB_KUBECTL, 0o755)
     write(os.path.join(tools, "date"), STUB_DATE, 0o755)
     write(os.path.join(tools, "sleep"), STUB_SLEEP, 0o755)
+    for packer in packers:
+        write(os.path.join(tools, packer), STUB_PACKERS[packer], 0o755)
     for kind in (*KINDS, *OPTIONAL_KINDS):
         if kind.name in failed:
             write(os.path.join(stub, f"{kind.versioned}.err"), failed[kind.name])
