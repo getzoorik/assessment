@@ -135,8 +135,8 @@ class OneVmTest(unittest.TestCase):
         self.assertEqual((case.same.unread, case.metrics.disks_asked), ((), []))
 
     def test_a_vm_whose_disks_are_in_a_pool_keeps_their_speed(self) -> None:
-        """12,800 IOPS, which D8as does and E4as doesn't: $29.20. Its id is compared in lowercase."""
-        case = Case(machine(id="/VMS/vm-one"), pooled={"/vms/vm-one"})
+        """12,800 IOPS, which D8as does and E4as doesn't: $29.20, however its id is written."""
+        case = Case(machine(id="/VMS/vm-one"), pooled={"/vms/VM-one"})
         self.assertEqual(case.rows[0], [("vm-one", f"{D8S} to {D8AS}", 29.2)])
         self.assertEqual((case.same.unread, case.metrics.disks_asked), ((), []))
 

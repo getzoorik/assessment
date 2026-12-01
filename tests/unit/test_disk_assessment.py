@@ -475,7 +475,7 @@ class AssessTest(unittest.TestCase):
 
 
 class TakenTest(unittest.TestCase):
-    """DisksResult.taken."""
+    """DisksResult.taken and DisksResult.pooled_vms."""
 
     def test_the_disks_that_a_pool_replaces_are_taken(self) -> None:
         """/busy's disk stays beside /quiet's pool, as does the disk of a VM with no saving."""
@@ -484,7 +484,8 @@ class TakenTest(unittest.TestCase):
         prices = figures({"busy": 500.0, "quiet": 500.0}, {"busy": busy(5000), "quiet": busy(100)})
         none = vm("vm-two", attached(0, disk("alone")))
         results = (assess(pooled, Inside(found, ""), prices), assess(none, None, figures({"alone": 500.0}, {})))
-        self.assertEqual(DisksResult(results, (), (), {}, 0).taken, {"quiet"})
+        whole = DisksResult(results, (), (), {}, 0)
+        self.assertEqual((whole.taken, whole.pooled_vms), ({"quiet"}, {pooled.id}))
 
 
 class Listed:

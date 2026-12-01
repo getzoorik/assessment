@@ -284,6 +284,11 @@ class DisksResult:
         return frozenset(disk.id for vm in self.vms if vm.saving is not None for disk in vm.saving.pooled)
 
     @property
+    def pooled_vms(self) -> FrozenSet[str]:
+        """Give the ids of the VMs whose disks a pool replaces."""
+        return frozenset(result.vm.id for result in self.in_saving)
+
+    @property
     def saving(self) -> int:
         """Give the disk saving a month, in whole dollars."""
         return tally(self.in_saving).saving

@@ -1,7 +1,7 @@
 """What reading an account has in common on both clouds: what couldn't be read, and what is new."""
 
 from collections import Counter
-from typing import Callable, Iterable, List, Mapping, Optional, Tuple, TypeVar
+from typing import Callable, FrozenSet, Iterable, List, Mapping, Optional, Tuple, TypeVar
 
 from zoorik.cloud.fields import Unreadable
 from zoorik.errors import AssessmentError
@@ -57,6 +57,11 @@ def made_since(created: str, start: str) -> bool:
     """Tell whether a resource was created since start, or may have been; both times are in UTC."""
     seconds = len("2026-01-05T09:00:00")
     return not created or created[:seconds] >= start[:seconds]
+
+
+def lowercase(ids: Iterable[str]) -> FrozenSet[str]:
+    """Give ids in lowercase, as a cloud's records don't write one the same way everywhere."""
+    return frozenset(each.lower() for each in ids)
 
 
 def scheduled_on(tags: Mapping[str, str]) -> bool:

@@ -9,7 +9,7 @@ from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequenc
 from zoorik.account.disk_loads import DiskLoads
 from zoorik.account.machines import CloudMachines, DiskLoad, VmNeed, VmType, need_of, rebuilt_on_arm, together
 from zoorik.account.model import Machine
-from zoorik.account.reading import Left, left_out_each, said
+from zoorik.account.reading import Left, left_out_each, lowercase, said
 from zoorik.account.running import WHAT, Fleet, Running
 from zoorik.console import ConsolePart
 from zoorik.errors import AssessmentError, PriceNotFound
@@ -75,10 +75,10 @@ class CheaperMachines:
     def __init__(
         self, clouds: Mapping[str, CloudMachines], loads: DiskLoads, pooled: AbstractSet[str], console: ConsolePart
     ) -> None:
-        """Count by what VMs' disks did; the disks of those in pooled, by id in lowercase, are saved on elsewhere."""
+        """Count by what VMs' disks did; the disks of those in pooled, by id, are saved on elsewhere."""
         self._clouds = clouds
         self._loads = loads
-        self._pooled = pooled
+        self._pooled = lowercase(pooled)
         self._console = console
         self._offered: Memo[Shelf, List[Offered]] = Memo(self._read_offered)
 

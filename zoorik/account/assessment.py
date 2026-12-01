@@ -17,6 +17,7 @@ from zoorik.account.disk_loads import DiskLoads
 from zoorik.account.free_disks import free_disks
 from zoorik.account.machines import CloudMachines
 from zoorik.account.model import AccountEstate, AccountInventory
+from zoorik.account.reading import lowercase
 from zoorik.account.running import read_fleet
 from zoorik.account.scheduled_machines import scheduled_machines
 from zoorik.account.stopped_machines import stopped_machines
@@ -96,14 +97,15 @@ class AccountAssessment:
     ) -> Tuple[Saving, ...]:
         """Give what the customer can save on what was read, row by row.
 
-        The disks in taken are saved on elsewhere, in pools of the VMs in pooled_vms: their ids, in lowercase. The
-        machines of all_day are the clusters' that run all day, and bills say what today's commitments pay for.
+        The disks in taken are saved on elsewhere, in pools of the VMs in pooled_vms, both by their ids. The machines
+        of all_day are the clusters' that run all day, and bills say what today's commitments pay for.
         """
         return (*self._on_disks(account, taken), *self._on_machines(account, pooled_vms, all_day, bills))
 
     def _on_disks(self, account: AccountRead, taken: AbstractSet[str]) -> Iterable[Saving]:
         """Give what can be saved on the disks."""
-        disks = [disk for estate in account.estates for disk in estate.disks if disk.id not in taken]
+        elsewhere = lowercase(taken)
+        disks = [disk for estate in account.estates for disk in estate.disks if disk.id.lower() not in elsewhere]
         clouds = {cloud.key: cloud.disks for cloud in self._clouds}
         prices = {key: cloud.prices for key, cloud in clouds.items()}
         unread = [text for estate in account.estates for text in estate.disks_unread]
