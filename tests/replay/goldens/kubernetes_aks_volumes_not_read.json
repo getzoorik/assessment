@@ -11,6 +11,7 @@
     "cluster": {
      "account": "sub-one",
      "cloud": "azure",
+     "group": "group-one",
      "name": "cluster-disks",
      "region": "westeurope"
     },

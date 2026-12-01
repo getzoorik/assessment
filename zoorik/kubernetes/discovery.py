@@ -89,8 +89,8 @@ class ClusterSource(Protocol):
 
 
 def aks_id(record: AksCluster) -> ClusterId:
-    """Name an AKS cluster: its subscription, its region and its name."""
-    return ClusterId(AZURE, record.subscription, record.location, record.name)
+    """Name an AKS cluster: its subscription, its region, its name and its resource group."""
+    return ClusterId(AZURE, record.subscription, record.location, record.name, record.resource_group)
 
 
 def unreadable_aks(subscription: str, found: Unreadable) -> NotAssessed:

@@ -38,6 +38,8 @@ class ClusterId:
     account: str
     region: str
     name: str
+    # An AKS cluster's resource group, as another group may have a cluster of the same name; "" for an EKS cluster.
+    group: str = ""
 
 
 @dataclass(frozen=True)

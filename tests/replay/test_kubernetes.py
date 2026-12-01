@@ -6,13 +6,14 @@ import unittest
 from typing import Dict, List, Sequence, Tuple
 
 from tests.replay import golden
-from tests.replay.clusters import claim, container, owner, pod
+from tests.replay.clusters import claim, container, direct_calls, owner, pod
 from tests.replay.disks import AZURE_PRICES, SKUS_ARGS, skus
 from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
     CLUSTER_FEES,
     D4S_PRICES,
     MACHINE_PRICES,
+    PLAN_OFF,
     PRIVATE,
     REFUSED_AWS,
     REFUSED_AZURE,
@@ -21,16 +22,23 @@ from tests.replay.kubernetes import (
     VM_TYPES,
     WINDOW,
     KubernetesScenario,
+    aks_list,
     aks_node,
+    aks_record,
     azure_scenario,
+    containers,
+    credentials,
     d4s_reads,
     invoked,
+    kubeconfig,
+    machines_read,
     quiet_hours,
     with_disks,
+    worked_figure,
 )
 from tests.replay.recording import Call, Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayRunner
-from tests.replay.scenarios import EU, FACTS, aws_failure, az_failure
+from tests.replay.scenarios import EU, FACTS, GROUP, SUB, aws_failure, az_failure
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.cli import Host
@@ -277,6 +285,34 @@ class QuietHoursTest(unittest.TestCase):
         )
         self.assertEqual(cluster.cost_notes, named)
         self.assertEqual([(line.capacity, line.quiet) for line in cluster.lines], [("regular", 3), ("regular", 1)])
+
+
+class SameNameTest(unittest.TestCase):
+    """Two clusters of one name, in two resource groups of one subscription."""
+
+    def test_each_is_worked_out_as_it_is_alone(self) -> None:
+        """The worked figure's cluster and the quiet-hours one, as each scenario that holds one of them."""
+        name, other = "cluster-one", "group-two"
+        clusters = {GROUP: worked_figure(), other: quiet_hours()}
+        alone = [
+            run(azure_scenario("alone", d4s_reads(name, each, None), D4S_PRICES)).result.clusters[0]
+            for each in clusters.values()
+        ]
+        records = [aks_record(name, resourceGroup=group) for group in clusters]
+        reads = [
+            each
+            for group, cluster in clusters.items()
+            for each in (
+                credentials(name, group),
+                *direct_calls(cluster, kubeconfig=kubeconfig("aks", SUB, group, name)),
+            )
+        ]
+        machines = [node["metadata"]["name"] for each in clusters.values() for node in each.objects["nodes"]]
+        calls = [aks_list(*records), *containers(), *reads, skus(VM_TYPES[0]), *machines_read(machines), PLAN_OFF]
+        both = run(azure_scenario("both", calls, D4S_PRICES)).result.clusters
+        self.assertEqual([each.cluster.group for each in both], [GROUP, other])
+        self.assertEqual([each.after for each in alone], [each.after for each in both])
+        self.assertEqual([each.steps for each in alone], [each.steps for each in both])
 
 
 class FeesTest(unittest.TestCase):
