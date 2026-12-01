@@ -57,8 +57,8 @@ zoorik/
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
                    Prices API), machines.py, fees.py (the fees a machine pays), cluster_fees.py (those a cluster pays),
-                   disks.py, azure_disks.py, aws_ebs.py, disk_limits.py and billed.py (prices by the name a bill gives
-                   what it charges for)
+                   disks.py, azure_disks.py, aws_ebs.py, disk_limits.py, unused_prices.py and billed.py (prices by the
+                   name a bill gives what it charges for)
   kubernetes/      the Kubernetes part: discovery.py (which clusters, and how each is read), collect.py (pools,
                    machines and pods), one_pool.py (the cluster as one big pool), placement.py (where a pod may run),
                    packing.py, catalogue.py (the machine types a region offers), allocatable.py (what a type a pool
@@ -78,7 +78,8 @@ zoorik/
                    disk may become), running.py (the VMs that run), stopped_machines.py, disk_loads.py,
                    cheaper_machines.py, machines.py, azure_machines.py and aws_machines.py (what each VM may become),
                    scheduled_machines.py (VMs off at nights and weekends), commitment.py, billing.py (the bills, and
-                   the saving with their discounts), azure_billing.py, aws_billing.py, model.py and assessment.py
+                   the saving with their discounts), azure_billing.py, aws_billing.py, unused.py, azure_unused.py and
+                   aws_unused.py (what is charged for though nothing uses it), model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
@@ -162,6 +163,7 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `UseMetrics`: what a VM did, and a disk's busiest minute of each hour | `zoorik/metrics/model.py` |
 | `DiskPrices`: a disk's monthly list price | `zoorik/pricing/disks.py` |
 | `BillReader`: what a subscription or an account pays | `zoorik/account/billing.py` |
+| `UnusedPrices`: the hourly list price of a resource that nothing uses | `zoorik/pricing/unused_prices.py` |
 
 A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds its commands), an implementation of each protocol, and the wiring in `cli.py`, which alone builds the concrete classes. Prices must be public list prices, read through a public URL or the cloud's own CLI. Add replay scenarios for it, and its permissions to "Access it needs" in the README.
 

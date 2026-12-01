@@ -21,6 +21,7 @@ from zoorik.cloud.azure import (
     MANAGED_GROUPS_QUERY,
     OS_DISK_QUERY,
     POOL_VMS_QUERY,
+    RESOURCES_QUERY,
     RUN_COMMAND_TIMEOUT,
     SCALE_SET_QUERY,
     SET_VM_QUERY,
@@ -44,6 +45,7 @@ from zoorik.cloud.azure import (
     OsDisk,
     OtherDirectory,
     PoolVm,
+    ReservedMachines,
     ResourceMetrics,
     ScaleSet,
     Subscription,
@@ -1060,6 +1062,43 @@ class ContainersPlanTest(CloudTestCase):
         for reason, each in answers.items():
             with self.subTest(reason), self.assertRaisesRegex(AssessmentError, f"^{re.escape(reason)}$"):
                 self.plan(each)
+
+    def test_what_may_be_unused_is_read_as_its_rows_on_every_page(self) -> None:
+        """The first page's token asks for the second."""
+        pages = [
+            graph_call(RESOURCES_QUERY, ["sub-one"], {"data": [{"name": "ip-one"}], "$skipToken": "more"}),
+            graph_call(RESOURCES_QUERY, ["sub-one"], {"data": [{"name": "ip-two"}]}, "more"),
+        ]
+        host, _ = self.host(pages)
+        rows = AzureCli(host, StartedCommands()).resources(["sub-one"])
+        self.assertEqual([row.text("name") for row in rows], ["ip-one", "ip-two"])
+
+    def test_the_machines_of_a_reservation_are_those_it_is_charged_for(self) -> None:
+        """Azure Compute lists the VMs that are in it, and leaves the list out when there are none.
+
+        A raise to ten machines that failed leaves it charged for the four it had.
+        """
+        reservation = "/subscriptions/sub-one/providers/Microsoft.Compute/capacityReservationGroups/a/b"
+        url = f"{reservation}?api-version=2024-07-01&%24expand=instanceView"
+        view = {"instanceView": {"utilizationInfo": {"currentCapacity": 4}}}
+        for vms, number in (({"virtualMachinesAssociated": [{"id": "a"}, {"id": "b"}]}, 2), ({}, 0)):
+            with self.subTest(number):
+                host, _ = self.host([rest_get(url, {"sku": {"capacity": 10}, "properties": {**view, **vms}})])
+                use = AzureCli(host, StartedCommands()).reserved_machines(reservation)
+                self.assertEqual(use, ReservedMachines(charged=4, vms=number))
+
+    def test_a_reservation_that_does_not_say_what_it_is_charged_for_is_not_read(self) -> None:
+        """Without what it is charged for, nothing is known of it."""
+        empty: Dict[str, object] = {"instanceView": {"utilizationInfo": {}}}
+        for properties, missing in (
+            ({}, "instanceView"),
+            (empty, "instanceView.utilizationInfo.currentCapacity"),
+        ):
+            with self.subTest(missing):
+                url = "/one?api-version=2024-07-01&%24expand=instanceView"
+                host, _ = self.host([rest_get(url, {"properties": properties})])
+                with self.assertRaisesRegex(UnexpectedResponse, f"properties.{missing} is missing$"):
+                    AzureCli(host, StartedCommands()).reserved_machines("/one")
 
 
 class RunCommandTest(CloudTestCase):

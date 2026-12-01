@@ -101,6 +101,17 @@ IN_SERVICE = "InService"
 ONE_YEAR_TERM = {"LeaseContractLength": "1yr", "OfferingClass": "standard", "PurchaseOption": "No Upfront"}
 # What a bill's figures are, with the payments of its commitments spread over what they cover.
 COST_METRICS = ("NetAmortizedCost", "UsageQuantity")
+# Of a series' figures only these are kept where they are added up: how many there are, their sum and the lowest.
+METRIC_TOTALS = (
+    "{MetricDataResults: MetricDataResults[]"
+    ".{Id: Id, StatusCode: StatusCode, Periods: length(Values), Sum: sum(Values), Least: min(Values)}}"
+)
+# What is kept of a VPN connection: its whole record holds the keys of its tunnels.
+VPN_FIELDS = (
+    "{VpnConnections: VpnConnections[]"
+    ".{VpnConnectionId: VpnConnectionId, State: State, VpnConcentratorId: VpnConcentratorId,"
+    " TunnelBandwidth: Options.TunnelBandwidth}}"
+)
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
 NITRO_ATTACHMENTS = 28
@@ -355,16 +366,31 @@ class Invocation:
 
 @dataclass(frozen=True)
 class CloudWatchSeries:
-    """One series of a CloudWatch metric, by its dimensions, and the seconds its figures are read by."""
+    """One series of a CloudWatch metric, the seconds each of its figures is of, and the statistic they are."""
 
     namespace: str
     metric: str
     dimensions: Tuple[Tuple[str, str], ...]
     period: int = 3600
+    # Such as Maximum, Minimum or Sum.
+    stat: str = "Maximum"
 
 
 # A series' Maximum of each hour or other period that has data, by its time stamp, or why CloudWatch couldn't read it.
 Maxima = Union[Mapping[str, float], AssessmentError]
+
+
+@dataclass(frozen=True)
+class MetricTotals:
+    """What a series adds up to: the periods that have a figure, the figures' sum, and the lowest (0 for none)."""
+
+    periods: int
+    sum: float
+    least: float
+
+
+# A series' totals, or why CloudWatch couldn't read it.
+Totals = Union[MetricTotals, AssessmentError]
 
 
 @dataclass(frozen=True)
@@ -588,13 +614,17 @@ class AwsCli:
         """Read the Maximum of each period of the window of each CloudWatch series, METRICS_A_CALL series at a time."""
         found: List[Maxima] = []
         for queries in _query_parts(series):
-            argv = ["aws", "cloudwatch", "get-metric-data", "--start-time", utc_text(window.start)]
-            argv += ["--end-time", utc_text(window.end), "--metric-data-queries", f"[{','.join(queries)}]"]
-            answer = Record(self._cli.read([*argv, "--region", region]), "aws cloudwatch get-metric-data")
-            results: Dict[str, List[Record]] = {}
-            for result in answer.records("MetricDataResults"):
-                results.setdefault(result.known_text("Id"), []).append(result)
-            found += [_maxima(results.get(f"m{index}", [])) for index in range(len(queries))]
+            found += map(_maxima, self._metric_results(region, queries, window))
+        return found
+
+    def metric_totals(self, region: str, series: Sequence[CloudWatchSeries], window: Window) -> List[Totals]:
+        """Read what each CloudWatch series adds up to over the window, METRICS_A_CALL series at a time."""
+        found: List[Totals] = []
+        for queries in _query_parts(series):
+            try:
+                found += map(_metric_totals, self._metric_results(region, queries, window, "--query", METRIC_TOTALS))
+            except AssessmentError as error:
+                found += [error] * len(queries)
         return found
 
     def metric_series(self, region: str, namespace: str, metric: str) -> Tuple[CloudWatchSeries, ...]:
@@ -667,6 +697,49 @@ class AwsCli:
             if not following:
                 return costs
             token = ("--next-page-token", following)
+
+    def addresses(self, region: str) -> List[Record]:
+        """Read a region's Elastic IP addresses, as AWS gives them."""
+        return self._region_records(region, "Addresses", "ec2", "describe-addresses")
+
+    def balancers(self, region: str) -> List[Record]:
+        """Read a region's Application, Network and Gateway Load Balancers, as AWS gives them."""
+        return self._region_records(region, "LoadBalancers", "elbv2", "describe-load-balancers")
+
+    def classic_balancers(self, region: str) -> List[Record]:
+        """Read a region's Classic Load Balancers, as AWS gives them."""
+        return self._region_records(region, "LoadBalancerDescriptions", "elb", "describe-load-balancers")
+
+    def nat_gateways(self, region: str) -> List[Record]:
+        """Read a region's NAT gateways, as AWS gives them."""
+        return self._region_records(region, "NatGateways", "ec2", "describe-nat-gateways")
+
+    def route_tables(self, region: str) -> List[Record]:
+        """Read a region's route tables, as AWS gives them."""
+        return self._region_records(region, "RouteTables", "ec2", "describe-route-tables")
+
+    def vpn_connections(self, region: str) -> List[Record]:
+        """Read VPN_FIELDS of each of a region's Site-to-Site VPN connections."""
+        return self._region_records(region, "VpnConnections", "ec2", "describe-vpn-connections", "--query", VPN_FIELDS)
+
+    def capacity_reservations(self, region: str) -> List[Record]:
+        """Read a region's capacity reservations, as AWS gives them."""
+        return self._region_records(region, "CapacityReservations", "ec2", "describe-capacity-reservations")
+
+    def _metric_results(self, region: str, queries: Sequence[str], window: Window, *options: str) -> List[List[Record]]:
+        """Ask queries in one call, and give each one's results: one for each page that holds some of its periods."""
+        argv = ["aws", "cloudwatch", "get-metric-data", "--start-time", utc_text(window.start)]
+        argv += ["--end-time", utc_text(window.end), "--metric-data-queries", f"[{','.join(queries)}]"]
+        answer = Record(self._cli.read([*argv, *options, "--region", region]), "aws cloudwatch get-metric-data")
+        results: Dict[str, List[Record]] = {}
+        for result in answer.records("MetricDataResults"):
+            results.setdefault(result.known_text("Id"), []).append(result)
+        return [results.get(f"m{index}", []) for index in range(len(queries))]
+
+    def _region_records(self, region: str, key: str, *command: str) -> List[Record]:
+        """Read the records that key holds in the answer of an aws command in a region."""
+        answer = self._cli.read(["aws", *command, "--region", region])
+        return Record(answer, f"aws {command[0]} {command[1]}").records(key)
 
     def _read_cluster_names(self, region: str) -> Tuple[str, ...]:
         """Read the names of a region's EKS clusters."""
@@ -755,28 +828,49 @@ def _query_parts(series: Sequence[CloudWatchSeries]) -> List[List[str]]:
 
 
 def _query(index: int, series: CloudWatchSeries) -> str:
-    """Write the query of one series' Maximum of each period, with its id in the call."""
+    """Write the query of one series, with its id in the call."""
     metric = {
         "Namespace": series.namespace,
         "MetricName": series.metric,
         "Dimensions": [{"Name": name, "Value": value} for name, value in series.dimensions],
     }
-    stat = {"Metric": metric, "Period": series.period, "Stat": "Maximum"}
+    stat = {"Metric": metric, "Period": series.period, "Stat": series.stat}
     return json.dumps({"Id": f"m{index}", "MetricStat": stat}, separators=(",", ":"))
 
 
 def _maxima(results: Sequence[Record]) -> Maxima:
-    """Read one series' results, one for each page that holds some of its periods; with no result, it wasn't read."""
+    """Read the figures of one series' results."""
     hours: Dict[str, float] = {}
+    try:
+        for result in _series_read(results):
+            hours.update(zip(result.texts("Timestamps"), result.numbers("Values")))
+    except AssessmentError as error:
+        return error
+    return hours
+
+
+def _metric_totals(results: Sequence[Record]) -> Totals:
+    """Add up one series' results."""
+    try:
+        read = _series_read(results)
+        return MetricTotals(
+            periods=sum(result.integer("Periods") for result in read),
+            sum=sum(result.number("Sum") for result in read),
+            least=min((result.number("Least") for result in read if result.integer("Periods")), default=0.0),
+        )
+    except AssessmentError as error:
+        return error
+
+
+def _series_read(results: Sequence[Record]) -> Sequence[Record]:
+    """Give one series' results, unless CloudWatch couldn't read it: with no result, it wasn't read either."""
     for result in results:
-        try:
-            status, figures = result.text("StatusCode"), zip(result.texts("Timestamps"), result.numbers("Values"))
-        except UnexpectedResponse as error:
-            return error
+        status = result.text("StatusCode")
         if status in SERIES_FAILED:
-            return CommandFailed(f"CloudWatch gave no figures ({status})")
-        hours.update(figures)
-    return hours if results else CommandFailed("CloudWatch gave no figures")
+            raise CommandFailed(f"CloudWatch gave no figures ({status})")
+    if not results:
+        raise CommandFailed("CloudWatch gave no figures")
+    return results
 
 
 def _series(record: Record) -> CloudWatchSeries:

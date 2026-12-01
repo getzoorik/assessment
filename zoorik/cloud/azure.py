@@ -86,6 +86,7 @@ GRAPH_URL = "/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01
 # Resource Graph takes at most 1,000 subscriptions in one query, and gives at most 1,000 rows a page.
 GRAPH_BATCH = 1000
 SKUS_API = "2021-07-01"
+RESERVATIONS_API = "2024-07-01"
 METRICS_API = "2023-10-01"
 PLANS_API = "2024-01-01"
 # A plan of Defender for Cloud that is on, and the time its trial has left when there is none.
@@ -240,6 +241,51 @@ CLUSTER_NODES = "microsoft.containerservice/managedclusters"
 PROVIDER_TYPE = re.compile(r"/providers/([^/]+/[^/]+)", re.IGNORECASE)
 # The type of a resource group whose managedBy names none. It is no AKS cluster's: those name their type.
 UNKNOWN = "unknown"
+# What may be charged for though nothing uses it, what says whether anything uses it, and the offer (quota id) of its
+# subscription. A true or false stays as it is: tobool() gives 1 or 0. Arrays Azure leaves out when empty count as 0.
+RESOURCES_QUERY = """resources
+| where type in~ ('microsoft.network/publicipaddresses', 'microsoft.network/loadbalancers',
+    'microsoft.network/natgateways', 'microsoft.network/virtualnetworkgateways', 'microsoft.network/connections',
+    'microsoft.network/applicationgateways', 'microsoft.network/virtualnetworks', 'microsoft.network/azurefirewalls',
+    'microsoft.network/firewallpolicies', 'microsoft.web/serverfarms', 'microsoft.web/sites/slots',
+    'microsoft.web/hostingenvironments', 'microsoft.compute/capacityreservationgroups',
+    'microsoft.compute/capacityreservationgroups/capacityreservations',
+    'microsoft.compute/virtualmachinescalesets', 'microsoft.containerservice/managedclusters')
+| join kind=leftouter (resourcecontainers
+    | where type =~ 'microsoft.resources/subscriptions'
+    | project subscriptionId, offer = tostring(properties.subscriptionPolicies.quotaId)) on subscriptionId
+| project id, name, type = tolower(type), subscriptionId, resourceGroup, location, offer,
+    sku = iff(isnull(sku), properties.sku, sku),
+    allocation = properties.publicIPAllocationMethod, version = properties.publicIPAddressVersion,
+    ipConfiguration = properties.ipConfiguration, natGateway = properties.natGateway,
+    linkedPublicIPAddress = properties.linkedPublicIPAddress,
+    servicePublicIPAddress = properties.servicePublicIPAddress, publicIPPrefix = properties.publicIPPrefix,
+    rules = coalesce(array_length(properties.loadBalancingRules), 0)
+        + coalesce(array_length(properties.outboundRules), 0),
+    pools = properties.backendAddressPools, natRules = properties.inboundNatRules,
+    subnets = coalesce(array_length(properties.subnets), 0),
+    sourceVirtualNetwork = properties.sourceVirtualNetwork, serviceGateway = properties.serviceGateway,
+    gatewayType = properties.gatewayType, clients = properties.vpnClientConfiguration,
+    gateway1 = properties.virtualNetworkGateway1, gateway2 = properties.virtualNetworkGateway2,
+    state = properties.operationalState, scaling = properties.autoscaleConfiguration,
+    redirects = coalesce(array_length(properties.redirectConfigurations), 0),
+    networks = properties.gatewayIPConfigurations, ddosProtection = properties.enableDdosProtection,
+    addresses = coalesce(array_length(properties.ipConfigurations), 0), virtualHub = properties.virtualHub,
+    collections = coalesce(array_length(properties.applicationRuleCollections), 0)
+        + coalesce(array_length(properties.networkRuleCollections), 0)
+        + coalesce(array_length(properties.natRuleCollections), 0),
+    firewallPolicy = properties.firewallPolicy, settings = properties.additionalProperties,
+    groups = coalesce(array_length(properties.ruleCollectionGroups), 0), basePolicy = properties.basePolicy,
+    dns = properties.dnsSettings,
+    sites = properties.numberOfSites, linux = properties.reserved, spot = properties.isSpot,
+    environment = properties.hostingEnvironmentProfile, plan = properties.serverFarmId,
+    hosts = properties.dedicatedHostCount,
+    sharing = properties.sharingProfile, reservation = properties.reservationType,
+    schedule = properties.scheduleProfile,
+    cards = properties.virtualMachineProfile.networkProfile.networkInterfaceConfigurations,
+    reservationGroup = properties.virtualMachineProfile.capacityReservation.capacityReservationGroup,
+    restriction = properties.nodeResourceGroupProfile.restrictionLevel
+| order by id asc"""
 
 
 @dataclass(frozen=True)
@@ -539,6 +585,15 @@ class MetricBatch:
     interval: str
     # The dimension whose values come apart; empty for metrics that have none.
     dimension: str
+
+
+@dataclass(frozen=True)
+class ReservedMachines:
+    """A reservation of machines: how many it is charged for, and how many VMs are in it, the stopped ones too."""
+
+    # The capacity asked for may be more: a raise that failed is asked for still.
+    charged: int
+    vms: int
 
 
 @dataclass(frozen=True)
@@ -958,6 +1013,19 @@ class AzureCli:
         """Read the VMs of an AKS cluster's pools, in its node resource group; one that can't be read is left out."""
         query = POOL_VMS_QUERY.format(group=json.dumps(group))
         return list(listed(self._graph(query, [subscription]), _pool_vm).read)
+
+    def resources(self, subscriptions: Sequence[str]) -> List[Record]:
+        """Read what may be charged for though nothing uses it, as Resource Graph's rows."""
+        return self._graph(RESOURCES_QUERY, subscriptions)
+
+    def reserved_machines(self, reservation: str) -> ReservedMachines:
+        """Read how much of a reservation of machines, named by its resource id, is used."""
+        url = f"{reservation}?api-version={RESERVATIONS_API}&%24expand=instanceView"
+        properties = Record(self._rest("get", url), "Azure Compute").record("properties")
+        return ReservedMachines(
+            charged=properties.record("instanceView").record("utilizationInfo").integer("currentCapacity"),
+            vms=len(_records(properties, "virtualMachinesAssociated")),
+        )
 
     def run_shell_script(self, vm: str, script: str) -> str:
         """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""
