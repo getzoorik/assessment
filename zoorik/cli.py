@@ -33,6 +33,8 @@ from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow
 from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, PriceLists, aws_clusters, azure_clusters
 from zoorik.kubernetes.discovery import Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult, LineResult
+from zoorik.metrics.aws import AwsUse
+from zoorik.metrics.azure import AzureUse
 from zoorik.output import report_folder, write_report
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
@@ -294,12 +296,12 @@ def run_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -> 
         directory, http = clouds.azure_scope, runtime.http
         azure = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http), AzureFees(http))
         cluster_clouds.append(azure_clusters(clouds.azure, directory, azure, readers, chosen.no_invoke))
-        disk_clouds.append(azure_disks(clouds.azure, directory, azure.disks))
+        disk_clouds.append(azure_disks(clouds.azure, directory, azure.disks, AzureUse(clouds.azure, directory)))
     if isinstance(clouds.aws_scope, AwsScope):
         account, cli = clouds.aws_scope, clouds.aws
         aws = PriceLists(AwsMachinePrices(cli, runtime.clock), AwsEbsPrices(cli), AwsFees(cli))
         cluster_clouds.append(aws_clusters(cli, account, aws, readers))
-        disk_clouds.append(aws_disks(cli, account, aws.disks, runtime.clock))
+        disk_clouds.append(aws_disks(cli, account, aws.disks, AwsUse(cli), runtime.clock))
     console = runtime.console
     window = SampleWindow(chosen.sample_minutes)
     kubernetes = KubernetesAssessment(cluster_clouds, window, console.part(KUBERNETES))

@@ -37,8 +37,6 @@ from zoorik.disks.model import (
 from zoorik.disks.pools import MIN_VM_SLOTS, Demand, NotEstimated, Overloaded, Pool, aws_pool, azure_pool
 from zoorik.errors import AssessmentError, NotMeasured, PriceNotFound
 from zoorik.format import GIB, cents, count, half_up, usd
-from zoorik.metrics.aws import AwsUse
-from zoorik.metrics.azure import AzureUse
 from zoorik.metrics.model import (
     MEGABYTE,
     METRIC_DAYS,
@@ -95,15 +93,15 @@ class DiskCloud:
     prices: DiskPrices
 
 
-def azure_disks(cli: AzureCli, scope: AzureScope, prices: DiskPrices) -> DiskCloud:
-    """Read the VMs of scope's subscriptions through cli, and price their disks with prices."""
+def azure_disks(cli: AzureCli, scope: AzureScope, prices: DiskPrices, metrics: UseMetrics) -> DiskCloud:
+    """Read the VMs of scope's subscriptions through cli, with their disks' prices and metrics."""
     names = {sub.id: sub.name for sub in scope.subscriptions}
-    return DiskCloud(AZURE, AzureInventory(cli, scope), RunCommandReader(cli, names), AzureUse(cli, scope), prices)
+    return DiskCloud(AZURE, AzureInventory(cli, scope), RunCommandReader(cli, names), metrics, prices)
 
 
-def aws_disks(cli: AwsCli, scope: AwsScope, prices: DiskPrices, clock: Clock) -> DiskCloud:
-    """Read the instances of scope's regions through cli, waiting on clock, and price their volumes with prices."""
-    return DiskCloud(AWS, AwsInventory(cli, scope), SsmReader(cli, clock), AwsUse(cli), prices)
+def aws_disks(cli: AwsCli, scope: AwsScope, prices: DiskPrices, metrics: UseMetrics, clock: Clock) -> DiskCloud:
+    """Read the instances of scope's regions through cli, waiting on clock, with the volumes' prices and metrics."""
+    return DiskCloud(AWS, AwsInventory(cli, scope), SsmReader(cli, clock), metrics, prices)
 
 
 @dataclass(frozen=True)
