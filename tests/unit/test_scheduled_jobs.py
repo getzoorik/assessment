@@ -39,15 +39,15 @@ SOURCE = ("affinity", "node_selector", "tolerations")
 REASON = "cannot list cronjobs.batch: access denied"
 
 
-def ended(minutes: int, days: int = 1) -> Run:
-    """Make a run of report that started some days before the read and took some minutes."""
+def ended(minutes: int, days: int = 1, *, completed: bool = True) -> Run:
+    """Make a run of report that started some days before the read and took some minutes, to complete or to fail."""
     started = READ_AT - timedelta(days=days)
-    return Run("shop", "report", started, started + timedelta(minutes=minutes))
+    return Run("shop", "report", started, started + timedelta(minutes=minutes), completed)
 
 
 def going(minutes: int) -> Run:
     """Make a run of report that started some minutes before the read, and goes on."""
-    return Run("shop", "report", READ_AT - timedelta(minutes=minutes), None)
+    return Run("shop", "report", READ_AT - timedelta(minutes=minutes), None, completed=False)
 
 
 def job_pod(name: str, on: Optional[str] = "n1", **changes: Any) -> ApiPod:
@@ -82,10 +82,20 @@ class JobHoursTest(unittest.TestCase):
         self.assertEqual(self.hours(ended(60), ended(50, days=2)), 14 * HOUR)
         self.assertEqual(self.hours(ended(30)), 10.5 * HOUR)
 
-    def test_a_run_that_goes_on_is_as_long_as_it_has_been(self) -> None:
-        """Three hours into a run the longest is 3 h, and 7 x 4 is 28. Twenty minutes into it nothing changes."""
-        self.assertEqual(self.hours(ended(60), going(180)), 28 * HOUR)
+    def test_a_run_that_goes_on_for_longer_than_those_that_ended_has_no_known_end(self) -> None:
+        """An hour into a run the longest is still 1 h, and 7 x 2 is 14. A minute later nobody knows what it takes."""
         self.assertEqual(self.hours(ended(60), going(20)), 14 * HOUR)
+        self.assertEqual(self.hours(ended(60), going(60)), 14 * HOUR)
+        self.assertIsNone(self.hours(ended(60), going(61)))
+        self.assertIsNone(self.hours(ended(60), going(20), going(61)))
+
+    def test_a_run_that_failed_can_make_the_longest_longer_but_doesnt_tell_alone(self) -> None:
+        """It may have ended early: of 2 hours beside one of 1 that completed, 7 x 3 is 21."""
+        failed = ended(120, days=2, completed=False)
+        self.assertEqual(self.hours(ended(60), failed), 21 * HOUR)
+        self.assertEqual(self.hours(ended(60), failed, going(120)), 21 * HOUR)
+        self.assertIsNone(self.hours(failed))
+        self.assertIsNone(self.hours(failed, going(20)))
 
     def test_a_job_that_fills_the_week_has_none(self) -> None:
         """Every 15 minutes, 5 minutes each: 672 x 65 minutes is 728 hours. Daily and 23 h each: 7 x 24 is all of it."""
@@ -255,14 +265,19 @@ class StepTest(unittest.TestCase):
         )
 
     def test_a_job_that_frees_no_more_than_it_costs_goes_back(self) -> None:
-        """Mail's core is beside web on m2, which stays for web: mail's copy would add $12. Report's frees m1."""
-        pods = [self.job("m1"), self.job("m2", 1000, MAIL), self.web("a", "m2")]
-        today = state([pool()], [machine("m1"), machine("m2")], pods)
-        step = self.step(today, {REPORT: 14 * HOUR, MAIL: 14 * HOUR})
+        """Mail's core is beside web on m2, which stays for web: mail's copy would add $12.17.
+
+        Report's copy frees m1 and sync's m3: 146 + 2 x 12.17.
+        """
+        sync = Workload("CronJob", "shop", "sync")
+        pods = [self.job("m1"), self.job("m2", 1000, MAIL), self.job("m3", job=sync), self.web("a", "m2")]
+        today = state([pool()], [machine("m1"), machine("m2"), machine("m3")], pods)
+        step = self.step(today, {job: 14 * HOUR for job in (REPORT, MAIL, sync)})
         left = step.apply(today)
-        self.assertEqual(month(left), 158)
-        self.assertEqual(where(left), {"report-m1": "job/shop/report/m1", "mail-m2": "m1", "a": "m1"})
-        self.assertEqual(list(step.changed(today, left)), [REPORT])
+        self.assertEqual(month(left), 170)
+        apart = {"report-m1": "job/shop/report/m1", "sync-m3": "job/shop/sync/m3"}
+        self.assertEqual(where(left), {**apart, "mail-m2": "m1", "a": "m1"})
+        self.assertEqual(list(step.changed(today, left)), [REPORT, sync])
 
     def test_a_job_that_frees_just_what_it_costs_goes_back(self) -> None:
         """Mail's copies of two machines cost half of $182.50 each, and free one of them for 182.50: web's 2 x 2 cores.
@@ -291,6 +306,13 @@ class StepTest(unittest.TestCase):
         left = step.apply(today)
         self.assertEqual((month(Spot().apply(today)), month(Spot().apply(left))), (803, 669))
         self.assertEqual(list(step.changed(today, left)), [REPORT])
+
+    def test_what_packing_alone_saves_is_no_jobs(self) -> None:
+        """Web's core on each of two machines fits one: $292 to 146. Report's beside it frees none, at 0.9 x 146."""
+        pods = [self.job("m1", 1000), self.web("a", "m1", 1000), self.web("b", "m2", 1000)]
+        today = state([pool()], [machine("m1"), machine("m2")], pods)
+        self.assertEqual(month(OneBigPool(today.machines).apply(today)), 146)
+        self.assertIs(self.run_on(today, hours=0.9 * 168 * HOUR), today)
 
     def test_jobs_that_cost_more_apart_stay(self) -> None:
         """Report and mail share m1 at 0.7 of the week each: 2 x 102.20 is more than 146, and one of them frees none."""

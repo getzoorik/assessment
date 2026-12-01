@@ -679,25 +679,23 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(
             self.read.schedules.runs,
             (
-                Run("batch", "report", started, None),
-                Run("batch", "report", datetime(2025, 12, 31), datetime(2025, 12, 31, 1)),
+                Run("batch", "report", started, None, completed=False),
+                Run("batch", "report", datetime(2025, 12, 31), datetime(2025, 12, 31, 1), completed=True),
             ),
         )
-        conditions: Dict[str, Tuple[Json, Optional[datetime]]] = {
-            "completed": (
-                {"type": "Complete", "status": "True", "lastTransitionTime": at},
-                datetime(2026, 1, 1, 1, 30),
-            ),
-            "failed": ({"type": "Failed", "status": "True", "lastTransitionTime": at}, datetime(2026, 1, 1, 1, 30)),
-            "about to": ({"type": "SuccessCriteriaMet", "status": "True", "lastTransitionTime": at}, None),
-            "not": ({"type": "Complete", "status": "False", "lastTransitionTime": at}, None),
-            "no time": ({"type": "Complete", "status": "True"}, None),
+        half_past = datetime(2026, 1, 1, 1, 30)
+        conditions: Dict[str, Tuple[Json, Optional[datetime], bool]] = {
+            "completed": ({"type": "Complete", "status": "True", "lastTransitionTime": at}, half_past, True),
+            "failed": ({"type": "Failed", "status": "True", "lastTransitionTime": at}, half_past, False),
+            "about to": ({"type": "SuccessCriteriaMet", "status": "True", "lastTransitionTime": at}, None, False),
+            "not": ({"type": "Complete", "status": "False", "lastTransitionTime": at}, None, False),
+            "no time": ({"type": "Complete", "status": "True"}, None, False),
         }
-        for case, (condition, ended) in conditions.items():
+        for case, (condition, ended, completed) in conditions.items():
             with self.subTest(case):
                 raw = job("shop", "report-1", "report", STARTED)
                 raw["status"]["conditions"] = [condition]
-                self.assertEqual(kept_run(raw), Run("shop", "report", started, ended))
+                self.assertEqual(kept_run(raw), Run("shop", "report", started, ended, completed))
 
     def test_a_job_that_no_cron_job_made_or_that_hasnt_started_is_no_run(self) -> None:
         """Another controller's Job, one with no start yet, and one with no status."""

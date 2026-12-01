@@ -26,6 +26,7 @@ CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
 HERE = Place(AZURE, "sub-one", "westeurope", "cluster-one", "shop")
 GIT = Workload("Deployment", "shop", "git")
 CRASH = Workload("Deployment", "shop", "crash")
+ML = Workload("Deployment", "shop", "ml")
 
 
 def tail(held: Mapping[Workload, Autoscaled]) -> List[Step]:
@@ -106,6 +107,21 @@ class StepTest(unittest.TestCase):
         """Four machines with 2 cores of api and 4 of db's 2 each: db keeps all four."""
         today = side_by_side(4, (API, 1000), (DB, 3000))
         self.assertEqual(self.row(today, {API: Autoscaled(4, True)}).items, ())
+
+    def test_copies_on_machines_that_take_no_other_pods_have_no_part_of_the_saving(self) -> None:
+        """Four GPU machines run a copy of ml each, whose minimum of 4 is a file's: they stay, so the $73 are api's."""
+        gpus = [machine(f"g{number}", pool="node pool gpu", open=False) for number in range(4)]
+        copies = [placed(api_pod(f"ml-{each.name}", 2000, GIB), each.name, each.pool, ML) for each in gpus]
+        today = replace(
+            self.TODAY,
+            pools=(*self.TODAY.pools, pool("gpu")),
+            machines=(*self.TODAY.machines, *gpus),
+            pods=(*self.TODAY.pods, *copies),
+        )
+        row = self.row(today, {API: Autoscaled(4, True), ML: Autoscaled(4, True)})
+        self.assertEqual([(item.name, item.dollars) for item in row.items], [("api", 73)])
+        step = ManagedAutoscalers({ML: Autoscaled(4, True)})
+        self.assertIs(step.apply(today), today)
 
     def test_the_copies_are_those_of_the_last_hours(self) -> None:
         """A step before may have stopped apps at night: of the last phase's copies, api has 3, so one of them goes."""
