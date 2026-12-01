@@ -52,6 +52,7 @@ def api_pod(
         device_claims=False,
         started=None,
         waiting=(),
+        provisioned="",
     )
     return replace(pod, **changes)
 

@@ -59,8 +59,8 @@ zoorik/
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
                    Prices API), price_list.py (the AWS Price List's hourly prices), machines.py, fees.py (the fees a
                    cluster and its machines pay), disks.py, azure_disks.py, aws_ebs.py, disk_limits.py,
-                   unused_prices.py, balancer_prices.py and billed.py (prices by the name a bill gives what it
-                   charges for)
+                   unused_prices.py, balancer_prices.py, fargate_prices.py and billed.py (prices by the name a bill
+                   gives what it charges for)
   kubernetes/      the Kubernetes part: discovery.py (which clusters, and how each is read), collect.py (pools,
                    machines and pods), one_pool.py (the cluster as one big pool), placement.py (where a pod may run),
                    packing.py, catalogue.py (the machine types a region offers), allocatable.py (what a type a pool
@@ -71,8 +71,9 @@ zoorik/
                    commitment), model.py, assessment.py and steps/ (the saving steps, in order, and part_search.py, the
                    search for the cheapest mix of machine types); facts.py, azure_facts.py and aws_facts.py (what a cluster
                    pays for itself), fees.py (the fees it could do without), unjoined.py, azure_unjoined.py and
-                   aws_unjoined.py (machines with no node, clusters with no apps), balancers.py (which Ingresses one
-                   load balancer serves) and aws_balancers.py (today's, read for that)
+                   aws_unjoined.py (machines with no node, clusters with no apps), aws_fargate.py (the pods on Fargate,
+                   made smaller), balancers.py (which Ingresses one load balancer serves) and aws_balancers.py
+                   (today's, read for that)
   metrics/         what VMs and their disks did in the last 14 days: model.py, azure.py and aws.py
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
                    pools.py, model.py and assessment.py
@@ -179,6 +180,7 @@ A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds i
 - **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/cloud/premium_v2.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
 - **Disk sizes and limits:** the sizes in `zoorik/pricing/azure_disks.py`, what each type may be set to and does in `zoorik/pricing/disk_limits.py`, what a disk may become in `zoorik/account/azure_disk_types.py` and `zoorik/account/aws_disk_types.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. So does what no price list or record says of a VM type: how much a size sends, how much of its vCPUs a burstable one runs all day and how fast a vCPU is, in `zoorik/account/azure_machines.py` and `zoorik/account/aws_machines.py`. The pool sizing constants at the top of `zoorik/disks/pools.py` are the disk method's own; please open an issue before changing one.
 - **Load balancer limits:** the account's quotas are read at run time. The free rules, the size of a capacity unit, the listeners that check clients' certificates and the inbound rules of a security group in `zoorik/kubernetes/balancers.py` come from AWS's documentation. Link the page you used.
+- **Fargate sizes:** the sizes, the memory Fargate adds to a pod and how it counts a pod's containers, in `zoorik/kubernetes/aws_fargate.py`, come from AWS's documentation. Link the page you used.
 
 ## Code style
 
