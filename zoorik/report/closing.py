@@ -2,10 +2,10 @@
 
 "Not in the saving yet" names everything the run couldn't read or count, each with its reason: a cloud, another Azure
 directory, a subscription or region not listed, a cluster not assessed, a cluster's machines with no list price, its
-GPU machines, why its usage or its volumes weren't read, its workloads kept at today's requests, its nodes that are not
-machines, its cheaper machine types and its quiet times when they can't be counted, its machines with no spot price,
-each VM without a saving, the mounts of a VM in the saving that stay on their disks, and what a saving of either part
-couldn't read.
+GPU and Windows machines, why its usage or its volumes weren't read, its workloads kept at today's requests, its nodes
+that are not machines, its cheaper machine types and its quiet times when they can't be counted, its machines with no
+spot price, each VM without a saving, the mounts of a VM in the saving that stay on their disks, and what a saving of
+either part couldn't read.
 """
 
 from dataclasses import dataclass
@@ -122,15 +122,16 @@ def cluster_issues(cluster: ClusterResult) -> str:
 
 
 def closed_machines(cluster: ClusterResult) -> List[str]:
-    """Say which of a cluster's machines stay as they are, and why: those with no price, then those with a GPU."""
+    """Say which of a cluster's machines stay as they are, and why: those with no price, with a GPU and on Windows."""
     issues: List[str] = []
     unpriced = [line for line in cluster.lines if line.hourly is None]
     if unpriced:
         notes = "; ".join(sorted({line.note for line in unpriced}))
         issues.append(f"{count(sum(line.today for line in unpriced), 'machine')} not priced: {notes}")
-    if cluster.gpu_machines:
-        them = "it is" if cluster.gpu_machines == 1 else "they are"
-        issues.append(f"{count(cluster.gpu_machines, 'GPU machine')} left as {them}")
+    for machines, kind in ((cluster.gpu_machines, "GPU"), (cluster.windows_machines, "Windows")):
+        if machines:
+            them = "it is" if machines == 1 else "they are"
+            issues.append(f"{count(machines, f'{kind} machine')} left as {them}")
     return issues
 
 

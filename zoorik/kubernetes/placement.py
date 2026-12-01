@@ -3,8 +3,9 @@
 A pod fits a machine when its request fits what the machine has left, its node selection and tolerations allow the
 machine, its DoNotSchedule spread holds as the scheduler counts it, its volumes reach the machine, which has their
 drivers and takes their kinds of disk, its required pod affinity and anti-affinity hold both ways, its host ports are
-free, and the machine runs the OS and CPU architecture of the pod's machine today. A machine that a step makes takes no
-pod whose rules read a label it may have or not.
+free, and the machine runs the OS and Windows build of the pod's machine today, and a CPU architecture that the pod's
+images run on: that machine's, unless a step adds another. A machine that a step makes takes no pod whose rules read a
+label it may have or not.
 """
 
 from collections import Counter
@@ -32,6 +33,8 @@ from zoorik.kubernetes.model import MEMORY, ONE_POOL, PODS, ClusterState, Machin
 HOSTNAME = "kubernetes.io/hostname"
 OS_LABEL = "kubernetes.io/os"
 ARCH_LABEL = "kubernetes.io/arch"
+# Only a Windows machine has one.
+BUILD_LABEL = "node.kubernetes.io/windows-build"
 ZONE_LABEL = "topology.kubernetes.io/zone"
 # The labels that come from a machine's type, by key and by key prefix.
 TYPE_LABEL_KEYS = (
@@ -250,8 +253,9 @@ def volumes_reach(volumes: Sequence[PersistentVolume], labels: Mapping[str, str]
 
 
 def same_platform(pod: Pod, labels: Mapping[str, str]) -> bool:
-    """Tell whether the machine runs the OS and CPU architecture of the pod's machine today, which its images need."""
-    return labels.get(OS_LABEL) == pod.os and labels.get(ARCH_LABEL) == pod.arch
+    """Tell whether the machine runs the OS, CPU architecture and Windows build that the pod's images need."""
+    system = (labels.get(OS_LABEL), labels.get(BUILD_LABEL)) == (pod.os, pod.build)
+    return system and labels.get(ARCH_LABEL) in pod.archs
 
 
 def host_ports(pod: ApiPod) -> FrozenSet[HostPort]:

@@ -16,23 +16,32 @@ from tests.replay.kubernetes import (
     MACHINE_PRICES,
     PLAN_OFF,
     PRIVATE,
+    REFUSED_AUTOSCALERS,
     REFUSED_AWS,
     REFUSED_AZURE,
+    REFUSED_CRON_JOBS,
     REFUSED_VOLUMES,
     SCENARIOS,
     VM_TYPES,
     WINDOW,
     KubernetesScenario,
+    aks_arm,
+    aks_gpu,
     aks_list,
     aks_node,
     aks_record,
+    aks_windows,
     azure_scenario,
     containers,
     credentials,
     d4s_reads,
+    eks_arm,
+    eks_gpu,
+    eks_windows,
     invoked,
     kubeconfig,
     machines_read,
+    own_steps,
     pool_vms,
     quiet_hours,
     with_disks,
@@ -48,7 +57,7 @@ from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
-from zoorik.kubectl.objects import VOLUMES
+from zoorik.kubectl.objects import AUTOSCALERS, CRON_JOBS, VOLUMES
 from zoorik.kubernetes.assessment import (
     ClusterCloud,
     KubernetesAssessment,
@@ -72,6 +81,7 @@ BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 FEWER = "Fewer copies at quiet times"
 GP3 = "Machine disks on gp3"
 ACCESS_DENIED = f"access denied (it needs cluster-wide read access; {DOCS})"
+NO_CRON_JOBS = f"cannot list cronjobs.batch: {ACCESS_DENIED}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -428,6 +438,45 @@ class UnusedTest(unittest.TestCase):
         self.assertEqual(self.unused(BY_NAME["eks-instances-refused"]).unread, (why,))
 
 
+class OwnStepsTest(unittest.TestCase):
+    """What the customer saves with steps of their own, on a cluster read with kubectl."""
+
+    def test_the_customers_steps_take_the_cluster_from_1260_to_928_to_776_to_527(self) -> None:
+        """Without old's two pods: 98 for two machines on spot, and 5 x 166 for the others. Then report's is $14.
+
+        And then three of the other six machines go for half the week: 3 x 83 = $249.
+        """
+        cluster = only_cluster("aks-own-steps")
+        self.assertEqual((cluster.today, cluster.after), (1660, 1260))
+        rows = [(row.row, [(item.name, item.change, item.dollars) for item in row.items]) for row in cluster.manual]
+        old, report = ("old", "2 pods in CrashLoopBackOff", 332), ("report", "14 of 168 hours a week", 152)
+        api = ("api", "minimum 5 to 2 at quiet times", 249)
+        self.assertEqual(
+            rows,
+            [
+                ("Broken pods, and jobs for the hours they run", [old, report]),
+                ("Autoscalers in Git, Helm or KEDA", [api]),
+                ("Spare Windows machines", []),
+                ("Cheaper GPU machines", []),
+                ("ARM machines", []),
+            ],
+        )
+
+    def test_unread_autoscalers_leave_no_row_of_the_managed_ones(self) -> None:
+        """Step 7's reason says why, and nothing is counted: old's 332 and report's 152 stay."""
+        calls = d4s_reads("cluster-one", own_steps(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
+        rows = run(azure_scenario("own", calls, D4S_PRICES)).result.manual
+        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), *[(0, ())] * 4])
+
+    def test_unread_cron_jobs_leave_the_scheduled_jobs_as_they_are_and_say_why(self) -> None:
+        """Old's 332 stays, and the row has the reason. A cluster with no scheduled job's pods has none."""
+        for cluster, reasons in ((own_steps(), (f"scheduled jobs: {NO_CRON_JOBS}",)), (quiet_hours(), ())):
+            with self.subTest(reasons):
+                calls = d4s_reads("cluster-one", cluster, (CRON_JOBS, REFUSED_CRON_JOBS))
+                row = run(azure_scenario("own", calls, D4S_PRICES)).result.manual[0]
+                self.assertEqual((row.month, row.unread), (332 if reasons else 0, reasons))
+
+
 class PartOneTest(unittest.TestCase):
     """The rows the steps count in, on the clusters of the scenarios."""
 
@@ -483,6 +532,128 @@ class ClosedMachinesTest(unittest.TestCase):
         self.assertEqual(outcome.unused, [])
         self.assertEqual((result.today, result.after, result.gpu_machines), (664, 664, 4))
         self.assertEqual((result.workloads, result.cheaper_types), ((), ()))
+
+
+class GpuTest(unittest.TestCase):
+    """A cluster with GPU machines, whose apps each ask for a GPU, 1 CPU and 1 GiB, and peak at 900m and MiB."""
+
+    def row(self, cluster: ClusterResult) -> Saving:
+        """Give the row of the GPU machines."""
+        return next(row for row in cluster.manual if row.row == "Cheaper GPU machines")
+
+    def test_they_become_the_cheapest_size_with_the_same_gpus(self) -> None:
+        """Two NC16as T4 v3 are 2 x (1,098.65 + 20) = 2,237.30 with their P10s, and the D4s v5 166: 2,403.
+
+        No step lowers that, with the one that has no GPU the System one. Two NC4as T4 v3 are 2 x (480.34 + 20) =
+        1,000.68: 2,237 - 1,001 = $1,236.
+        """
+        outcome = run(aks_gpu())
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, cluster.gpu_machines), (2403, 2403, 2))
+        found = [(item.name, item.change, item.dollars) for item in self.row(cluster).items]
+        self.assertEqual(found, [("gpu", "2 machines to Standard_NC4as_T4_v3", 1236)])
+        self.assertEqual(self.row(cluster).unread, ())
+
+    def test_an_eks_machine(self) -> None:
+        """A g5.2xlarge is 884.76 + 5 = 889.76, and 888.88 with its root on gp3, $4.12: 890 to 889.
+
+        A g5.xlarge is 734.38 + 4.12 = 738.50 then, $739: 889 - 739 = $150. Their spot prices aren't there.
+        """
+        outcome = run(eks_gpu())
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, cluster.gpu_machines), (890, 889, 1))
+        found = [(item.name, item.change, item.dollars) for item in self.row(cluster).items]
+        self.assertEqual(found, [("gpu", "1 machine to g5.xlarge", 150)])
+
+
+class ArmTest(unittest.TestCase):
+    """A cluster whose apps can move to ARM machines, after the customer's other steps."""
+
+    def row(self, cluster: ClusterResult) -> Tuple[List[float], Tuple[str, ...]]:
+        """Give what the row of ARM machines saves, and what couldn't be read for it."""
+        (row,) = [row for row in cluster.manual if row.row == "ARM machines"]
+        return [item.dollars for item in row.items], row.unread
+
+    def test_an_aks_cluster(self) -> None:
+        """The steps before leave $527: $166 for the System machine, 98 for two on spot, 14 and 3 x 83 for half a week.
+
+        The System machine stays. A D4ps v5 is 109.50 + 20 = 129.50 with its P10, or 21.90 + 20 = 41.90 on spot: two on
+        spot are 84, and three for half the week 194.25. So 166 + 84 + 194 + 14 = 458 is left, and $69 is saved.
+        """
+        for version in ("1.29.1", "1.30.4"):
+            with self.subTest(version):
+                outcome = run(aks_arm(version))
+                self.assertEqual(outcome.unused, [])
+                cluster = outcome.result.clusters[0]
+                self.assertEqual([row.month for row in cluster.manual], [484, 249, 0, 0, 69])
+                self.assertEqual(self.row(cluster), ([69], ()))
+
+    def test_an_aks_cluster_with_defender_on_an_old_kubernetes_takes_none(self) -> None:
+        """The other steps save what they do, and the row says why."""
+        cluster = run(aks_arm("1.29.0")).result.clusters[0]
+        self.assertEqual([row.month for row in cluster.manual], [484, 249, 0, 0, 0])
+        self.assertEqual(self.row(cluster)[1], ("ARM machines need Kubernetes 1.30 with Defender",))
+
+    def test_an_eks_cluster(self) -> None:
+        """An m6i.xlarge is 146 + 5 = $151, and on spot with its root on gp3, $4.12, 58.40 + 4.12 = 62.52: $63.
+
+        An m7g.xlarge is 132.79 + 5 without the two, and 43.80 + 4.12 = 47.92 with them, $48: $15.
+        """
+        outcome = run(eks_arm())
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, self.row(cluster)), (151, 63, ([15], ())))
+
+
+class WindowsTest(unittest.TestCase):
+    """A cluster with Windows machines, with a pod of 1 core on each."""
+
+    def rows(self, cluster: ClusterResult) -> List[Tuple[str, str, float]]:
+        """Give what the row of the Windows machines has: each pool's name, what changes and what that saves."""
+        (row,) = [row for row in cluster.manual if row.row == "Spare Windows machines"]
+        return [(item.name, item.change, item.dollars) for item in row.items]
+
+    def test_they_cost_the_price_of_windows_and_go_to_one(self) -> None:
+        """Each of three is 292 + 20 = $312 with its P10, and the Linux one $166: $1,102, which no step lowers.
+
+        Their 3 cores are one machine's, so two go: $624.
+        """
+        outcome = run(aks_windows("None", 0.4))
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, cluster.windows_machines), (1102, 1102, 3))
+        self.assertEqual(self.rows(cluster), [("win", "3 machines to 1", 624)])
+
+    def test_a_licence_of_the_customers_own_leaves_the_price_of_linux(self) -> None:
+        """All four are $166 then, $664, and two that go are $332."""
+        cluster = run(aks_windows("Windows_Server", None)).result.clusters[0]
+        self.assertEqual((cluster.today, cluster.after), (664, 664))
+        self.assertEqual(self.rows(cluster), [("win", "3 machines to 1", 332)])
+
+    def test_a_type_with_no_list_price_of_windows_leaves_them_out(self) -> None:
+        """The cluster has the Linux machine's $166 alone, and the lines say why."""
+        cluster = run(aks_windows("None", None)).result.clusters[0]
+        self.assertEqual((cluster.today, cluster.after, cluster.windows_machines), (166, 166, 0))
+        notes = {line.note for line in cluster.lines if line.hourly is None}
+        self.assertEqual(notes, {"no Windows list price for Standard_D4s_v5 in westeurope"})
+
+    def test_an_eks_cluster_prices_those_that_windows_alone_is_charged_for(self) -> None:
+        """Two m6i.xlarge at $0.40 with a root of $5, 594, and one with SQL Server's licence, which is in no cost.
+
+        On gp3 a root is $4.12: 592.24. The two's pods are one machine's, so the other goes: $296. The spot prices of
+        Windows aren't read.
+        """
+        outcome = run(eks_windows())
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, cluster.windows_machines), (594, 592, 2))
+        self.assertEqual(self.rows(cluster), [("win", "2 machines to 1", 296)])
+        unread = [reason for row in cluster.manual for reason in row.unread]
+        self.assertEqual(unread, ["Windows machines: their licence isn't priced"])
+        lines = [(line.today, line.hourly, line.note, line.cost_today) for line in cluster.lines]
+        self.assertEqual(lines, [(2, 0.4, "", 594), (1, None, "its licence isn't priced", 0)])
 
 
 class VolumesNotReadTest(unittest.TestCase):

@@ -7,8 +7,8 @@ machine gives pods the least that any of the part's pools would leave on it, as 
 DaemonSet of the cluster.
 """
 
-from dataclasses import dataclass, replace
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from zoorik.kubernetes.allocatable import ClusterNodes, PoolModel, TypeRoom, part_room, pool_model
 from zoorik.kubernetes.catalogue import (
@@ -24,7 +24,7 @@ from zoorik.kubernetes.model import ONE_POOL, ClusterState, Machine, Pool
 from zoorik.kubernetes.one_pool import special
 from zoorik.kubernetes.placement import ARCH_LABEL
 from zoorik.kubernetes.steps.packed import moved
-from zoorik.kubernetes.steps.part_search import Offer, Outcome, Part, PartSearch, search_of
+from zoorik.kubernetes.steps.part_search import Made, Offer, Outcome, Part, PartSearch, search_of
 from zoorik.savings import DIRECT
 
 ROW = "cheaper machine types"
@@ -46,6 +46,10 @@ class Planned:
 
     candidates: Mapping[Part, Tuple[Candidate, ...]]
     reasons: Tuple[str, ...]
+    # The candidates of its GPU machines, for the customer's own step, by machine.
+    gpus: Mapping[str, Tuple[Candidate, ...]] = field(default_factory=dict)
+    # The ARM machine types of its amd64 parts, for another of the customer's own steps.
+    arm: Mapping[Part, Tuple[Candidate, ...]] = field(default_factory=dict)
 
 
 def part_of(machine: Machine, types: Mapping[str, MachineType]) -> Optional[Part]:
@@ -90,30 +94,40 @@ def disks_in(kind: MachineType, zone: str, zonal: FrozenSet[str]) -> Optional[Fr
 
 def plans(cluster: ClusterNodes, types: Mapping[str, MachineType]) -> Planned:
     """Give each part's candidates, or why its nodes don't show what a new machine gives."""
-    zonal = frozenset(zone for kind in types.values() for zone in kind.zones)
     found: Dict[Part, Tuple[Candidate, ...]] = {}
     reasons: Set[str] = set()
     for part, machines in parts_of(cluster.state, types).items():
-        ids = {machine.pool for machine in machines}
-        pools = [pool for pool in cluster.state.pools if pool.id in ids]
-        read = [pool_model(cluster, pool, types) for pool in pools]
-        models = [model for model in read if isinstance(model, PoolModel)]
-        if not models:
-            reasons.update(reason for model in read if not isinstance(model, PoolModel) for reason in model)
-            continue
-        zones = {machine.zone for machine in machines}
-        nodes = nodes_of(machines, pools)
-        candidates = []
-        for kind in types.values():
-            if kind.architecture != part.architecture or kind.burstable or kind.gpu or kind.lacks & nodes:
-                continue
-            disks = {zone: disks_in(kind, zone, zonal) for zone in zones}
-            where = {zone: given for zone, given in disks.items() if given is not None}
-            room = part_room(models, kind)
-            if where and room is not None:
-                candidates.append(Candidate(kind, room, where))
-        found[part] = tuple(candidates)
+        each = candidates_of(cluster, machines, part.architecture, types)
+        if isinstance(each, tuple):
+            found[part] = each
+        else:
+            reasons |= each
     return Planned(found, tuple(sorted(reasons)))
+
+
+def candidates_of(
+    cluster: ClusterNodes, machines: Sequence[Machine], architecture: str, types: Mapping[str, MachineType]
+) -> Union[Tuple[Candidate, ...], FrozenSet[str]]:
+    """Give a part's candidates of an architecture, or why none of its pools' nodes show what a new machine gives."""
+    ids = {machine.pool for machine in machines}
+    pools = [pool for pool in cluster.state.pools if pool.id in ids]
+    read = [pool_model(cluster, pool, types) for pool in pools]
+    models = [model for model in read if isinstance(model, PoolModel)]
+    if not models:
+        return frozenset(reason for model in read if not isinstance(model, PoolModel) for reason in model)
+    zonal = frozenset(zone for kind in types.values() for zone in kind.zones)
+    zones = {machine.zone for machine in machines}
+    nodes = nodes_of(machines, pools)
+    candidates = []
+    for kind in types.values():
+        if kind.architecture != architecture or kind.burstable or kind.gpu or kind.lacks & nodes:
+            continue
+        disks = {zone: disks_in(kind, zone, zonal) for zone in zones}
+        where = {zone: given for zone, given in disks.items() if given is not None}
+        room = part_room(models, kind)
+        if where and room is not None:
+            candidates.append(Candidate(kind, room, where))
+    return tuple(candidates)
 
 
 class CheaperTypes:
@@ -124,10 +138,17 @@ class CheaperTypes:
     assumption = ""
     todo = DIRECT
 
-    def __init__(self, today: ClusterState, offers: Mapping[Part, Sequence[Offer]]) -> None:
-        """Search each part that has offers, in the zones where today's machines of it are."""
+    def __init__(
+        self, today: ClusterState, offers: Mapping[Part, Sequence[Offer]], made: Optional[Made] = None
+    ) -> None:
+        """Search each part that has offers, in the zones where today's machines of it are.
+
+        Its new machines are what made says; without it, those of the part's architecture, which may be System ones
+        where one of today's is.
+        """
+        system = {machine.labels.get(ARCH_LABEL) for machine in today.machines if machine.system}
         self._searches = {
-            part: search_of(today, part, found)
+            part: search_of(today, part, found, made or Made(part.architecture, part.architecture in system))
             for part, found in offers.items()
             if any(part.has(machine) for machine in today.machines)
         }

@@ -4,20 +4,34 @@ A new machine of a pool has the pool's kind of disk, at the size of the pool's l
 vCPUs than the pool's machines have. Where all the pool's disks are local storage, it has one too when its type has room
 for it, and that costs nothing. Where the pool's disks aren't known, it has AKS's default disk.
 
-Defender for Containers charges for each vCPU of a subscription whose plan is on. AKS Automatic charges for each vCPU
-too, by a price that no read tells for a machine, so that fee is uncounted.
+Defender for Containers charges for each vCPU of a subscription whose plan is on; whether for a Windows machine's isn't
+said, so it counts nothing there. AKS Automatic charges for each vCPU too, by a price that no read tells for a machine,
+so that fee is uncounted.
+
+A Windows machine pays for Windows, unless the cluster has a licence of the customer's own, or its subscription's offer
+includes it or isn't known.
 """
 
 from dataclasses import dataclass
 from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from zoorik.cloud.azure import AzureCli, OsDisk
+from zoorik.cloud.azure import WINDOWS_LICENCES, AzureCli, OsDisk
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable, together, vcpus_of
+from zoorik.kubernetes.extras import (
+    UNKNOWN_DISK,
+    Extra,
+    not_known,
+    not_priced,
+    not_readable,
+    runs_windows,
+    together,
+    vcpus_of,
+)
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
 from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.pricing.fees import AzureFees
+from zoorik.pricing.machines import System
 
 PREMIUM_LRS = "Premium_LRS"
 # The size in GB that AKS makes a disk nobody sized, by the vCPUs its machine has fewer of, and for more than these.
@@ -121,10 +135,16 @@ class AksExtras:
     goes: Mapping[str, DiskSpec]
     # A month; a disk with no list price isn't in it.
     prices: Mapping[DiskSpec, float]
+    # What the price of its Windows machines holds.
+    windows: System
 
     def machine(self, machine: Machine) -> Extra:
         """Give what goes when a machine goes, as far as the run knows it."""
-        return together(self._disk(machine), self.fees.on(self.vcpus[machine.name]))
+        return together(self._disk(machine), self.fees.on(0 if runs_windows(machine) else self.vcpus[machine.name]))
+
+    def system(self, machine: Machine) -> System:
+        """Give the system that a machine's list price holds."""
+        return self.windows if runs_windows(machine) else System.LINUX
 
     def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
         """Give what a new machine of a type would cost in a pool at most; None when a disk of it has no price."""
@@ -159,7 +179,7 @@ class AzureExtras:
         """Read it for one cluster, from each machine that may have a price."""
         machines = [machine for machine in state.machines if not machine.note]
         if not machines:
-            return AksExtras((), VcpuFees(0.0, False), {}, {}, {}, {})
+            return AksExtras((), VcpuFees(0.0, False), {}, {}, {}, {}, System.LINUX)
         disks, notes = self._disks(source, machines)
         vcpus = vcpus_of(source)
         pools = own_by_pool(machines, vcpus, disks, types)
@@ -169,7 +189,19 @@ class AzureExtras:
         }
         prices, unpriced = self._priced(cluster.region, {*goes.values(), *wanted})
         fees, unpaid = self._vcpu_fees(cluster, source.vcpu_fee)
-        return AksExtras((*notes, *unpriced, *unpaid), fees, vcpus, pools, goes, prices)
+        windows = self._windows(cluster, source.licence) if any(map(runs_windows, machines)) else System.LINUX
+        return AksExtras((*notes, *unpriced, *unpaid), fees, vcpus, pools, goes, prices, windows)
+
+    def _windows(self, cluster: ClusterId, licence: str) -> System:
+        """Give the system that the price of a cluster's Windows machines holds: Windows, where they are sure to pay."""
+        if licence in WINDOWS_LICENCES:
+            return System.LINUX
+        try:
+            holders = self._cli.containers(self._cli.readable_subscriptions(self._subscriptions))
+        except AssessmentError:
+            return System.LINUX
+        holder = holders.get((cluster.account.lower(), ""))
+        return System.WINDOWS if holder is not None and holder.windows_price else System.LINUX
 
     def _disks(self, source: ClusterRead, machines: Sequence[Machine]) -> Tuple[Dict[str, OsDisk], List[str]]:
         """Read the known disks of machines by name, and say why others aren't known."""

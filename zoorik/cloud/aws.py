@@ -12,6 +12,7 @@ from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Un
 
 from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, parts, utc_text
 from zoorik.cloud.fields import Listed, Record, listed, parse_json, texts_of
+from zoorik.cloud.gpus import Gpus
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
     AccessDenied,
@@ -142,6 +143,8 @@ ACCELERATORS = (
     ("FpgaInfo", "Fpgas"),
     ("MediaAcceleratorInfo", "Accelerators"),
 )
+# The part of a GPU that each of a type's GPUs is, when it is a whole one.
+WHOLE = 1.0
 # The tags of so many load balancers come in one call.
 TAGS_AT_ONCE = 20
 # What an ARN of a load balancer holds before the name its metrics have.
@@ -342,6 +345,8 @@ class InstanceType:
     max_interfaces: int
     ipv4_per_interface: int
     facts: TypeFacts
+    # Those it has whole, all of one kind; None for a part of one, and where AWS doesn't say.
+    gpus: Optional[Gpus] = None
 
     @property
     def nitro(self) -> bool:
@@ -1150,6 +1155,7 @@ def _instance_type(record: Record) -> InstanceType:
     optimized = ebs.optional_record("EbsOptimizedInfo")
     storage = record.optional_record("InstanceStorageInfo")
     network = record.record("NetworkInfo")
+    gpus = record.optional_record("GpuInfo")
     cards = {card.integer("NetworkCardIndex"): card for card in network.records("NetworkCards")}
     default_card = cards.get(network.integer("DefaultNetworkCardIndex"))
     if default_card is None:
@@ -1160,7 +1166,7 @@ def _instance_type(record: Record) -> InstanceType:
         memory_mib=record.record("MemoryInfo").integer("SizeInMiB"),
         architectures=tuple(record.record("ProcessorInfo").texts("SupportedArchitectures")),
         burstable=record.flag("BurstablePerformanceSupported"),
-        gpu=record.optional_record("GpuInfo") is not None,
+        gpu=gpus is not None,
         hvm="hvm" in record.texts("SupportedVirtualizationTypes"),
         max_attachments=ebs.optional_integer("MaximumEbsAttachments"),
         attachment_limit=ebs.optional_text("AttachmentLimitType"),
@@ -1172,7 +1178,24 @@ def _instance_type(record: Record) -> InstanceType:
         max_interfaces=default_card.integer("MaximumNetworkInterfaces"),
         ipv4_per_interface=network.integer("Ipv4AddressesPerInterface"),
         facts=_type_facts(record, network, optimized),
+        gpus=None if gpus is None else _whole_gpus(gpus),
     )
+
+
+def _whole_gpus(info: Record) -> Optional[Gpus]:
+    """Read the GPUs a type has whole; None for parts of one, for GPUs of two kinds, and where a detail is missing."""
+    devices = info.any_records("Gpus")
+    if len(devices) != 1:
+        return None
+    memory = devices[0].optional_record("MemoryInfo")
+    size = None if memory is None else memory.optional_integer("SizeInMiB")
+    maker, name, number = (
+        _text(devices[0], "Manufacturer"),
+        _text(devices[0], "Name"),
+        devices[0].optional_integer("Count"),
+    )
+    whole = devices[0].optional_number("GpuPartitionSize") in (None, WHOLE)
+    return Gpus(maker, name, size, number) if maker and name and size and number and whole else None
 
 
 def _type_facts(record: Record, network: Record, optimized: Optional[Record]) -> TypeFacts:

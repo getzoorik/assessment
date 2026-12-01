@@ -49,7 +49,51 @@ class Without:
 
     def apply(self, before: ClusterState) -> ClusterState:
         """Give the state without its last machine."""
-        return replace(before, machines=before.machines[:-1])
+        return without(before, 1)
+
+
+class DownTo:
+    """A step that takes the last machine away until so many are left."""
+
+    name = row = "Down"
+    assumption = ""
+    todo = DIRECT
+
+    def __init__(self, number: int) -> None:
+        """Leave number machines."""
+        self._number = number
+
+    def apply(self, before: ClusterState) -> ClusterState:
+        """Give the state without its last machine, unless it has no more than the number."""
+        return before if len(before.machines) <= self._number else without(before, 1)
+
+
+def without(before: ClusterState, number: int) -> ClusterState:
+    """Give the state without its last machines."""
+    return replace(before, machines=before.machines[:-number])
+
+
+class Same:
+    """A step that changes nothing."""
+
+    name = row = "Same"
+    assumption = ""
+    todo = DIRECT
+
+    def apply(self, before: ClusterState) -> ClusterState:
+        """Give the state it was given."""
+        return before
+
+
+class Counted(FirstOnSpot):
+    """A step of a tail that counts how often it runs."""
+
+    runs = 0
+
+    def apply(self, before: ClusterState) -> ClusterState:
+        """Give the state with its first machine on spot."""
+        self.runs += 1
+        return super().apply(before)
 
 
 class At:
@@ -100,7 +144,7 @@ class MonthTest(unittest.TestCase):
     def test_a_machine_on_spot_is_a_line_of_its_own_and_keeps_its_fee_and_disk(self) -> None:
         """One of two on spot: 158.30 is $158, and 730 x (0.05 + 0.01) + 5 = 48.80 is $49: $207."""
         both = FirstOnSpot().apply(fleet(2, WHOLE))
-        lines = {(pool().id, TYPE, Capacity.REGULAR): 158, (pool().id, TYPE, Capacity.SPOT): 49}
+        lines = {(pool().id, TYPE, Capacity.REGULAR, ""): 158, (pool().id, TYPE, Capacity.SPOT, ""): 49}
         self.assertEqual((line_months(both), month(both)), (lines, 207))
 
     def test_a_stopped_machine_whose_disk_stays_costs_the_disk(self) -> None:
@@ -117,7 +161,7 @@ class MonthTest(unittest.TestCase):
             machine("m2", pool=pool("gpu").id, hourly=None, note="no list price"),
         ]
         costs = line_months(state([pool(), pool("gpu")], machines, []))
-        self.assertEqual(costs, {(pool().id, TYPE, Capacity.REGULAR): 1})
+        self.assertEqual(costs, {(pool().id, TYPE, Capacity.REGULAR, ""): 1})
 
 
 class TailTest(unittest.TestCase):
@@ -139,6 +183,25 @@ class TailTest(unittest.TestCase):
         """The four machines are regular, for the next pipeline to start from."""
         after, _ = Pipeline([Without()], [FirstOnSpot()]).run(self.FIVE)
         self.assertEqual(after, replace(self.FIVE, machines=self.FIVE.machines[:4]))
+
+    def test_each_stage_gives_the_state_its_step_leaves(self) -> None:
+        """Four machines after the first and three after the second, each before the tail."""
+        stages = Pipeline([Without(), Without()], [FirstOnSpot()]).stages(self.FIVE)
+        self.assertEqual(
+            [(result.before, result.after, left) for result, left in stages],
+            [(621, 475, without(self.FIVE, 1)), (475, 329, without(self.FIVE, 2))],
+        )
+
+    def test_a_step_that_changes_nothing_is_not_measured_again(self) -> None:
+        """The tail runs once, on the state the step was given, and the step saves nothing."""
+        tail = Counted()
+        _, (result,) = Pipeline([Same()], [tail]).run(self.FIVE)
+        self.assertEqual((result.before, result.after, tail.runs), (621, 621, 1))
+
+    def test_steps_are_repeated_for_as_long_as_that_costs_less(self) -> None:
+        """Down from five machines to two, a machine each time, and once more, which leaves the two."""
+        self.assertEqual(Pipeline([DownTo(2)]).repeated(self.FIVE), without(self.FIVE, 3))
+        self.assertEqual(Pipeline([DownTo(5)]).repeated(self.FIVE), self.FIVE)
 
     def test_a_step_that_costs_more_once_settled_is_not_applied(self) -> None:
         """Five at $0.17 cost 620.50, $621, which is no more than the $621 with one on spot, so the step is applied.

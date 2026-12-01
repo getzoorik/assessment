@@ -98,19 +98,21 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
   - a cluster in any other state is named as not assessed;
   - a cluster whose API server doesn't answer is named as not assessed. When its endpoint is private only, the reason says to run the assessment from inside its VPC.
 
-In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges and HorizontalPodAutoscalers. It keeps only these fields:
-- **nodes:** name, labels, provider id, taints, capacity, allocatable and kubelet version;
-- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), whether it has a device claim, the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
-- **ReplicaSets and Jobs:** name, namespace and controller;
+In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges, HorizontalPodAutoscalers and CronJobs. It keeps only these fields:
+- **nodes:** name, labels, provider id, taints, capacity, allocatable, kubelet version and when it was made;
+- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), whether it has a device claim, the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Also when its machine took the pod on and, of each container and init container, how often it has restarted and, when it waits to run, the reason's name. Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
+- **ReplicaSets and Jobs:** name, namespace and controller. Of a Job, also when it started, and of each of its conditions the type, whether it holds and since when;
 - **volume claims and volumes:** names, the claim's namespace and volume, the volume's id, zone and region labels, node affinity, CSI driver and disk type;
 - **CSINodes:** each node's CSI drivers and their attach limits;
 - **LimitRanges:** namespace, type, min, max and maxLimitRequestRatio;
-- **HorizontalPodAutoscalers:** namespace, the kind and name of the object each one scales, its minimum, its metrics' types, its policy to scale down, the label `app.kubernetes.io/managed-by`, and whether it has an owner, or a label or annotation of Argo CD, Flux, Helm or `kubectl apply`. Of each program that wrote it, the name, whether it updated or applied it, and whether the minimum is as it wrote it.
+- **HorizontalPodAutoscalers:** namespace, the kind and name of the object each one scales, its minimum, its metrics' types, its policy to scale down, the label `app.kubernetes.io/managed-by`, and whether it has an owner, or a label or annotation of Argo CD, Flux, Helm or `kubectl apply`. Of each program that wrote it, the name, whether it updated or applied it, and whether the minimum is as it wrote it;
+- **CronJobs:** name, namespace, schedule and whether it is suspended.
 
 A cluster whose nodes, pods, ReplicaSets or Jobs can't be read is named as not assessed. It is assessed without the other kinds, and the report gives the reason:
 - without its volume claims, its volumes or its CSINodes, every pod with a volume claim stays on its machine;
 - without its LimitRanges, its pods keep today's requests (no steps 1 and 5);
-- without its HorizontalPodAutoscalers, no app runs fewer copies at quiet times (no steps 7 and 8).
+- without its HorizontalPodAutoscalers, no app runs fewer copies at quiet times (no steps 7 and 8);
+- without its CronJobs, no scheduled job counts for the hours it runs.
 
 It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, pod IPs or what an annotation says.
 
@@ -118,7 +120,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **EKS nodes whose labels don't give their pool or how they are bought** (self-managed nodes): `aws ec2 describe-instances` gives each one's Auto Scaling group and whether it runs on spot.
 
-**Machine types,** for each region with a cluster whose machines can have a price, without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk, Ultra Disk and encryption-at-host support, room for an OS disk on local storage, data-disk slots and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, virtualization types, GPUs, network interfaces, instance store and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
+**Machine types,** for each region with a cluster whose machines can have a price, without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk, Ultra Disk and encryption-at-host support, room for an OS disk on local storage, data-disk slots, GPUs and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, virtualization types, GPUs, network interfaces, instance store and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
 
 **The machines' own disks:**
 - for AKS, Azure Resource Graph gives the OS disk of every VM and scale set instance in the subscriptions: its kind and size, whether it is local storage, and whether it is deleted with its VM;
@@ -128,7 +130,13 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 - for AKS, `az rest` gives each subscription's plan of Microsoft Defender for Containers: whether it is on, and what is left of its trial. A cluster's record says whether it is of AKS Automatic;
 - for EKS, a node's labels say whether EKS Auto Mode runs it.
 
-**Machine prices,** each region's list, for today's machines and the types step 4 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the lists the disk part uses, and their fees from the same two price lists.
+**What a Windows machine pays for,** in a cluster that has one:
+- for AKS, the cluster's record gives the Windows licence its machines use, and Azure Resource Graph its subscription's offer;
+- for EKS, `aws ec2 describe-instances` gives what is charged for each machine.
+
+**Whether an AKS cluster takes ARM machines:** its record gives its Kubernetes version, and whether Defender for Containers's sensor is on.
+
+**Machine prices,** each region's list, for today's machines and the types that step 4 and the rows of GPU and ARM machines compare, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the lists the disk part uses, and their fees from the same two price lists.
 
 **What each cluster pays for itself:**
 - **AKS:** the cluster's tags, pricing tier, support plan, the number of machines of its pools, and whether a change is running on it, from the same `az aks list`; the tags of its resource group and its subscription, and the subscription's offer, from Azure Resource Graph;
@@ -207,7 +215,7 @@ Apart from the two steps below, the assessment only reads, and it writes only th
 
 ### One short-lived pod, only in AKS clusters read through command invoke
 
-An AKS cluster whose API server is private, or limited to authorized IP ranges, is read through `az aks command invoke`, one call per cluster. Azure starts a short-lived pod of its own in the cluster's `aks-command` namespace. The reads and the usage samples run in that pod, and the pod sends back only the fields above and each container's peak, compressed. Azure's CLI stops waiting after 5 minutes, so the run then reads the command's result until it ends.
+An AKS cluster whose API server is private, or limited to authorized IP ranges, is read through `az aks command invoke`, one call per cluster. Azure starts a short-lived pod of its own in the cluster's `aks-command` namespace. The reads and the usage samples run in that pod, and the pod sends back only the fields above, the cluster's time and each container's peak, compressed. Azure's CLI stops waiting after 5 minutes, so the run then reads the command's result until it ends.
 
 - Azure documents this pod as requesting 200m CPU and 500 MiB of memory. The report leaves it out.
 - Azure records each call in the activity log.
@@ -344,7 +352,7 @@ An instance that is read inside also needs the Systems Manager agent, registered
 **Inside each cluster:** the identity needs `get` and `list`, cluster-wide, on what the run reads. If it doesn't have them, a cluster admin can create this role and bind it. Replace `GROUP` with the Kubernetes group from the EKS access entry, or with the Entra ID group's object ID on AKS:
 
 ```bash
-kubectl create clusterrole zoorik-assess-read --verb=get,list --resource=nodes,pods,replicasets.apps,jobs.batch,persistentvolumeclaims,persistentvolumes,csinodes.storage.k8s.io,limitranges,horizontalpodautoscalers.autoscaling,pods.metrics.k8s.io
+kubectl create clusterrole zoorik-assess-read --verb=get,list --resource=nodes,pods,replicasets.apps,jobs.batch,persistentvolumeclaims,persistentvolumes,csinodes.storage.k8s.io,limitranges,horizontalpodautoscalers.autoscaling,cronjobs.batch,pods.metrics.k8s.io
 kubectl create clusterrolebinding zoorik-assess-read --clusterrole=zoorik-assess-read --group=GROUP
 ```
 
@@ -401,7 +409,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - What a new machine gives pods comes from your nodes: the least that any of the part's pools would leave on it. CPU is the type's vCPUs (on Azure, those the size runs, fewer than its parent's on a constrained size), less what your nodes have turned off. Memory is its listed memory, less what your nodes lack of theirs. Where each of a pool's nodes keeps exactly what the platform documents (AKS's reservation, Node Hardening's, or the EKS node images'; memory may be 1 MiB off, and on AKS before Kubernetes 1.29 1%), a new machine keeps what that says for its type. Where one doesn't, a new machine keeps the most any of the pool's nodes shows, scaled up with its size (an amount that a pool sets by a formula of vCPUs or in steps can't be followed). Pods are the fewest your nodes show, or on EKS the VPC CNI's figure for the type where your nodes follow it, at most 110 unless nodes of that size (below 30 vCPUs, or from there) show more. Ephemeral storage is the least your nodes show, at most 100 GiB on AKS, and 16 GiB on EKS where one of the types has instance store. A CSI driver's attach limit is the type's slots less the most your nodes hold back, and on EKS at most the smallest limit they show; a driver that one of a pool's nodes lacks isn't on its new machines. A part gets no step 4 only when that can't be told from any of its pools, because the region lists none of their machine types or none of their nodes gives its capacity, and the report says which.
 - The search: each candidate gets a lower bound, what the machines that stay cost and its price × the machines the other pods need on their scarcest resource. Single types are packed in lower-bound order until the next lower bound reaches the cheapest cost found. A type that another covers (at least as much of every resource and disk slot, the same kinds of disk, in all its zones, for no more) is skipped, so types that give the same room at the same price count once. Then, from the cheaper of the part as it is and the cheapest single type, for each k the pods of its k least-full machines move to new machines of a type, packed in the same order and with the same stop, while its other machines keep their pods; and again from each mix it finds, until none costs less. A part's search makes at most 10 million checks of a pod against a machine. It doesn't try every mix, so a cheaper one may exist.
 - A part on spot today is compared at spot prices, and its new machines are on spot.
-- In an AKS cluster with System node pools, a new regular machine may be the System machine that stays.
+- In an AKS cluster with System node pools, a new regular machine may be the System machine that stays, where the cluster has a System machine of its architecture today.
 - The run doesn't read your vCPU quotas and the subnets' free addresses: a cheaper type may need a quota increase first.
 
 **Step 5, start-up containers.** A pod reserves the larger of what it starts with and what it runs with, for as long as it runs. So a start-up container (an init container that isn't a sidecar) asks for no more CPU and memory than the pod's containers and sidecars do in all, less the sidecars that run beside it already. The machines are then packed, searched and packed again (steps 3 and 4).
@@ -447,10 +455,11 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1 to 3), by the CPU and memory each workload frees in step 1. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
 
 **Prices** are USD list prices:
-- **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 10. A size whose record says that it has no Spot machines has no Spot price, though the price list has one for some. An item of the list that can't be read prices nothing;
-- **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 10, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none.
+- **Azure:** for each machine type in its region, the cheapest pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 10. A size whose record says that it has no Spot machines has no Spot price, though the price list has one for some. An item of the list that can't be read prices nothing;
+- **AWS:** on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 10, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none;
+- **Windows:** a Windows machine has the price of Windows, whose licence is in it. On Azure it has the price of Linux where its cluster uses a licence of your own (Azure Hybrid Benefit), or its subscription's offer includes Windows, as Dev/Test and Visual Studio ones do, or isn't known; and Defender for Containers' fee counts nothing on it. On AWS it is priced only where Windows alone is charged for it: with another licence, such as SQL Server's or one of your own, it isn't.
 
-Only Linux machines are priced in the clusters. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
+A machine of a cluster that runs neither Linux nor Windows is not priced. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
 
 **Usage:**
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
@@ -459,6 +468,38 @@ Only Linux machines are priced in the clusters. A machine whose labels don't giv
 ### What you can change on a cluster yourself
 
 No step above changes these. Each is its own row, at list prices over 730 hours a month.
+
+**Broken pods, and jobs for the hours they run.** An app whose every pod is broken does no work, so you can delete it or scale it to 0. A scheduled job (a CronJob) needs its machines only while it runs, so you can run it in a pool that scales to 0 between its runs. The report states the assumption beside the figure: the broken apps aren't needed, and each scheduled job takes as long as its longest kept run and an hour.
+- A pod is broken when its machine took it on an hour or more ago, and one of its containers or init containers crashes again and again, or can't start. It crashes when it waits in CrashLoopBackOff and has restarted at least once for every ten minutes since then. It can't start when it has never run, and waits in ImagePullBackOff, ErrImagePull, InvalidImageName, ErrImageNeverPull, CreateContainerConfigError or CreateContainerError.
+- An app is broken when every pod of it that the run read is, so one that is broken in part isn't counted. Neither are the platform's own pods (those of `kube-system`, of the clouds' add-ons, and with the label `addonmanager.kubernetes.io/mode`) and static pods.
+- The broken apps leave the cluster as steps 1 to 6 leave it, and it is packed and searched again (steps 3 and 4) until that saves nothing more, each time only where the cluster costs no more after step 10. That is first done with them too, and what it saves then is in no row. A machine with a GPU, or on Windows, goes when only they were on it, unless it has no price or is of an AKS System pool. The saving is what the cluster costs after step 10 with them, less what it costs after step 10 without them.
+- A CronJob counts when its pods are on the cluster's machines while it is read, since they count all month in the steps above. Its machines then run for part of the week: as many runs as its schedule starts, each as long as the longest run that the cluster keeps, and an hour more for a machine to come and go. Days of the month and months that the schedule leaves out aren't taken off.
+- Its pods have the machines they are on to themselves for those hours, at those machines' prices, and the other apps are packed and searched again without them (steps 3 and 4). Step 10 doesn't count these machines among those that 20% of run on spot. A CronJob that saves nothing so, after step 10, stays as it is.
+- These stay as they are too: a CronJob with a machine that was made less than a day before its run, since that may have come for it and cost no more today; one that is suspended, that has no run that ended, whose schedule can't be read, or whose machines would run all week; and the platform's own. So does a pod that has to stay on its machine or be beside another pod, that asks for its machine by name, or that shares a volume with another app.
+
+**Autoscalers in Git, Helm or KEDA.** Step 8 leaves an autoscaler whose minimum something else sets, since that would set it again. Where that minimum is kept, you can set it to 2. The report states the assumption beside the figure: 2 copies hold each app for 12 hours a day.
+- It counts each autoscaler that step 8 leaves and whose minimum is above 2, by step 8's rule: at quiet times its app runs as many copies fewer as the minimum is above 2, beside the copies that steps 7 and 8 stop. What step 7 leaves as it is, such as a StatefulSet, stays so here.
+- An autoscaler that is told never to scale down keeps its copies until you let it, and of two on one app you have to leave one: Kubernetes scales no app that two of them hold.
+- The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with these autoscalers at 2. A cluster whose HorizontalPodAutoscalers couldn't be read isn't in this row.
+
+**Spare Windows machines.** The steps above leave a Windows machine as it is, so a Windows pool may have more machines than its apps need. You can scale it down.
+- Each pool's pods are packed onto as few of its Windows machines as hold them, and then those of all the pools onto as few of them all, as in steps 2 and 3. A pod runs on its own build of Windows only. One that may not move keeps its machine, and so does one that nothing recreates.
+- No Windows machine moves to another type or to spot, and none that has a GPU, or no price, is packed. One whose licence isn't priced is named.
+- The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with fewer Windows machines. Each pool's share goes by the CPU and memory of its machines that go.
+
+**Cheaper GPU machines.** The steps above leave a machine with GPUs as it is, so its type may have far more CPU and memory than its apps need beside the GPU. You can add a pool of a cheaper type with the same GPUs and move the apps there.
+- Each machine becomes the cheapest type that has the same GPUs, whole and as many of them, and the same CPU architecture, is offered where the machine is, and holds the machine's pods and DaemonSets. It stays in its pool, is bought as it is today, and keeps its pods and no others. On AKS, which GPUs a size has whole is as Microsoft's pages say it.
+- A machine keeps its type when a pod on it may not move, has a volume or a rule that the new type doesn't meet, has no measured usage and asks for no CPU or no memory, or uses more than it asks for. No machine of a cluster changes where a pod spreads, joins others or keeps apart by a label that comes with the machine's type.
+- A machine that gives pods another number of GPUs than its type has, because they are shared or split, keeps its type. One whose GPUs aren't known to be whole is named.
+- The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with the cheaper machines. Each pool's share goes by what its machines cost less.
+
+**ARM machines.** An ARM machine (arm64) costs less than one on x86 (amd64) with the same CPU and memory. An app runs on it only where its images are built for arm64, which a cluster doesn't say. The report states the assumption beside the figure: every app's images have an arm64 build.
+- The apps on the amd64 machines that steps 3 and 4 work on may then run on either. Each part of step 4 that is on amd64 may move to ARM types, by step 4's rules and bought as it is today, and the cluster is packed and searched again (steps 3 and 4) until that saves nothing more.
+- An app keeps to the architecture that it asks for, and one that asks for its machine's type, or reads a label that comes with it, stays on that type. Where the part moves to one ARM type, such apps are also tried together, on as few of its machines as hold them, and other apps fill these up. A DaemonSet takes its room on an ARM machine as on any.
+- A new ARM machine gives pods what step 4 says of its type, less 192 MiB and a 64th of its memory, since an arm64 system keeps more of it than an amd64 one.
+- An ARM machine that the cluster has today may take such apps too, and its own keep to ARM. A machine with a GPU, on Windows or with no price stays as it is. No new ARM machine is the System machine that an AKS cluster keeps, unless it has an ARM one today.
+- AKS takes no ARM machines on a cluster with Defender for Containers's sensor whose Kubernetes version is 1.29.0 or lower. Such a cluster is named.
+- The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with ARM machines.
 
 **Cluster fees.** The report states the assumption beside the figure: the standard or Free control plane is enough.
 - **AKS:** a non-production cluster on the Standard tier could be on the Free tier, once the cost analysis add-on, if it is on, is turned off. An Automatic cluster can't be on the Free tier, and neither can one of more than 1,000 machines. A cluster on the Premium tier is under support fees instead.
@@ -473,7 +514,7 @@ A cluster pays these fees whether or not the run could read what is in it, so ea
 
 **Machines that never joined, clusters with no apps.** The report states the assumption beside the figure: nobody plans to use these clusters.
 - **A machine that never joined** is a running machine of one of the cluster's own pools, node groups or Auto Scaling groups that started an hour or more ago and has no node. It counts at its own list price, without its disk. A machine in a warm pool, or in the middle of a change, isn't counted. Left out, and the report says why: the machines of a cluster with a change running on it, or with a node that doesn't say which machine it is, and those of an AKS pool that keeps stopped machines, which may be starting.
-- **A cluster with no apps** runs only the platform's own pods (those of `kube-system` and of the clouds' add-ons), DaemonSets' pods and static pods. Outside the platform's namespaces it keeps no ReplicaSet or Job of a controller's, no volume claim and no HorizontalPodAutoscaler, so a Deployment at zero copies isn't taken for none. A StatefulSet at zero copies with no volume claim, and a CronJob that keeps no finished Job, leave nothing to see. It counts whole: its machines as the steps above leave them, and what it pays for itself. No other row of this section counts it. A cluster whose volume claims or HorizontalPodAutoscalers couldn't be read is left out, and the report says why.
+- **A cluster with no apps** runs only the platform's own pods (those of `kube-system` and of the clouds' add-ons), DaemonSets' pods and static pods. Outside the platform's namespaces it keeps no ReplicaSet or Job of a controller's, no CronJob, no volume claim and no HorizontalPodAutoscaler, so a Deployment at zero copies isn't taken for none. A StatefulSet at zero copies with no volume claim leaves nothing to see. It counts whole: its machines as the steps above leave them, and what it pays for itself. No other row of this section counts it. A cluster whose volume claims, HorizontalPodAutoscalers or CronJobs couldn't be read is left out, and the report says why.
 
 **Shared load balancer (EKS).** The AWS Load Balancer Controller, or EKS Auto Mode, makes an Application Load Balancer for each Ingress that is in no group. Those of a cluster that one load balancer can serve are put together on one, first fit, the one with the most rules first. That saves the hourly fee of each one that goes. The report states the assumption beside the figure: one set of load balancer settings does for all of them, each host name leads to one load balancer, and you move its DNS.
 - Those that share one have the same scheme, network, kind of addresses and web ACL, and all are in the region's zones, in one Local Zone or on one Outpost. On a port several listen on, they have the same protocol, check of the client's certificate and sources let in, whichever security groups let them in. The other settings a load balancer has once, such as its name, tags, subnets, idle timeout, access logs and TLS policy, are taken to do for all of them: the controller refuses a group whose Ingresses say different things, so you give them one set.
@@ -646,7 +687,7 @@ Every figure is at list prices. Where your bill is below them, a line under the 
 **Not counted:**
 - credits;
 - Kubernetes clusters other than AKS and EKS;
-- in clusters: storage other than the machines' own disks, network, the load balancers and control-plane fees that stay, licences, AKS Automatic's fee on machines, and pods not yet placed on a machine;
+- in clusters: storage other than the machines' own disks, network, the load balancers and control-plane fees that stay, licences other than Windows, AKS Automatic's fee on machines, and pods not yet placed on a machine;
 - for VMs: charges for software other than Windows, data transfer and requests;
 - for disks: what today's disks are charged for transactions, I/O requests and bursting; snapshots; instance store; unmanaged (VHD) disks; scale-set (uniform) instances;
 - for unused resources: what they cost for traffic, data and requests.
@@ -654,7 +695,7 @@ Every figure is at list prices. Where your bill is below them, a line under the 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
-- in an assessed cluster: machines with no list price, machines' own disks that couldn't be read or have no list price, fees of machines that couldn't be read or aren't counted, machine disks on gp3 where it has no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies and autoscalers at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and why fewer than 20% of the machines run on spot (types with no spot price or no spot machines);
+- in an assessed cluster: machines with no list price, machines' own disks that couldn't be read or have no list price, fees of machines that couldn't be read or aren't counted, machine disks on gp3 where it has no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies and autoscalers at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), why scheduled jobs couldn't be counted for the hours they run (CronJobs the run couldn't read), and why fewer than 20% of the machines run on spot (types with no spot price or no spot machines);
 - in a region with EKS clusters: load balancers, or their requests, that couldn't be read;
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;

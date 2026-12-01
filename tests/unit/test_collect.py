@@ -4,11 +4,12 @@ import unittest
 from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from tests.replay.clusters import READ_AT
 from tests.unit.ec2 import NO_FACTS
 from tests.unit.fleet import api_pod
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.kubectl.api import Scaling, Snapshot, Storage
+from zoorik.kubectl.api import Scaling, Schedules, Snapshot, Storage
 from zoorik.kubectl.objects import (
     AffinityTerm,
     CsiNode,
@@ -49,6 +50,9 @@ TYPE_LABEL = "node.kubernetes.io/instance-type"
 DISK = "disk.csi.azure.com"
 FILES = {"file.csi.azure.com": UNBOUNDED}
 NO_VOLUMES = Storage((), (), (), None)
+NO_SCALING = Scaling((), None)
+NO_SCHEDULES = Schedules((), None, ())
+NO_USAGE = Usage({}, None)
 
 
 def node(name: str, labels: Mapping[str, str], provider_id: Optional[str] = None) -> Node:
@@ -66,7 +70,7 @@ def figures(state: ClusterState, *steps: Step) -> List[Tuple[int, int]]:
 
 def snapshot(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> Snapshot:
     """Make a snapshot of nodes and pods, with any other kind given by name."""
-    made = Snapshot(tuple(nodes), tuple(pods), (), NO_VOLUMES, (), Scaling((), None), Usage({}, None))
+    made = Snapshot(tuple(nodes), tuple(pods), (), NO_VOLUMES, (), NO_SCALING, NO_USAGE, READ_AT, NO_SCHEDULES)
     return replace(made, **kinds)
 
 
@@ -134,7 +138,7 @@ def karpenter(pool: str, capacity: Optional[str], **reservation: str) -> Dict[st
 def lines(collected: Collected) -> List[Tuple[str, Optional[str], Optional[Capacity], str]]:
     """Give each line, in order: its pool, machine type, capacity and note."""
     machines = sorted(collected.state.machines, key=lambda each: line_order(line_of(each)))
-    return list(dict.fromkeys((*line_of(machine), machine.note) for machine in machines))
+    return list(dict.fromkeys(map(line_of, machines)))
 
 
 def system(collected: Collected) -> Dict[str, List[bool]]:
@@ -338,18 +342,23 @@ class PoolsTest(unittest.TestCase):
         )
 
     def test_a_line_names_why_it_has_no_price(self) -> None:
-        """A Windows node is not priced, nor is a node that doesn't name its machine type."""
+        """A node that is neither on Linux nor on Windows is not priced, nor one that doesn't name its machine type."""
         windows = node("aks-win-0", {"kubernetes.azure.com/agentpool": "win", OS_LABEL: "windows"})
+        other = node("aks-bsd-0", {"kubernetes.azure.com/agentpool": "bsd", OS_LABEL: "freebsd"})
         untyped = replace(
             node("aks-odd-0", {"kubernetes.azure.com/agentpool": "odd"}),
             labels={HOSTNAME: "aks-odd-0", "kubernetes.azure.com/agentpool": "odd", OS_LABEL: "linux"},
         )
-        collected = collect(AKS_CLUSTER, aks_read([windows, untyped]))
+        collected = collect(AKS_CLUSTER, aks_read([windows, other, untyped]))
         self.assertEqual(
-            [note for _, _, _, note in lines(collected)],
-            ["its nodes don't name their machine type", "only Linux machines are priced"],
+            [(machine.name, machine.note) for machine in collected.state.machines],
+            [
+                ("aks-bsd-0", "only Linux and Windows machines are priced"),
+                ("aks-odd-0", "its nodes don't name their machine type"),
+                ("aks-win-0", ""),
+            ],
         )
-        self.assertEqual([machine.rate for machine in collected.state.machines], [None, None])
+        self.assertEqual([machine.rate for machine in collected.state.machines], [None, None, None])
 
     def test_a_machine_has_its_zone_labels_and_attach_limits(self) -> None:
         """The zone and labels come from the node; the drivers from its CSINode, with their limits or no limit."""
@@ -570,7 +579,19 @@ class PodsTest(unittest.TestCase):
         collected = collect(AKS_CLUSTER, aks_read(nodes, pods))
         self.assertEqual([pod.source.name for pod in collected.state.pods], ["web-1"])
         self.assertEqual(
-            (collected.state.pods[0].os, collected.state.pods[0].arch, collected.not_machines), ("linux", "amd64", 1)
+            (collected.state.pods[0].os, collected.state.pods[0].archs, collected.not_machines), ("linux", {"amd64"}, 1)
+        )
+
+    def test_a_pods_platform_is_its_machines(self) -> None:
+        """Its OS, its architecture and, on Windows, its build of it."""
+        pool_label = {"kubernetes.azure.com/agentpool": "apps"}
+        windows = {OS_LABEL: "windows", "node.kubernetes.io/windows-build": "10.0.20348"}
+        nodes = [node("aks-apps-0", pool_label), node("aks-win-0", {**pool_label, **windows})]
+        pods = [api_pod(f"on-{each.name}", node=each.name) for each in nodes]
+        found = collect(AKS_CLUSTER, aks_read(nodes, pods)).state.pods
+        self.assertEqual(
+            [(pod.os, pod.archs, pod.build) for pod in found],
+            [("linux", {"amd64"}, None), ("windows", {"amd64"}, "10.0.20348")],
         )
 
     def test_a_node_that_gives_pods_no_room_is_not_a_machine(self) -> None:

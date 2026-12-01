@@ -186,10 +186,19 @@ class NotInTheSavingTest(unittest.TestCase):
         """One is named in the singular, and three in the plural, after the machines with no price."""
         cluster = clusters_of("aks-public").clusters[0]
         self.assertEqual(cluster_issues(replace(cluster, gpu_machines=1)), "1 GPU machine left as it is")
-        unpriced = replace(cluster.lines[0], today=2, hourly=None, note="only Linux machines are priced")
+        unpriced = replace(cluster.lines[0], today=2, hourly=None, note="only Linux and Windows machines are priced")
         self.assertEqual(
             cluster_issues(replace(cluster, gpu_machines=3, lines=(unpriced,))),
-            "2 machines not priced: only Linux machines are priced; 3 GPU machines left as they are",
+            "2 machines not priced: only Linux and Windows machines are priced; 3 GPU machines left as they are",
+        )
+
+    def test_windows_machines_are_left_as_they_are(self) -> None:
+        """One and two, after the ones with a GPU."""
+        cluster = clusters_of("aks-public").clusters[0]
+        self.assertEqual(cluster_issues(replace(cluster, windows_machines=1)), "1 Windows machine left as it is")
+        self.assertEqual(
+            cluster_issues(replace(cluster, gpu_machines=1, windows_machines=2)),
+            "1 GPU machine left as it is; 2 Windows machines left as they are",
         )
 
     def test_what_the_machines_costs_leave_out_is_named(self) -> None:

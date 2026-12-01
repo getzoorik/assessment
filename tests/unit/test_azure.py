@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Dict, FrozenSet, List, Optional, Tuple, Type
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Type
 
 from tests.replay.bills import COSTS_URL, DAYS, cost_page, cost_query
 from tests.replay.recording import Call
@@ -56,6 +56,7 @@ from zoorik.cloud.azure import (
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
+from zoorik.cloud.gpus import Gpus
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, AssessmentError, CommandFailed, CommandTimedOut, NotSignedIn, UnexpectedResponse
 
@@ -205,7 +206,9 @@ def cluster(**changes: object) -> Dict[str, object]:
         "resourceGroup": "group-one",
         "location": "westeurope",
         "powerState": {"code": "Running"},
-        "kubernetesVersion": "1.30.4",
+        "kubernetesVersion": "1.35",
+        "currentKubernetesVersion": "1.35.9",
+        "securityProfile": {"defender": {"securityMonitoring": {"enabled": True}}},
         "apiServerAccessProfile": {"enablePrivateCluster": True, "disableRunCommand": False},
         "aadProfile": {"managed": True},
         "agentPoolProfiles": NAP_POOLS[:2],
@@ -214,6 +217,7 @@ def cluster(**changes: object) -> Dict[str, object]:
         "sku": {"name": "Base", "tier": "Standard"},
         "supportPlan": "KubernetesOfficial",
         "tags": {"env": "dev"},
+        "windowsProfile": {"adminUsername": "azureuser", "licenseType": "Windows_Server"},
     }
     record.update(changes)
     return record
@@ -372,6 +376,9 @@ class ClusterTest(CloudTestCase):
                     node_group="nodes-one",
                     stopping_pools=frozenset(),
                     spot_pools=frozenset(),
+                    licence="Windows_Server",
+                    defender=True,
+                    version="1.35.9",
                 )
             ],
         )
@@ -393,7 +400,9 @@ class ClusterTest(CloudTestCase):
     def test_what_a_cluster_pays_for_never_hides_the_cluster(self) -> None:
         """A field of it of another type says nothing, and so does a pool that isn't one; the cluster still reads."""
         for odd in (True, 3, "odd", ["odd"], {"name": ["odd"], "tier": 1}):
-            fields = ("sku", "provisioningState", "nodeResourceGroup", "supportPlan", "agentPoolProfiles", "tags")
+            texts = ("provisioningState", "nodeResourceGroup", "supportPlan")
+            objects = ("agentPoolProfiles", "tags", "windowsProfile", "securityProfile")
+            fields = ("sku", *texts, *objects, "currentKubernetesVersion")
             with self.subTest(odd):
                 self.read(cluster(**{field: odd for field in fields}))
                 self.read(cluster(agentPoolProfiles=[odd, {key: odd for key in NAP_POOLS[0]}]))
@@ -457,6 +466,24 @@ class ClusterTest(CloudTestCase):
         skus = [{"name": "Automatic", "tier": "Standard"}, {"name": "Base", "tier": "Free"}, {"name": None}, {}, None]
         records = [*(cluster(sku=sku) for sku in skus), cluster()]
         self.assertEqual([each.automatic for each in self.read(*records)], [True, False, False, False, False, False])
+
+    def test_a_cluster_with_defender_takes_arm_machines_from_kubernetes_1_29_1(self) -> None:
+        """One on 1.29.0 or lower takes none, nor does one whose version isn't given; without Defender any does."""
+        sensor: Dict[str, object] = {"defender": {"securityMonitoring": {"enabled": True}}}
+        off: List[object] = [None, {}, {"defender": None}, {"defender": {"securityMonitoring": None}}]
+        off += [{"defender": {"securityMonitoring": {"enabled": False}}}, "odd", {"defender": ["odd"]}]
+        old, new = ("1.29.0", "1.28.15", "1.9.11", None, 1.29), ("1.29.1", "1.29.10", "1.30.0", "2.0.0")
+
+        def reasons(profile: object, versions: Sequence[object]) -> List[str]:
+            records = [cluster(securityProfile=profile, currentKubernetesVersion=version) for version in versions]
+            return [each.no_arm for each in self.read(*records)]
+
+        reason = "ARM machines need Kubernetes 1.30 with Defender"
+        self.assertEqual(reasons(sensor, old), [reason] * 5)
+        self.assertEqual(reasons(sensor, new), [""] * 4)
+        for profile in off:
+            with self.subTest(profile):
+                self.assertEqual(reasons(profile, (*old, *new)), [""] * 9)
 
     def test_a_cluster_is_read_whatever_its_pools_hold(self) -> None:
         """Node auto-provisioning's pool has no size, count or max pods, a pool needs only a name, and none may be."""
@@ -832,6 +859,21 @@ class ResourceGraphTest(CloudTestCase):
             ("sub-one", "group-one"): Container("sub-one", True, "Group-One", {}, ""),
         }
         self.assertEqual([cli.containers(each) for each in (("sub-one",), ["sub-one"])], [expected, expected])
+
+    def test_some_offers_pay_no_windows_price(self) -> None:
+        """Dev/Test's, those of Visual Studio, partners and start-ups, and one that isn't known."""
+        paying = {
+            "PayAsYouGo_2014-09-01": True,
+            "EnterpriseAgreement_2014-09-01": True,
+            "MSDNDevTest_2014-09-01": False,
+            "CSPDEVTEST_2018-05-01": False,
+            "MSDN_2014-09-01": False,
+            "MPN_2014-09-01": False,
+            "BizSpark_2014-09-01": False,
+            "": False,
+        }
+        found = {offer: Container("sub-one", False, "Alpha", {}, offer).windows_price for offer in paying}
+        self.assertEqual(found, paying)
 
     def test_a_vm_row_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """The second of three rows has a data disk without its LUN: the first and the third are read."""
@@ -1416,6 +1458,50 @@ class ComputeSkusTest(CloudTestCase):
         }
         found = self.sizes(*(self.sku("virtualMachines", name) for name in names))
         self.assertEqual({name: found[name.lower()].confidential for name in names}, names)
+
+    def test_a_sizes_gpus_are_those_it_is_known_to_have_whole(self) -> None:
+        """Its name says which, in any letter case, and the list of sizes how many; one without a number has none known.
+
+        These are the sizes of Microsoft's pages. Those with a part of a GPU list one GPU too: an NV6ads A10 v5 has a
+        sixth, an NC36ds RTX PRO 6000 a quarter, and the V710 sizes parts of an AMD one.
+        """
+        t4, a10, rtx = ("NVIDIA", "T4", 16384), ("NVIDIA", "A10", 24576), ("NVIDIA", "RTX PRO 6000", 98304)
+        a100, h100 = ("NVIDIA", "A100", 81920), ("NVIDIA", "H100 NVL", 96256)
+        whole = {
+            "Standard_NC4as_T4_v3": (*t4, 1),
+            "standard_nc64as_t4_v3": (*t4, 4),
+            "Standard_NV36ads_A10_v5": (*a10, 1),
+            "Standard_NV36adms_A10_v5": (*a10, 1),
+            "Standard_NV72ads_A10_v5": (*a10, 2),
+            "Standard_NC24ads_A100_v4": (*a100, 1),
+            "Standard_NC96ads_A100_v4": (*a100, 4),
+            "Standard_NC40ads_H100_v5": (*h100, 1),
+            "Standard_NC80adis_H100_v5": (*h100, 2),
+            "Standard_NC144ds_xl_RTXPRO6000BSE_v6": (*rtx, 1),
+            "Standard_NC288lds_xl_RTXPRO6000BSE_v6": (*rtx, 2),
+            "Standard_ND96asr_v4": ("NVIDIA", "A100 SXM", 40960, 8),
+            "Standard_ND96amsr_A100_v4": ("NVIDIA", "A100 SXM", 81920, 8),
+            "Standard_ND96isr_H100_v5": ("NVIDIA", "H100 SXM", 81920, 8),
+            "Standard_ND96isr_H200_v5": ("NVIDIA", "H200 SXM", 144384, 8),
+            "Standard_ND96isr_MI300X_v5": ("AMD", "MI300X", 196608, 8),
+        }
+        parts = (
+            "Standard_NV6ads_A10_v5",
+            "Standard_NV18ads_A10_v5",
+            "Standard_NC36ds_xl_RTXPRO6000BSE_v6",
+            "Standard_NV4ads_V710_v5",
+            "Standard_NC6s_v3",
+            "Standard_NC4as_T4_v3_Promo",
+            "Standard_D4s_v5",
+        )
+        numbers = {**{name: gpus[3] for name, gpus in whole.items()}, **dict.fromkeys(parts, 1)}
+        listed = {name: [{"name": "GPUs", "value": str(number)}] for name, number in numbers.items()}
+        found = self.sizes(*(self.sku("virtualMachines", name, capabilities=said) for name, said in listed.items()))
+        expected = {name: Gpus(*whole[name]) if name in whole else None for name in numbers}
+        self.assertEqual({name: found[name.lower()].gpus for name in numbers}, expected)
+        for said in ([], [{"name": "GPUs", "value": "0"}]):
+            size = self.sizes(self.sku("virtualMachines", "Standard_NC4as_T4_v3", capabilities=said))
+            self.assertIsNone(size["standard_nc4as_t4_v3"].gpus)
 
     def test_a_size_says_what_it_holds(self) -> None:
         """Each from its own capability; the cache's throughput is the lower of its reads' and its writes'."""

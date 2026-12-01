@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
 from tests.replay.bills import COMPUTE, DAYS, cost_and_usage, cost_month
@@ -44,6 +44,7 @@ from zoorik.cloud.aws import (
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
+from zoorik.cloud.gpus import Gpus
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, CommandFailed, NotSignedIn, UnexpectedResponse
 
@@ -697,6 +698,38 @@ class Ec2Test(CloudTestCase):
         types = AwsCli(host, StartedCommands()).instance_types("eu-west-1")
         self.assertEqual(sorted(name for name, kind in types.items() if kind.gpu), ["g0.large", "g1.large", "g2.large"])
         self.assertFalse(types["m5.large"].gpu)
+
+    def test_a_types_gpus_are_those_it_has_whole(self) -> None:
+        """All of one kind, with every detail of them: a part of a GPU, two kinds or one detail less give none.
+
+        A type with whole GPUs may leave out which part of one each is. The GPUs of an x1.large, which isn't real, are
+        two of NVIDIA's T4, of 16 GiB each.
+        """
+        whole: Dict[str, object] = {
+            "Name": "T4",
+            "Manufacturer": "NVIDIA",
+            "Count": 2,
+            "MemoryInfo": {"SizeInMiB": 16384},
+        }
+        found = Gpus("NVIDIA", "T4", 16384, 2)
+        cases: List[Tuple[List[Dict[str, object]], Optional[Gpus]]] = [
+            ([whole], found),
+            ([{**whole, "GpuPartitionSize": 1.0}], found),
+            ([{**whole, "GpuPartitionSize": 0.125}], None),
+            ([{**whole, "Count": 0}], None),
+            ([whole, whole], None),
+            ([], None),
+            ([{**whole, "MemoryInfo": {}}], None),
+            *(([{key: value for key, value in whole.items() if key != left_out}], None) for left_out in whole),
+        ]
+        for devices, gpus in cases:
+            record = {**instance_type("x1.large"), "GpuInfo": {"Gpus": devices}}
+            host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [record]})])
+            with self.subTest(devices):
+                kind = AwsCli(host, StartedCommands()).instance_types("eu-west-1")["x1.large"]
+                self.assertEqual((kind.gpu, kind.gpus), (True, gpus))
+        host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [instance_type("m5.large")]})])
+        self.assertIsNone(AwsCli(host, StartedCommands()).instance_types("eu-west-1")["m5.large"].gpus)
 
     def test_a_types_accelerators_are_named(self) -> None:
         """Of every kind, each by its number and name; a type that lists none has none."""

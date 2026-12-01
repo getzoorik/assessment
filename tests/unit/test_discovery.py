@@ -117,6 +117,20 @@ class AksSourceTest(CloudTestCase):
                 with self.subTest(automatic, target=type(target)):
                     self.assertEqual(target.read(SampleWindow(0)).vcpu_fee, automatic)
 
+    def test_why_a_cluster_takes_no_arm_machines_is_read_with_it(self) -> None:
+        """Whether kubectl reads the cluster or command invoke does, as its Windows licence is."""
+        api = mock.create_autospec(DirectKubeApi, instance=True)
+        api.read.return_value = snapshot([])
+        readers = Readers(direct=lambda config: api, invoke=lambda cluster: api)
+        cli = mock.create_autospec(AzureCli, instance=True)
+        cli.write_kubeconfig.return_value = "kubeconfig"
+        for version, no_arm in (("1.29.0", "ARM machines need Kubernetes 1.30 with Defender"), ("1.30.0", "")):
+            aks = replace(AKS, defender=True, version=version, licence="Windows_Server")
+            for target in (AksDirect(cli, aks, readers), AksInvoke(aks, lambda cluster: api)):
+                with self.subTest(version, target=type(target)):
+                    found = target.read(SampleWindow(0))
+                    self.assertEqual((found.no_arm, found.licence, found.vcpu_fee), (no_arm, "Windows_Server", False))
+
     def test_a_record_that_cant_be_read_names_only_its_cluster(self) -> None:
         """The other cluster is read; each unreadable one is named by the region and name its record gives."""
         found = self.found(

@@ -10,10 +10,10 @@ on top.
 import math
 from dataclasses import dataclass
 from fractions import Fraction
-from typing import Dict, List, Mapping, Tuple
+from typing import Dict, Iterable, List, Mapping, Tuple
 
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubernetes.model import MEMORY, ClusterState, Workload, WorkloadResult
+from zoorik.kubernetes.model import MEMORY, ClusterState, Pod, Workload, WorkloadResult
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,16 @@ class Freed:
 
     cpu: int
     memory: int
+
+
+def asked(pods: Iterable[Pod]) -> Dict[Workload, Freed]:
+    """Give what each workload of some pods asks for with them, which it frees when they go."""
+    found: Dict[Workload, Freed] = {}
+    for pod in pods:
+        each = found.get(pod.workload, Freed(0, 0))
+        cpu, memory = pod.request.get(CPU, 0), pod.request.get(MEMORY, 0)
+        found[pod.workload] = Freed(each.cpu + cpu, each.memory + memory)
+    return found
 
 
 def name_of(workload: Workload) -> Tuple[str, str, str]:

@@ -95,16 +95,25 @@ def read_labels(pod: ApiPod) -> FrozenSet[str]:
     """Name the node labels a pod's rules read: its node selection's, and what it must spread, join or keep apart by."""
     keys = set(pod.node_selector)
     keys.update(item.key for term in pod.node_affinity or () for item in term.match_expressions)
-    keys.update(item.topology_key for item in pod.spread if item.when_unsatisfiable == DO_NOT_SCHEDULE)
+    return topologies(pod).union(keys)
+
+
+def topologies(pod: ApiPod) -> FrozenSet[str]:
+    """Name the node labels by which a pod must spread, join other pods or keep apart from them."""
+    keys = {item.topology_key for item in pod.spread if item.when_unsatisfiable == DO_NOT_SCHEDULE}
     keys.update(item.topology_key for item in (*pod.affinity, *pod.anti_affinity))
     return frozenset(keys)
 
 
+def has_gpu(machine: Machine, types: Mapping[str, MachineType]) -> bool:
+    """Tell whether a machine has a GPU."""
+    kind = None if machine.machine_type is None else types.get(machine.machine_type.lower())
+    return (kind is not None and kind.gpu) or any(machine.allocatable.get(resource) for resource in GPU_RESOURCES)
+
+
 def special(machine: Machine, types: Mapping[str, MachineType]) -> bool:
     """Tell whether a machine has a GPU, or runs another OS than Linux."""
-    kind = None if machine.machine_type is None else types.get(machine.machine_type.lower())
-    gpu = (kind is not None and kind.gpu) or any(machine.allocatable.get(resource) for resource in GPU_RESOURCES)
-    return machine.labels.get(OS_LABEL) != LINUX or gpu
+    return machine.labels.get(OS_LABEL) != LINUX or has_gpu(machine, types)
 
 
 def closed(machine: Machine, types: Mapping[str, MachineType]) -> bool:

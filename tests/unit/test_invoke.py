@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+from datetime import datetime
 from typing import Dict, List, Mapping, Optional, Sequence
 
 from tests.replay.clusters import (
@@ -12,6 +13,7 @@ from tests.replay.clusters import (
     METRICS_MISSING,
     METRICS_NOT_YET,
     METRICS_UNAVAILABLE,
+    NOW,
     SAMPLES,
     SMALL,
     Cluster,
@@ -28,6 +30,7 @@ from tests.replay.clusters import (
     large_cluster,
     owner,
     pod,
+    status,
     top,
     without,
     writer,
@@ -57,6 +60,7 @@ from zoorik.kubectl.objects import (
     TOOL_LABELS,
     HostPort,
     Json,
+    Waiting,
     Writer,
 )
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, NO_DATA, SampleWindow, Usage, peaks, top_table, usage_of
@@ -208,6 +212,14 @@ class InvokeReadTest(InvokeTestCase):
         with self.assertRaisesRegex(UnexpectedResponse, "^unexpected answer: command invoke gave no jobs section$"):
             self.invoke(logs)
 
+    def test_a_time_that_is_none_is_unexpected(self) -> None:
+        """Without the cluster's time nothing tells how old its pods are, so the inventory is refused."""
+        for text in ("Mon Jan  5 09:30:00 UTC 2026", "!sh: date: not found", ""):
+            with self.subTest(text), self.assertRaisesRegex(
+                UnexpectedResponse, "^unexpected answer: command invoke's now section is not a time$"
+            ):
+                self.invoke(invoke_logs(invoke_text(SMALL).replace(f"@@now\n{NOW}\n", f"@@now\n{text}\n")))
+
     def test_output_before_the_first_section_is_unexpected(self) -> None:
         """An inventory that starts with anything but a section is refused."""
         logs = invoke_logs("stray\n" + invoke_text(SMALL))
@@ -263,15 +275,15 @@ class ScriptTest(InvokeTestCase):
         self.assertEqual(read, self.direct(SMALL, SHORT_WINDOW))
         self.assertEqual(read, expected(SMALL))
         sample = "kubectl top pods -A --containers --no-headers --request-timeout=60s"
-        lists = [(kind, "") for kind in (*KINDS, *OPTIONAL_KINDS) if kind is not AUTOSCALERS]
-        lists.append((AUTOSCALERS, " --show-managed-fields"))
+        more = {AUTOSCALERS.name: " --show-managed-fields"}
         self.assertEqual(
             calls,
             [
-                f"kubectl get {kind.versioned} -A -o json --chunk-size=500 --request-timeout=60s{option}"
-                for kind, option in lists
+                f"kubectl get {kind.versioned} -A -o json --chunk-size=500 --request-timeout=60s"
+                + more.get(kind.name, "")
+                for kind in (*KINDS, *OPTIONAL_KINDS)
             ]
-            + [sample, "sleep 30", sample, "sleep 30", sample],
+            + ["date -u +%Y-%m-%dT%H:%M:%SZ", sample, "sleep 30", sample, "sleep 30", sample],
         )
 
     def test_the_script_asks_for_each_kind_in_the_version_the_direct_read_asks_for(self) -> None:
@@ -292,6 +304,7 @@ class ScriptTest(InvokeTestCase):
                 "csinodes.v1.storage.k8s.io",
                 "limitranges",
                 "horizontalpodautoscalers.v2.autoscaling",
+                "cronjobs.v1.batch",
             ],
         )
 
@@ -319,6 +332,30 @@ class ScriptTest(InvokeTestCase):
         self.assertEqual(read.pods[0].claims, ("data-db-0", "db-0-scratch", "both-db-0"))
         self.assertEqual(read.pods[0].init_containers[0].host_ports, (HostPort(8080, "TCP"),))
         self.assertEqual(read, self.direct(cluster, SHORT_WINDOW))
+
+    def test_the_script_keeps_how_a_pods_containers_do_as_the_direct_read_does(self) -> None:
+        """When the pod started, and why each container waits, how often it has restarted: no message, no last state."""
+        spec = {"initContainers": [container("setup")]}
+        statuses = [status("app", "CrashLoopBackOff", 16), status("proxy")]
+        pods = [
+            pod("shop", "web-0", "node-one", [container("app"), container("proxy")], statuses=statuses),
+            pod("shop", "web-1", "node-one", [container("app")], spec=spec, started="2026-01-05T07:30:00Z"),
+            pod("shop", "web-2", None, [container("app")], phase="Pending"),
+        ]
+        pods[1]["status"]["initContainerStatuses"] = [status("setup", "ImagePullBackOff")]
+        cluster = Cluster({**SMALL.objects, "pods": pods}, SAMPLES)
+        self.run_in_folder(cluster, SHORT_WINDOW)
+        read = self.invoke(self.logs, SHORT_WINDOW)
+        self.assertEqual(read, self.direct(cluster, SHORT_WINDOW))
+        self.assertEqual(
+            [(each.started, each.waiting) for each in read.pods],
+            [
+                (datetime(2026, 1, 1), (Waiting("CrashLoopBackOff", 16),)),
+                (datetime(2026, 1, 5, 7, 30), (Waiting("ImagePullBackOff", 0),)),
+                (None, ()),
+            ],
+        )
+        self.assertNotIn("private", sections_of(self.logs)["pods"])
 
     def test_the_script_keeps_what_shows_who_sets_an_autoscalers_minimum(self) -> None:
         """The script keeps each mark, its values left out, and who wrote the autoscaler, as the direct read does.

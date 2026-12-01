@@ -2,8 +2,8 @@
 
 Azure's come from the Compute SKUs of the subscription and region, AWS's from the region's instance types and the
 zones that offer each. A type keeps what the candidate filters and the allocatable model need: its vCPUs and nominal
-memory, its CPU architecture, whether it bursts or has GPUs, the zones it is offered in, the nodes it can't be, the
-disks it takes, its CSI driver's attach slots and, on Azure, the room it has for an OS disk of its own and, on AWS,
+memory, its CPU architecture, whether it bursts, its GPUs, the zones it is offered in, the nodes it can't be, the disks
+it takes, its CSI driver's attach slots and, on Azure, the room it has for an OS disk of its own and, on AWS,
 whether it has instance store and what the VPC CNI's max pods follow.
 """
 
@@ -12,6 +12,7 @@ from typing import Dict, FrozenSet, Iterable, Mapping, Optional, Protocol, Seque
 
 from zoorik.cloud.aws import XEN_ATTACHMENTS, AwsCli, InstanceType
 from zoorik.cloud.azure import AzureCli, ComputeSku
+from zoorik.cloud.gpus import Gpus
 from zoorik.format import MIB_PER_GIB
 from zoorik.kubectl.objects import PersistentVolume
 
@@ -24,8 +25,10 @@ ULTRA = "Ultra Disk"
 PREMIUM_TIERS = frozenset({"premium_lrs", "premium_zrs", "premiumv2_lrs", "ultrassd_lrs"})
 ULTRA_TIER = "ultrassd_lrs"
 # The kubernetes.io/arch value of each cloud's CPU architecture name; a type of any other architecture is left out.
-AZURE_ARCHITECTURES = {"x64": "amd64", "Arm64": "arm64"}
-AWS_ARCHITECTURES = {"x86_64": "amd64", "arm64": "arm64"}
+AMD64 = "amd64"
+ARM64 = "arm64"
+AZURE_ARCHITECTURES = {"x64": AMD64, "Arm64": ARM64}
+AWS_ARCHITECTURES = {"x86_64": AMD64, "arm64": ARM64}
 # How a driver's slots are counted, which says what each node holds back from them: an Azure node holds back the
 # same slots on every size; an EBS slot on a Nitro type without a dedicated limit is shared with network interfaces.
 DATA_DISKS = "data disks"
@@ -52,7 +55,7 @@ ISOLATED_SIZES = ("standard_e64i_v3", "standard_e64is_v3")
 # The arm64 family EKS's machine images don't run on.
 FIRST_GRAVITON = "a1"
 # EKS Auto Mode makes machines of these families, of more than one vCPU and of none of the smallest sizes. Those that
-# burst or have an accelerator aren't listed here.
+# burst or have an accelerator other than a GPU aren't listed here.
 AUTO_MODE_FAMILIES = frozenset(
     (
         *("c9g", "c9gd", "c8a", "c8g", "c8gb", "c8gd", "c8gn", "c8i", "c8i-flex", "c8ib", "c8id", "c8in", "c8ine"),
@@ -66,6 +69,8 @@ AUTO_MODE_FAMILIES = frozenset(
         *("r5", "r5a", "r5ad", "r5b", "r5d", "r5dn", "r5n", "r4", "r3"),
         *("z1d", "x8aedz", "x8g", "x8i", "x2gd", "x2idn", "x2iedn", "x2iezn", "hpc8a", "hpc7g"),
         *("i8g", "i8ge", "i7i", "i7ie", "i4g", "is4gen", "im4gn", "i4i", "i3", "i3en", "d3", "d3en"),
+        *("p6-b300", "p6-b200", "p5", "p5e", "p5en", "p4d", "p4de", "p3", "p3dn"),
+        *("g7e", "g7", "g6", "gr6", "g6e", "g5", "g5g", "g4ad", "g4dn"),
     )
 )
 AUTO_MODE_MIN_VCPUS = 2
@@ -128,6 +133,8 @@ class MachineType:
     pods: Optional[EniPods]
     # The nodes it can't be.
     lacks: FrozenSet[str]
+    # Those it is known to have whole, all of one kind; None for a part of a GPU too.
+    gpus: Optional[Gpus] = None
 
     @property
     def gives(self) -> FrozenSet[str]:
@@ -205,6 +212,7 @@ def azure_type(region: str, sku: ComputeSku) -> Optional[MachineType]:
         store=False,
         pods=None,
         lacks=azure_lacks(sku, vcpus, memory_mib),
+        gpus=sku.gpus,
     )
 
 
@@ -268,6 +276,7 @@ def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> Mac
         store=kind.store_disks > 0,
         pods=EniPods(kind.max_interfaces, kind.ipv4_per_interface - 1),
         lacks=aws_lacks(kind),
+        gpus=kind.gpus,
     )
 
 

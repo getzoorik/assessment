@@ -138,6 +138,7 @@ class WorkedFigureTest(unittest.TestCase):
                 zone="zone-1",
                 labels={
                     **{key: machines[0].labels[key] for key in (ZONE_LABEL, ARCH_LABEL, "kubernetes.io/os", "team")},
+                    "beta.kubernetes.io/arch": "amd64",
                     AGENT_POOL_LABEL: "apps",
                     HOSTNAME: f"new/1/{D8S}/zone-1/1/1",
                     TYPE_LABEL: D8S,
@@ -195,7 +196,7 @@ class PartTest(unittest.TestCase):
     def test_each_architecture_moves_to_its_own_types(self) -> None:
         """A b.xlarge at $0.30 and an arm64 machine at $0.25, 219 + 182.5, become 146 + 109.5: $402 to $256."""
         machines = [*on_b(1), machine("g1", labels={ARCH_LABEL: "arm64"}, hourly=0.25, machine_type="g.xlarge")]
-        before = state([pool()], machines, [*one_each(1), placed(api_pod("g", 3000), "g1", arch="arm64")])
+        before = state([pool()], machines, [*one_each(1), placed(api_pod("g", 3000), "g1", archs=frozenset({"arm64"}))])
         arm64 = Part(Capacity.REGULAR, "arm64")
         step = CheaperTypes(before, {REGULAR: [offer(TYPE_A, 0.2, 4)], arm64: [offer("h.xlarge", 0.15, 4)]})
         after, [result] = Pipeline([step]).run(before)
@@ -454,10 +455,24 @@ class UnsureLabelTest(unittest.TestCase):
                 machines = [machine(f"m{rack}", labels={"example.test/rack": str(rack)}) for rack in (1, 2)]
                 self.assertEqual(month(moved_to(state([pool()], machines, pods), offer("S", 0.05, 2))), expected)
 
+    def test_a_pod_that_finds_no_machine_goes_back_to_its_own_which_takes_others(self) -> None:
+        """Pods of 1 core, two on each of two machines: web has to be beside db, and the type holds one of them.
+
+        So both go back to m1, which takes the other two as well: $146. Its other two on new machines would be 73 more.
+        """
+        sources = [api_pod("web", 1000, affinity=(NEAR_DB,)), api_pod("db", 1000, labels={"app": "db"})]
+        sources += [api_pod(f"other-{index}", 1000) for index in (1, 2)]
+        pods = [placed(source, on) for source, on in zip(sources, ("m1", "m1", "m2", "m2"))]
+        before = state([pool()], [machine("m1"), machine("m2")], pods)
+        after = cheaper(before, [offer("S", 0.05, 1)]).apply(before)
+        self.assertEqual([each.name for each in after.machines], ["m1"])
+        self.assertEqual({pod.node for pod in after.pods}, {"m1"})
+
     def test_each_zone_has_the_labels_its_machines_share(self) -> None:
         """A label of one value is the zone's; names, the type's labels and what only some machines carry are not.
 
-        A pool's name that only some of the part's machines carry is unsure in every zone.
+        A pool's name that only some of the part's machines carry is unsure in every zone. The architecture is the new
+        machines' own, by both labels.
         """
         type_key, pool_key = "karpenter.k8s.aws/instance-family", "karpenter.sh/nodepool"
         own = {TYPE_LABEL: TYPE, type_key: "m5", "kubernetes.azure.com/sku-cpu": "4"}
@@ -466,9 +481,9 @@ class UnsureLabelTest(unittest.TestCase):
             machine("m2", "zone-1", labels={**own, "team": "shop", "rack": "2", pool_key: "a"}),
             machine("m3", "zone-2", labels={"team": "pay", "ssd": "yes"}),
         ]
-        shared = {"kubernetes.io/os": "linux", ARCH_LABEL: "amd64"}
+        shared = {"kubernetes.io/os": "linux", ARCH_LABEL: "arm64", "beta.kubernetes.io/arch": "arm64"}
         self.assertEqual(
-            zones_of(machines, frozenset({type_key, TYPE_LABEL, "kubernetes.azure.com/accelerator"})),
+            zones_of(machines, frozenset({type_key, TYPE_LABEL, "kubernetes.azure.com/accelerator"}), "arm64"),
             (
                 Zone(
                     "zone-1", {**shared, ZONE_LABEL: "zone-1", "team": "shop"}, frozenset({"rack", pool_key, type_key})
@@ -923,6 +938,17 @@ class SystemTest(unittest.TestCase):
         before = state([pool()], machines, [placed(api_pod("p", 500), "m0"), placed(api_pod("q", 500), "s")])
         after = cheaper(before, [offer("S", 0.05, 2)], SPOT).apply(before)
         self.assertEqual([(each.machine_type, each.system) for each in after.machines], [(TYPE, True), ("S", False)])
+
+    def test_new_machines_are_system_ones_of_todays_architectures_alone(self) -> None:
+        """An arm64 machine at $0.10 takes a0's pod: $146 + $73 = $219. It is a System one only where a0 is."""
+        pods = [placed(api_pod("p", 500), "m0"), placed(api_pod("q", 500), "a0", archs=frozenset({"arm64"}))]
+        for system in (False, True):
+            with self.subTest(system):
+                arm = machine("a0", labels={ARCH_LABEL: "arm64"}, system=system)
+                before = state([pool()], [machine("m0", system=True), arm], pods)
+                after = cheaper(before, [offer("A", 0.1, 4)], Part(Capacity.REGULAR, "arm64")).apply(before)
+                found = [(each.machine_type, each.system) for each in after.machines]
+                self.assertEqual((month(after), found), (219, [(TYPE, True), ("A", system)]))
 
 
 class OverheadTest(unittest.TestCase):

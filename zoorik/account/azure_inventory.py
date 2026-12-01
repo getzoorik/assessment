@@ -4,7 +4,6 @@ The VMs of AKS clusters are left out: the Kubernetes part counts them, so each c
 leaves out only what can't be known without it, and is named once.
 """
 
-import re
 from dataclasses import astuple, dataclass
 from typing import FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -25,6 +24,7 @@ from zoorik.cloud.azure import (
     NO_GRAPH,
     NO_SIZE,
     RUNNING,
+    WINDOWS_LICENCES,
     AzureCli,
     AzureScope,
     Changes,
@@ -71,9 +71,6 @@ NVME = "NVMe"
 # The size of a scale set whose VMs are of several.
 MIX = "Mix"
 SPOT_PRIORITIES = ("Spot", "Low")
-WINDOWS_LICENCES = ("Windows_Server", "Windows_Client")
-# The subscriptions of an offer whose id holds one of these pay for a Windows VM what a Linux VM costs.
-NO_WINDOWS_PRICE = re.compile(r"devtest|msdn|mpn|bizspark", re.IGNORECASE)
 GENERATIONS = {"V1": Feature.GENERATION_1, "V2": Feature.GENERATION_2}
 # A VM that is starting is charged for; one that is stopping or deallocating soon may not be.
 POWERS = {RUNNING: Power.ON, "PowerState/starting": Power.ON, "PowerState/stopped": Power.STOPPED}
@@ -383,7 +380,7 @@ def either(vm: Terms, its_set: Terms) -> Terms:
 def pays_windows(vm: VmRecord, licence: str, holders: Mapping[Holder, Container]) -> bool:
     """Tell whether a VM is sure to pay for Windows: no licence or offer of the customer's covers it."""
     subscription = holders.get((vm.subscription.lower(), ""))
-    if subscription is None or not subscription.offer or NO_WINDOWS_PRICE.search(subscription.offer):
+    if subscription is None or not subscription.windows_price:
         return False
     return vm.os_type == "Windows" and licence not in WINDOWS_LICENCES
 

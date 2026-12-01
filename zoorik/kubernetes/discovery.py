@@ -19,14 +19,14 @@ from zoorik.cloud.fields import Unreadable
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
 from zoorik.errors import ApiUnreachable, AssessmentError
-from zoorik.kubectl.api import KubeApi
+from zoorik.kubectl.api import KubeApi, Snapshot
 from zoorik.kubectl.direct import UNREACHABLE, Kubeconfig
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.aws_facts import AwsFacts
 from zoorik.kubernetes.aws_unjoined import EksMachines
 from zoorik.kubernetes.azure_facts import AzureFacts
 from zoorik.kubernetes.azure_unjoined import AksMachines
-from zoorik.kubernetes.collect import unmarked
+from zoorik.kubernetes.collect import not_read, unmarked
 from zoorik.kubernetes.facts import Facts
 from zoorik.kubernetes.model import ClusterId, ClusterRead, NotAssessed, Unread
 from zoorik.kubernetes.unjoined import PoolMachines
@@ -105,6 +105,11 @@ def unreadable_aks(subscription: str, found: Unreadable) -> NotAssessed:
     return NotAssessed(AZURE, subscription, region, name, found.reason)
 
 
+def aks_read(record: AksCluster, snapshot: Snapshot) -> ClusterRead:
+    """Give what was read of an AKS cluster: its API, and what its record says."""
+    return ClusterRead(snapshot, {}, vcpu_fee=record.automatic, licence=record.licence, no_arm=record.no_arm)
+
+
 @dataclass(frozen=True)
 class AksDirect:
     """An AKS cluster read with kubectl."""
@@ -122,7 +127,7 @@ class AksDirect:
         """Write the cluster's kubeconfig, then read the cluster with kubectl."""
         path = self.cli.write_kubeconfig(self.record)
         snapshot = self.readers.direct(Kubeconfig(path, self.record.entra_id)).read(window)
-        return ClusterRead(snapshot, {}, self.record.automatic)
+        return aks_read(self.record, snapshot)
 
 
 @dataclass(frozen=True)
@@ -139,7 +144,7 @@ class AksInvoke:
 
     def read(self, window: SampleWindow) -> ClusterRead:
         """Read the cluster through command invoke."""
-        return ClusterRead(self.invoke(self.record).read(window), {}, self.record.automatic)
+        return aks_read(self.record, self.invoke(self.record).read(window))
 
 
 class AksSource:
@@ -226,7 +231,7 @@ class EksDirect:
         try:
             instances = self.cli.instances(self.record.region)
         except AssessmentError as error:
-            return ClusterRead(snapshot, f"could not read its EC2 instance: {error}")
+            return ClusterRead(snapshot, not_read(error))
         return ClusterRead(snapshot, {instance.id: instance for instance in instances.read})
 
 

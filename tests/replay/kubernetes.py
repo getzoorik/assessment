@@ -18,10 +18,12 @@ from tests.replay.clusters import (
     autoscaler,
     claim,
     container,
+    cron_job,
     csi_node,
     direct_calls,
     invoke_logs,
     invoke_text,
+    job,
     kubectl,
     long_invoke_calls,
     node,
@@ -29,6 +31,7 @@ from tests.replay.clusters import (
     owner,
     pod,
     small_objects,
+    status,
     top,
     volume,
 )
@@ -66,6 +69,7 @@ from zoorik.kubectl.api import PAGE_SIZE
 from zoorik.kubectl.objects import AUTOSCALERS, KINDS, OPTIONAL_KINDS, VOLUMES, Json, Kind
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.pricing.fees import AUTO_MODE_USAGE, DEFENDER, DEFENDER_VCPU
+from zoorik.pricing.machines import ON_DEMAND_TERMS, System
 from zoorik.pricing.retail import RETAIL_PRICES_URL
 
 # One sample, at the start, so a cluster read directly answers one kubectl top.
@@ -85,6 +89,10 @@ EKS_NODES = {
         {"cpu": "4", "memory": "15821160Ki", "pods": "58"},
         {"cpu": "3920m", "memory": "14804328Ki", "pods": "58"},
     ),
+    "g5.2xlarge": (
+        {"cpu": "8", "memory": f"{31 * 1024}Mi", "pods": "58", "nvidia.com/gpu": "1"},
+        {"cpu": "7910m", "memory": f"{31 * 1024 - 993}Mi", "pods": "58", "nvidia.com/gpu": "1"},
+    ),
 }
 EKS_KUBELET = "v1.30.4-eks-a737599"
 EKS_ZONES = ("eu-west-1a", "eu-west-1b", "eu-west-1c")
@@ -99,6 +107,10 @@ REFUSED_AWS = "An error occurred (AccessDeniedException) when calling the operat
 REFUSED_AUTOSCALERS = (
     'Error from server (Forbidden): horizontalpodautoscalers.autoscaling is forbidden: User "someone" cannot list '
     'resource "horizontalpodautoscalers" in API group "autoscaling" at the cluster scope\n'
+)
+REFUSED_CRON_JOBS = (
+    'Error from server (Forbidden): cronjobs.batch is forbidden: User "someone" cannot list resource "cronjobs" in API '
+    'group "batch" at the cluster scope\n'
 )
 REFUSED_VOLUMES = (
     'Error from server (Forbidden): persistentvolumes is forbidden: User "someone" cannot list resource '
@@ -362,6 +374,8 @@ VM_TYPES = (
     vm_type("Standard_E8s_v5", "standardESv5Family", {**sized(8, 64), "MemoryGB": "n/a"}),
     {**vm_type("", "standardDSv5Family", sized(8, 32)), "name": None},
 )
+# Two VM sizes with a T4 each, with their vCPUs and GB.
+GPU_SIZES = (("Standard_NC16as_T4_v3", (16, 110)), ("Standard_NC4as_T4_v3", (4, 28)))
 
 
 def aks_node(name: str, pool: str = "system", taints: Sequence[Json] = ()) -> Json:
@@ -416,6 +430,7 @@ def worked_figure(window: SampleWindow = WINDOW) -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [],
+        "cronjobs": [],
     }
     sample = top(*(f"shop  {name}  app  700m  1000Mi" for names in layout.values() for name in names))
     return Cluster(objects, (sample,) * window.samples)
@@ -454,8 +469,84 @@ def quiet_hours() -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [scaled],
+        "cronjobs": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
+
+
+def own_steps() -> Cluster:
+    """Make a System pool of one machine that only critical add-ons tolerate, and a pool apps of nine, a pod on each.
+
+    Each pod asks 3000m and 2 GiB and peaks at 2700m and 1000 MiB. Both of old's have crashed for three hours, 40 times
+    each. report's is a CronJob's that runs at 9:00 each day, for an hour yesterday and for 50 minutes the day before.
+    api runs 5, and its autoscaler, which Helm installed, has a minimum of 5. web is 1.
+    """
+    scaled = autoscaler("shop", "api", labels={"app.kubernetes.io/managed-by": "Helm"})
+    scaled["spec"]["minReplicas"] = 5
+    critical = [{"key": "CriticalAddonsOnly", "value": "true", "effect": "NoSchedule"}]
+    copies = {"old": 2, "report": 1, "api": 5, "web": 1}
+    names = [(app, f"{app}-{number}") for app in copies for number in range(1, copies[app] + 1)]
+    doing: Dict[str, Dict[str, Json]] = {
+        "old": {"started": "2026-01-05T06:30:00Z", "statuses": [status("app", "CrashLoopBackOff", 40)]},
+        "report": {"started": "2026-01-05T09:00:00Z"},
+    }
+    controllers = {app: owner("ReplicaSet", f"{app}-7b9c8d6f5") for app in copies}
+    controllers["report"] = owner("Job", "report-3")
+    pods = [
+        pod(
+            "shop",
+            name,
+            f"apps-{number}",
+            [container("app", {"cpu": "3", "memory": "2Gi"})],
+            labels={"app": app},
+            owners=[controllers[app]],
+            **doing.get(app, {}),
+        )
+        for number, (app, name) in enumerate(names, 1)
+    ]
+    objects: Dict[str, List[Json]] = {
+        "nodes": [aks_node("system-1", taints=critical), *(aks_node(f"apps-{n}", "apps") for n in range(1, 10))],
+        "pods": pods,
+        "replicasets": [
+            owned("shop", controllers[app]["name"], [owner("Deployment", app)]) for app in ("old", "api", "web")
+        ],
+        "jobs": [
+            job("shop", "report-1", "report", "2026-01-03T09:00:00Z", "2026-01-03T09:50:00Z"),
+            job("shop", "report-2", "report", "2026-01-04T09:00:00Z", "2026-01-04T10:00:00Z"),
+            job("shop", "report-3", "report", "2026-01-05T09:00:00Z"),
+        ],
+        "persistentvolumeclaims": [],
+        "persistentvolumes": [],
+        "csinodes": [],
+        "limitranges": [],
+        "horizontalpodautoscalers": [scaled],
+        "cronjobs": [cron_job("shop", "report", "0 9 * * *")],
+    }
+    return Cluster(objects, (top(*(f"shop  {name}  app  2700m  1000Mi" for _, name in names)),))
+
+
+def sites(nodes: Sequence[Json], pods: Mapping[str, str]) -> Cluster:
+    """Make a cluster of nodes, with a StatefulSet's pod on each, which asks 1 CPU and 1 GiB and peaks at 900m and MiB.
+
+    pods names each node's, whose StatefulSet is called as it is, without its number.
+    """
+    made = [
+        app_pod("shop", name, machine, ("1", "1Gi"), ("StatefulSet", name[: name.index("-")]))
+        for machine, name in pods.items()
+    ]
+    objects: Dict[str, List[Json]] = {
+        "nodes": list(nodes),
+        "pods": made,
+        "replicasets": [],
+        "jobs": [],
+        "persistentvolumeclaims": [],
+        "persistentvolumes": [],
+        "csinodes": [],
+        "limitranges": [],
+        "horizontalpodautoscalers": [],
+        "cronjobs": [],
+    }
+    return Cluster(objects, (top(*(f"shop  {name}  app  900m  900Mi" for name in pods.values())),))
 
 
 def with_disks() -> Cluster:
@@ -493,6 +584,7 @@ def with_disks() -> Cluster:
         "csinodes": [csi_node(machine, drivers) for machine in layout],
         "limitranges": [],
         "horizontalpodautoscalers": [],
+        "cronjobs": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  700m  700Mi" for name in layout.values())),))
 
@@ -607,6 +699,20 @@ def aks_quiet_hours_not_counted() -> KubernetesScenario:
     return azure_scenario("aks-quiet-hours-not-counted", with_answers(calls, MACHINES_REFUSED, PLAN_REFUSED), prices)
 
 
+def aks_own_steps() -> KubernetesScenario:
+    """Read the cluster with the customer's own steps with kubectl: $1,660 a month to $1,494, then $1,260.
+
+    A machine is 146 + 20 = $166 with its P10. After step 1 each pod asks 2970m and 1100 MiB, so one fits a machine. In
+    one big pool the System machine, whose taint is its pool's, takes one of the nine, so apps needs eight machines: a
+    saving of $166. Two of the nine move to spot, at 730 x 0.04 + 20 = 49.20 each: 98 + 7 x 166 is $1,260. Without old's
+    two pods the cluster has seven machines, two of them on spot: 98 + 5 x 166 is $928, so the customer saves $332.
+    report's machine runs for 7 x 2 of the week's 168 hours, at 166 / 12 = $14. The other six pods need six machines,
+    two of them on spot: 14 + 98 + 4 x 166 is $776, so the customer saves $152. With api's minimum at 2, three pods run
+    on three machines for 84 hours: 166 for the System machine, 98, 14 and 3 x 83 is $527, so the customer saves $249.
+    """
+    return azure_scenario("aks-own-steps", d4s_reads("cluster-steps", own_steps(), None), D4S_PRICES)
+
+
 def aks_volumes_not_read() -> KubernetesScenario:
     """Read the cluster with disks with its volumes refused: $810 a month to $405, and the cluster names the reason.
 
@@ -649,6 +755,73 @@ def aks_no_apps() -> KubernetesScenario:
     record = aks_record(name, sku={"name": "Base", "tier": "Standard"}, tags={"env": "dev"})
     calls = with_answers(d4s_reads(name, no_apps(), None), aks_list(record))
     return azure_scenario("aks-no-apps", calls, (*D4S_PRICES, CLUSTER_FEES))
+
+
+def aks_windows(licence: str, hourly: Optional[float]) -> KubernetesScenario:
+    """Read a cluster with a Windows licence: a System pool of one Linux machine, and a pool win of three Windows ones.
+
+    A D4s v5 with Windows costs hourly, or has no list price.
+    """
+    name = "cluster-win"
+    machines = {"system-1": "web-1", "win-1": "site-1", "win-2": "site-2", "win-3": "site-3"}
+    nodes = [aks_node(machine, machine[: machine.index("-")]) for machine in machines]
+    for each in nodes[1:]:
+        build = {"kubernetes.io/os": "windows", "node.kubernetes.io/windows-build": "10.0.20348"}
+        each["metadata"]["labels"].update(build)
+    calls = d4s_reads(name, sites(nodes, machines), None)
+    public = {"enablePrivateCluster": False}
+    record = aks_record(name, apiServerAccessProfile=public, windowsProfile={"licenseType": licence})
+    windows = "Virtual Machines Dsv5 Series Windows"
+    items = [] if hourly is None else [machine_item(D4S, windows, "D4s v5", hourly)]
+    prices = (machine_prices(*D4S_ITEMS, *items), AZURE_PRICES)
+    return azure_scenario("aks-windows", with_answers(calls, aks_list(record)), prices)
+
+
+def aks_gpu() -> KubernetesScenario:
+    """Read a cluster with a System pool of one D4s v5 and a pool gpu of two NC16as T4 v3, with an app on each machine.
+
+    Beside 1 CPU and 1 GiB the apps of the pool gpu ask for a GPU. The region also has the NC4as T4 v3, with the same.
+    """
+    name, large, small = "cluster-gpu", "Standard_NC16as_T4_v3", "Standard_NC4as_T4_v3"
+    machines = {"system-1": "web-1", "gpu-1": "train-1", "gpu-2": "train-2"}
+    nodes = [aks_node(machine, machine[: machine.index("-")]) for machine in machines]
+    cluster = sites(nodes, machines)
+    for record, app in zip(nodes[1:], cluster.objects["pods"][1:]):
+        record["metadata"]["labels"][TYPE_LABEL] = large
+        record["status"]["capacity"].update({"cpu": "16", "memory": f"{109 * 1024}Mi", "nvidia.com/gpu": "1"})
+        record["status"]["allocatable"].update(
+            {"cpu": "15740m", "memory": f"{109 * 1024 - 2350}Mi", "nvidia.com/gpu": "1"}
+        )
+        app["spec"]["containers"][0]["resources"]["requests"]["nvidia.com/gpu"] = "1"
+    sizes = [vm_type(each, "Standard NCASv3_T4 Family", {**sized(*size), "GPUs": "1"}) for each, size in GPU_SIZES]
+    prices = [
+        machine_item(each, "Virtual Machines NCasT4 v3 Series", meter, hourly)
+        for each, meter, hourly in ((large, "NC16asT4 v3", 1.505), (small, "NC4as T4 v3", 0.658))
+    ]
+    calls = with_answers(d4s_reads(name, cluster, None), skus(VM_TYPES[0], *sizes))
+    return azure_scenario("aks-gpu", calls, (machine_prices(*D4S_ITEMS, *prices), AZURE_PRICES))
+
+
+def aks_arm(version: str) -> KubernetesScenario:
+    """Read the cluster with the customer's own steps, on a Kubernetes version with Defender for Containers's sensor.
+
+    The region also has the D4ps v5, at $0.15 an hour, or $0.03 on spot.
+    """
+    name, arm = "cluster-steps", "Standard_D4ps_v5"
+    calls = d4s_reads(name, own_steps(), None)
+    sensor = {"defender": {"securityMonitoring": {"enabled": True}}}
+    public = {"enablePrivateCluster": False}
+    record = aks_record(name, apiServerAccessProfile=public, currentKubernetesVersion=version, securityProfile=sensor)
+    sizes = skus(VM_TYPES[0], *(each for each in VM_TYPES if each["name"] == arm))
+    prices = [
+        machine_item(arm, "Virtual Machines Dpsv5 Series", meter, hourly)
+        for meter, hourly in (("D4ps v5", 0.15), ("D4ps v5 Spot", 0.03))
+    ]
+    return azure_scenario(
+        "aks-arm",
+        with_answers(calls, aks_list(record), sizes),
+        (machine_prices(*D4S_ITEMS, *prices), AZURE_PRICES),
+    )
 
 
 def aks_private() -> KubernetesScenario:
@@ -820,6 +993,7 @@ def node_kinds(window: SampleWindow = WINDOW) -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [],
+        "cronjobs": [],
     }
     sample = top(
         "shop  web-1  app  100m  200Mi",
@@ -846,6 +1020,13 @@ def spot_price(machine_type: str, zone: str, price: str) -> Json:
         "SpotPrice": price,
         "Timestamp": "2026-01-05T09:00:00+00:00",
     }
+
+
+def spot_history(*prices: Json) -> Call:
+    """Make the region's spot price history."""
+    spot = ["describe-spot-price-history", "--product-descriptions", "Linux/UNIX"]
+    at = ["--start-time", "2026-01-05T09:30:00Z", "--region", EU]
+    return aws_call(["ec2", *spot, *at], {"SpotPriceHistory": list(prices)})
 
 
 def ec2_type(name: str, size: Tuple[int, int], network: Tuple[int, int], **fields: object) -> Json:
@@ -892,11 +1073,11 @@ def instance_types(*kinds: Json) -> Call:
     return aws_call(["ec2", "describe-instance-types", "--region", EU], {"InstanceTypes": list(kinds)})
 
 
-def type_offerings() -> Call:
-    """Make the zones that offer each of EC2_TYPES: every zone of the region, but r6i.large only eu-west-1c."""
+def type_offerings(*kinds: Json) -> Call:
+    """Make the zones that offer each of EC2_TYPES and kinds: all the region's, but of r6i.large eu-west-1c alone."""
     offers = [
         {"InstanceType": kind["InstanceType"], "LocationType": "availability-zone", "Location": zone}
-        for kind in EC2_TYPES
+        for kind in (*EC2_TYPES, *kinds)
         for zone in EKS_ZONES
         if kind["InstanceType"] != "r6i.large" or zone == "eu-west-1c"
     ]
@@ -955,18 +1136,13 @@ def ec2_prices() -> List[Call]:
         ("operation", "RunInstances"),
     ]
     products = [product("m6i.large", "0.1000000000"), product("m6i.xlarge", "0.2000000000")]
-    spot = ["describe-spot-price-history", "--product-descriptions", "Linux/UNIX"]
-    at = ["--start-time", "2026-01-05T09:30:00Z", "--region", EU]
     history = [
         spot_price("m6i.large", "eu-west-1a", "0.030000"),
         spot_price("m6i.large", "eu-west-1b", "0.050000"),
         spot_price("m6i.xlarge", "eu-west-1a", "0.070000"),
         spot_price("m6i.xlarge", "eu-west-1b", "0.090000"),
     ]
-    return [
-        price_list("AmazonEC2", terms, products),
-        aws_call(["ec2", *spot, *at], {"SpotPriceHistory": history}),
-    ]
+    return [price_list("AmazonEC2", terms, products), spot_history(*history)]
 
 
 def aws_scenario(name: str, calls: Sequence[Call], regions: Sequence[str] = (EU,)) -> KubernetesScenario:
@@ -1087,6 +1263,7 @@ def auto_mode() -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [],
+        "cronjobs": [],
     }
     return Cluster(objects, (top(*(f"shop  web-{number}  app  450m  900Mi" for number in machines)),))
 
@@ -1124,6 +1301,107 @@ def eks_auto_mode() -> KubernetesScenario:
         auto_mode_fees(),
     ]
     return aws_scenario("eks-auto-mode", calls)
+
+
+def eks_windows() -> KubernetesScenario:
+    """Read a cluster of three Windows m6i.xlarge: for two Windows alone is charged, and for one SQL Server too."""
+    name, zone = "cluster-win", "eu-west-1a"
+    charged = {1: "RunInstances:0002", 2: "RunInstances:0002", 3: "RunInstances:0006"}
+    labels = {
+        TYPE_LABEL: "m6i.xlarge",
+        "eks.amazonaws.com/nodegroup": "win",
+        "eks.amazonaws.com/capacityType": "ON_DEMAND",
+        "kubernetes.io/os": "windows",
+    }
+    nodes = [eks_node(f"win-{number}", zone, f"aws:///{zone}/i-0{number}", labels) for number in charged]
+    cluster = sites(nodes, {f"win-{number}": f"site-{number}" for number in charged})
+    instances = [{**instance(number, "m6i.xlarge", []), "UsageOperation": each} for number, each in charged.items()]
+    machines, _ = ec2_prices()
+    terms = [("regionCode", EU), *ON_DEMAND_TERMS[System.WINDOWS]]
+    calls = [
+        cluster_list([name]),
+        eks_cluster(name),
+        *eks_fees(),
+        update_kubeconfig(name),
+        *direct_calls(cluster, kubeconfig=kubeconfig("eks", EU, name)),
+        aws_call(instances_args(EU), {"Reservations": [{"Instances": instances}]}),
+        pool_instances(),
+        region_volumes(),
+        *ebs_prices(),
+        instance_types(*EC2_TYPES),
+        type_offerings(),
+        machines,
+        price_list("AmazonEC2", terms, [product("m6i.xlarge", "0.4000000000")]),
+    ]
+    return aws_scenario("eks-windows", calls)
+
+
+def eks_gpu() -> KubernetesScenario:
+    """Read a cluster of one g5.2xlarge at $1.212, with an app that asks for a GPU; a g5.xlarge costs $1.006."""
+    name, zone, types = "cluster-gpu", "eu-west-1a", ("g5.2xlarge", "g5.xlarge")
+    labels = {
+        TYPE_LABEL: "g5.2xlarge",
+        "eks.amazonaws.com/nodegroup": "gpu",
+        "eks.amazonaws.com/capacityType": "ON_DEMAND",
+    }
+    cluster = sites([eks_node("gpu-1", zone, f"aws:///{zone}/i-01", labels)], {"gpu-1": "train-1"})
+    cluster.objects["pods"][0]["spec"]["containers"][0]["resources"]["requests"]["nvidia.com/gpu"] = "1"
+    gpus = {"Gpus": [{"Name": "A10G", "Manufacturer": "NVIDIA", "Count": 1, "MemoryInfo": {"SizeInMiB": 24576}}]}
+    kinds = [ec2_type(each, size, (4, 15), GpuInfo=gpus) for each, size in zip(types, ((8, 32768), (4, 16384)))]
+    _, spot = ec2_prices()
+    calls = [
+        cluster_list([name]),
+        eks_cluster(name),
+        *eks_fees(),
+        update_kubeconfig(name),
+        *direct_calls(cluster, kubeconfig=kubeconfig("eks", EU, name)),
+        aws_call(instances_args(EU), {"Reservations": [{"Instances": [instance(1, "g5.2xlarge", [])]}]}),
+        pool_instances(),
+        region_volumes(),
+        *ebs_prices(),
+        instance_types(*kinds),
+        type_offerings(*kinds),
+        price_list(
+            "AmazonEC2",
+            [("regionCode", EU), *ON_DEMAND_TERMS[System.LINUX]],
+            [product("g5.2xlarge", "1.2120000000"), product("g5.xlarge", "1.0060000000")],
+        ),
+        spot,
+    ]
+    return aws_scenario("eks-gpu", calls)
+
+
+def eks_arm() -> KubernetesScenario:
+    """Read a cluster of one m6i.xlarge at $0.20, or $0.08 on spot; an m7g.xlarge costs $0.1819, or $0.06."""
+    name, zone = "cluster-arm", "eu-west-1a"
+    labels = {
+        TYPE_LABEL: "m6i.xlarge",
+        "eks.amazonaws.com/nodegroup": "apps",
+        "eks.amazonaws.com/capacityType": "ON_DEMAND",
+    }
+    cluster = sites([eks_node("apps-1", zone, f"aws:///{zone}/i-01", labels)], {"apps-1": "web-1"})
+    arm64 = {"SupportedArchitectures": ["arm64"]}
+    kinds = [EC2_TYPES[1], ec2_type("m7g.xlarge", (4, 16384), (4, 15), ProcessorInfo=arm64)]
+    calls = [
+        cluster_list([name]),
+        eks_cluster(name),
+        *eks_fees(),
+        update_kubeconfig(name),
+        *direct_calls(cluster, kubeconfig=kubeconfig("eks", EU, name)),
+        aws_call(instances_args(EU), {"Reservations": [{"Instances": [instance(1, "m6i.xlarge", [])]}]}),
+        pool_instances(),
+        region_volumes(),
+        *ebs_prices(),
+        instance_types(*kinds),
+        type_offerings(kinds[1]),
+        price_list(
+            "AmazonEC2",
+            [("regionCode", EU), *ON_DEMAND_TERMS[System.LINUX]],
+            [product("m6i.xlarge", "0.2000000000"), product("m7g.xlarge", "0.1819000000")],
+        ),
+        spot_history(spot_price("m6i.xlarge", zone, "0.080000"), spot_price("m7g.xlarge", zone, "0.060000")),
+    ]
+    return aws_scenario("eks-arm", calls)
 
 
 def eks_instances_refused() -> KubernetesScenario:
@@ -1166,6 +1444,7 @@ SCENARIOS = (
     aks_public(),
     aks_quiet_hours(),
     aks_quiet_hours_not_counted(),
+    aks_own_steps(),
     aks_volumes_not_read(),
     aks_no_apps(),
     aks_private(),

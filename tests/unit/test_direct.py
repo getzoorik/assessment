@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import os
+from datetime import timedelta
 from typing import List, Mapping, Sequence
 
 from tests.replay.clusters import (
@@ -11,6 +12,7 @@ from tests.replay.clusters import (
     METRICS_MISSING,
     METRICS_NOT_YET,
     METRICS_UNAVAILABLE,
+    READ_AT,
     SAMPLES,
     SMALL,
     Cluster,
@@ -97,7 +99,7 @@ class DirectReadTest(CloudTestCase):
         return str(raised.exception)
 
     def test_every_kind_is_listed_in_pages_of_500(self) -> None:
-        """/version comes first, then each of the nine kinds page by page, then the samples."""
+        """/version comes first, then each of the ten kinds page by page, then the samples."""
         calls = direct_calls(SMALL, {kind.name: 1 for kind in (*KINDS, *OPTIONAL_KINDS)})
         self.read(calls)
         self.assertEqual(self.keys(), [made.key for made in calls])
@@ -116,6 +118,13 @@ class DirectReadTest(CloudTestCase):
         """The snapshot holds every kind's kept items, read, and each container's peak over the samples."""
         usage = usage_of([top_table(sample) for sample in SAMPLES], None)
         self.assertEqual(self.read(direct_calls(SMALL)), kept_snapshot(SMALL, usage))
+
+    def test_the_time_is_taken_once_the_kinds_are_listed(self) -> None:
+        """Ten lists of 5 s each end at 9:30:50, whatever the samples take."""
+        calls = [
+            dataclasses.replace(made, seconds=5.0) if "?" in made.argv[-1] else made for made in direct_calls(SMALL)
+        ]
+        self.assertEqual(self.read(calls).read_at, READ_AT + timedelta(seconds=50))
 
     def test_samples_start_30_seconds_apart_however_long_each_takes(self) -> None:
         """Each sample starts 30 s after the one before, counted from the first, even when each takes 5 s."""
@@ -196,7 +205,7 @@ class DirectReadTest(CloudTestCase):
                 failed = call(kubectl("get", "--raw", path), exit_code=1, stderr=FORBIDDEN)
                 read = self.read([failed if made.argv[-1] == path else made for made in direct_calls(SMALL)])
                 reason = f"cannot list {kind.resource}: access denied (it needs cluster-wide read access; {DOCS})"
-                self.assertEqual(read, without(whole, kind, reason))
+                self.assertEqual(read, dataclasses.replace(without(whole, kind, reason), read_at=read.read_at))
 
     def test_a_page_that_fails_makes_the_cluster_unreadable(self) -> None:
         """A later page that fails stops the read as the first page would."""

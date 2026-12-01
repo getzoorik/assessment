@@ -2,7 +2,7 @@
 
 import unittest
 from datetime import datetime, timezone
-from typing import Any, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 from unittest import mock
 
 from tests.unit.fleet import api_pod
@@ -10,8 +10,8 @@ from tests.unit.test_collect import node, snapshot
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.environment import Labels
 from zoorik.errors import PriceListUnreachable, PriceNotFound
-from zoorik.kubectl.api import Scaling, Snapshot, Storage
-from zoorik.kubectl.objects import Autoscaler, Owned, OwnerRef, PersistentVolumeClaim
+from zoorik.kubectl.api import Scaling, Schedules, Snapshot, Storage
+from zoorik.kubectl.objects import Autoscaler, CronJob, Owned, OwnerRef, PersistentVolumeClaim
 from zoorik.kubernetes.facts import Facts, Fee
 from zoorik.kubernetes.model import ClusterId
 from zoorik.kubernetes.unjoined import (
@@ -166,7 +166,7 @@ class NoAppsTest(unittest.TestCase):
             self.assertIs(no_apps(snapshot([], [pod])), False)
 
     def test_what_an_app_leaves_while_it_runs_no_pod_is_an_app(self) -> None:
-        """A Deployment at 0 copies keeps its ReplicaSet, a CronJob its Jobs; a claim and an autoscaler are kept too."""
+        """A Deployment at 0 copies keeps its ReplicaSet; a claim, an autoscaler and a CronJob that keeps no Job too."""
         for namespace, expected in (("shop", False), ("kube-system", True)):
             autoscaler = Autoscaler(namespace, "Deployment", "web", 2, "", False, False, (), (), True)
             left: List[Any] = [
@@ -174,6 +174,7 @@ class NoAppsTest(unittest.TestCase):
                 {"owners": (Owned("Job", namespace, "nightly-1", OwnerRef("CronJob", "nightly")),)},
                 {"storage": Storage((PersistentVolumeClaim(namespace, "data", None),), (), (), None)},
                 {"scaling": Scaling((autoscaler,), None)},
+                {"schedules": Schedules((CronJob(namespace, "nightly", "0 2 * * *", True),), None, ())},
             ]
             for kinds in left:
                 with self.subTest(namespace, **kinds):
@@ -203,13 +204,16 @@ class NoAppsTest(unittest.TestCase):
             with self.subTest(namespace):
                 self.assertIs(no_apps(snapshot([], [api_pod("one", namespace=namespace)])), expected)
 
-    def test_a_cluster_whose_claims_or_autoscalers_arent_read_isnt_known(self) -> None:
+    def test_a_cluster_whose_claims_autoscalers_or_cronjobs_arent_read_isnt_known(self) -> None:
         """They may be an app's; a cluster with a pod of an app has one whatever isn't read."""
         unread = Storage((), (), (), "cannot list persistentvolumeclaims")
         scaling = Scaling((), "cannot list horizontalpodautoscalers")
         self.assertEqual(no_apps(snapshot([], storage=unread)), "cannot list persistentvolumeclaims")
+        schedules = Schedules((), "cannot list cronjobs.batch", ())
         self.assertEqual(no_apps(snapshot([], scaling=scaling)), "cannot list horizontalpodautoscalers")
-        self.assertIs(no_apps(snapshot([], [api_pod("web")], storage=unread, scaling=scaling)), False)
+        self.assertEqual(no_apps(snapshot([], schedules=schedules)), "cannot list cronjobs.batch")
+        kinds: Dict[str, Any] = {"storage": unread, "scaling": scaling, "schedules": schedules}
+        self.assertIs(no_apps(snapshot([], [api_pod("web")], **kinds)), False)
 
 
 class ClusterTest(unittest.TestCase):

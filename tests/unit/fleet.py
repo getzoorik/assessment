@@ -5,7 +5,7 @@ $0.20 an hour, $146 a month, unless a test says otherwise, and every machine and
 """
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping, Optional, Sequence, Tuple
+from typing import Any, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import Container, NodeSelectorTerm, OwnerRef, PersistentVolume, Requirement, Taint
@@ -15,7 +15,7 @@ from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType, disk_needs
 from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.model import ClusterState, Machine, Pod, Pool, Rate, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL, pod_request, requests_of
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import Capacity, System
 
 GIB = 1024 * MEBIBYTE
 TYPE = "Standard_D4s_v5"
@@ -50,6 +50,8 @@ def api_pod(
         spread=(),
         claims=(),
         device_claims=False,
+        started=None,
+        waiting=(),
     )
     return replace(pod, **changes)
 
@@ -77,7 +79,8 @@ def placed(
         volumes=(),
         needs=disk_needs(changes.get("volumes", ())),
         os="linux",
-        arch="amd64",
+        archs=frozenset({"amd64"}),
+        build=None,
         stays=None,
         sized=False,
         raised=False,
@@ -126,10 +129,14 @@ def machine(
 
 @dataclass(frozen=True)
 class Costs:
-    """What made-up machines cost besides their price: each of a type the same, today's and new, or nothing."""
+    """What made-up machines cost besides their price: each of a type the same, today's and new, or nothing.
+
+    The price of those on Windows holds what windows says, and that of the others Linux.
+    """
 
     by_type: Mapping[str, Extra] = field(default_factory=dict)
     notes: Tuple[str, ...] = ()
+    windows: Union[System, str] = System.WINDOWS
 
     def machine(self, machine: Machine) -> Extra:
         """Give what a machine costs by its type."""
@@ -138,6 +145,10 @@ class Costs:
     def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
         """Give what a new machine of a type costs, whatever its pool."""
         return self.by_type.get(kind.name, Extra())
+
+    def system(self, machine: Machine) -> Union[System, str]:
+        """Give what a machine's price holds, by its system."""
+        return self.windows if machine.labels.get(OS_LABEL) == "windows" else System.LINUX
 
 
 def pool(name: str = "apps", kind: str = "node pool") -> Pool:

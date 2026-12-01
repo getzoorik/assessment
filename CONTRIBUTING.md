@@ -65,7 +65,8 @@ zoorik/
                    packing.py, catalogue.py (the machine types a region offers), allocatable.py (what a type a pool
                    doesn't run gives its pods), kubelet.py (what each platform documents that its nodes keep),
                    extras.py, azure_extras.py and aws_extras.py (what a machine costs besides its price),
-                   autoscalers.py (who sets an autoscaler's minimum), shares.py, model.py, assessment.py and steps/
+                   autoscalers.py (who sets an autoscaler's minimum), schedule.py (how often a CronJob runs), shares.py,
+                   manual.py (what the customer can save with steps of their own), model.py, assessment.py and steps/
                    (the saving steps, in order, and part_search.py, the search for the cheapest mix of machine
                    types); facts.py, azure_facts.py and aws_facts.py (what a cluster pays for itself), fees.py (the
                    fees it could do without), unjoined.py, azure_unjoined.py and aws_unjoined.py (machines with no
@@ -143,8 +144,9 @@ A saving step is a class with a `name`, the `row` its saving counts in, the `ass
 1. Write it in its own module under `zoorik/kubernetes/steps/`. Place pods only through `zoorik/kubernetes/placement.py` and `zoorik/kubernetes/packing.py`, so every step keeps the same placement rules.
 2. Add it to the pipeline in `zoorik/kubernetes/assessment.py`, in its place. Each step works on what the one before left, and the pipeline doesn't apply a step that would cost more, so no step is negative and the steps add up exactly. `apply` gets and gives a whole cluster, and its figure is what that costs: each machine carries its `rate`, what it costs while it runs, and the state's `phases` are the hours of the week in which other machines run. So a step changes pods, machines, rates or phases, and works out no dollars itself. A step that changes pods and then packs again, such as start-up containers and pods that nothing recreates, runs the steps before it on the changed state.
 3. A pipeline may have a tail: steps that work on the whole fleet the others leave. Each state is measured with the tail run on it, so a step saves what the fleet costs less once the tail has run. A step of a tail works from the state it is given and nothing else, since it runs on every one of them.
-4. Test it with a figure worked out by hand, add a replay scenario, and update the goldens.
-5. Describe it under "How the estimate works" in the README, and add it to the steps `zoorik assess --help` lists (`STEPS` in `zoorik/cli.py`).
+4. A step the customer takes alone, on a cluster, is the same class with two members more: `changed(before, left)`, the things it changes and what each frees, and `unread`, what couldn't be read for it (the `ManualStep` protocol in `zoorik/kubernetes/manual.py`). It is one entry in `own_steps` in `zoorik/kubernetes/assessment.py`, in its place, and runs on what the steps above leave, with the same tail. One that packs and searches the machines again does so with `Pipeline.repeated`, so that it counts nothing that this saves without its change. Two steps with one `row` count as one.
+5. Test it with a figure worked out by hand, add a replay scenario, and update the goldens.
+6. Describe it under "How the estimate works" in the README, and add it to the steps `zoorik assess --help` lists (`STEPS` in `zoorik/cli.py`).
 
 ## Add a cloud
 

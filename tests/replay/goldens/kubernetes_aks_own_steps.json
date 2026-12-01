@@ -1,0 +1,326 @@
+{
+ "console": [
+  "Cluster cluster-steps (westeurope): 10 nodes, 9 pods"
+ ],
+ "result": {
+  "after": 1260,
+  "all_day": [],
+  "clusters": [
+   {
+    "apps": [],
+    "cheaper_types": [],
+    "cluster": {
+     "account": "sub-one",
+     "cloud": "azure",
+     "group": "group-one",
+     "name": "cluster-steps",
+     "region": "westeurope"
+    },
+    "cost_notes": [],
+    "fewer_copies": null,
+    "gpu_machines": 0,
+    "lines": [
+     {
+      "after": 6,
+      "capacity": "regular",
+      "cost_after": 996,
+      "cost_today": 1494,
+      "hourly": 0.2,
+      "kind": "node pool",
+      "machine_type": "Standard_D4s_v5",
+      "note": "",
+      "pool": "apps",
+      "quiet": 6,
+      "today": 9
+     },
+     {
+      "after": 2,
+      "capacity": "spot",
+      "cost_after": 98,
+      "cost_today": 0,
+      "hourly": 0.04,
+      "kind": "node pool",
+      "machine_type": "Standard_D4s_v5",
+      "note": "",
+      "pool": "apps",
+      "quiet": 2,
+      "today": 0
+     },
+     {
+      "after": 1,
+      "capacity": "regular",
+      "cost_after": 166,
+      "cost_today": 166,
+      "hourly": 0.2,
+      "kind": "node pool",
+      "machine_type": "Standard_D4s_v5",
+      "note": "",
+      "pool": "system",
+      "quiet": 1,
+      "today": 1
+     }
+    ],
+    "manual": [
+     {
+      "assumption": "the broken apps aren't needed, and each scheduled job takes as long as its longest kept run and an hour",
+      "items": [
+       {
+        "change": "2 pods in CrashLoopBackOff",
+        "dollars": 332,
+        "kind": "wl-",
+        "name": "old",
+        "place": {
+         "account": "sub-one",
+         "cloud": "azure",
+         "cluster": "cluster-steps",
+         "namespace": "shop",
+         "region": "westeurope"
+        }
+       },
+       {
+        "change": "14 of 168 hours a week",
+        "dollars": 152,
+        "kind": "wl-",
+        "name": "report",
+        "place": {
+         "account": "sub-one",
+         "cloud": "azure",
+         "cluster": "cluster-steps",
+         "namespace": "shop",
+         "region": "westeurope"
+        }
+       }
+      ],
+      "row": "Broken pods, and jobs for the hours they run",
+      "todo": "Delete each broken app or scale it to 0, and run each scheduled job in a pool that scales to 0 between runs.",
+      "unread": []
+     },
+     {
+      "assumption": "2 copies hold each app for 12 hours a day",
+      "items": [
+       {
+        "change": "minimum 5 to 2 at quiet times",
+        "dollars": 249,
+        "kind": "wl-",
+        "name": "api",
+        "place": {
+         "account": "sub-one",
+         "cloud": "azure",
+         "cluster": "cluster-steps",
+         "namespace": "shop",
+         "region": "westeurope"
+        }
+       }
+      ],
+      "row": "Autoscalers in Git, Helm or KEDA",
+      "todo": "Set each minimum to 2 in its own file. Let an autoscaler that is told never to scale down do so, and leave an app that two of them hold only one.",
+      "unread": []
+     },
+     {
+      "assumption": "",
+      "items": [],
+      "row": "Spare Windows machines",
+      "todo": "Scale the Windows pools down.",
+      "unread": []
+     },
+     {
+      "assumption": "",
+      "items": [],
+      "row": "Cheaper GPU machines",
+      "todo": "Add a pool of the cheaper type and move the GPU apps to it.",
+      "unread": []
+     },
+     {
+      "assumption": "every app's images have an arm64 build",
+      "items": [],
+      "row": "ARM machines",
+      "todo": "Build the images for arm64 too, and add an ARM pool.",
+      "unread": []
+     }
+    ],
+    "not_machines": 0,
+    "steps": [
+     {
+      "after": 1660,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 1660,
+      "name": "Smaller pods",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 1660,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 1660,
+      "name": "Spare machines",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 1494,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 1660,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 1494,
+      "assumption": "",
+      "before": 1494,
+      "name": "Cheaper machine types",
+      "row": "cheaper machine types",
+      "todo": "direct"
+     },
+     {
+      "after": 1494,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 1494,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 1494,
+      "assumption": "a start-up step needs no more reserved than its app's running containers do; its limit stays",
+      "before": 1494,
+      "name": "Start-up containers",
+      "row": "start-up containers",
+      "todo": "direct"
+     },
+     {
+      "after": 1494,
+      "assumption": "you create these pods again once, and they then run on other machines",
+      "before": 1494,
+      "name": "Pods that nothing recreates",
+      "row": "pods that nothing recreates",
+      "todo": "indirect"
+     },
+     {
+      "after": 1494,
+      "assumption": "2 copies hold each app for 12 hours a day",
+      "before": 1494,
+      "name": "Fewer copies at quiet times",
+      "row": "fewer copies at quiet times",
+      "todo": "direct"
+     },
+     {
+      "after": 1494,
+      "assumption": "a minimum of 2 holds each app for 12 hours a day",
+      "before": 1494,
+      "name": "Autoscalers at quiet times",
+      "row": "autoscalers at quiet times",
+      "todo": "direct"
+     },
+     {
+      "after": 1494,
+      "assumption": "",
+      "before": 1494,
+      "name": "Machine disks on gp3",
+      "row": "machine disks on gp3",
+      "todo": "indirect"
+     },
+     {
+      "after": 1260,
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
+      "before": 1494,
+      "name": "Spot",
+      "row": "spot",
+      "todo": "direct"
+     }
+    ],
+    "usage": null,
+    "volumes": null,
+    "windows_machines": 0,
+    "workloads": [
+     {
+      "cpu": 150,
+      "held": false,
+      "kind": "Deployment",
+      "memory": 4970250240,
+      "name": "api",
+      "namespace": "shop",
+      "raised": false,
+      "share": 92
+     },
+     {
+      "cpu": 60,
+      "held": false,
+      "kind": "Deployment",
+      "memory": 1988100096,
+      "name": "old",
+      "namespace": "shop",
+      "raised": false,
+      "share": 37
+     },
+     {
+      "cpu": 30,
+      "held": false,
+      "kind": "CronJob",
+      "memory": 994050048,
+      "name": "report",
+      "namespace": "shop",
+      "raised": false,
+      "share": 19
+     },
+     {
+      "cpu": 30,
+      "held": false,
+      "kind": "Deployment",
+      "memory": 994050048,
+      "name": "web",
+      "namespace": "shop",
+      "raised": false,
+      "share": 18
+     }
+    ]
+   }
+  ],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
+  "idle": [],
+  "nodes": [
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/system-1",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-1",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-2",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-3",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-4",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-5",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-6",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-7",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-8",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/apps-9"
+  ],
+  "not_assessed": [],
+  "saving": 400,
+  "subscriptions": {
+   "sub-one": "subscription-one"
+  },
+  "today": 1660,
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
+ },
+ "started": "Nothing in your cloud was changed."
+}

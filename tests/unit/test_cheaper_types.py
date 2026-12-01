@@ -32,7 +32,7 @@ from zoorik.kubernetes.placement import ARCH_LABEL, OS_LABEL
 from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps.cheaper_types import Candidate, CheaperTypes, Planned, disks_in, nodes_of, part_of, plans
 from zoorik.kubernetes.steps.part_search import Offer, Part
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import Capacity, System
 
 REGION = "westeurope"
 ZONE = "westeurope-1"
@@ -127,14 +127,14 @@ def prices_of(hourly: Mapping[str, float], spot: Optional[Mapping[str, float]] =
     """Give types' hourly prices in the region: a regular machine's is hourly's, a spot one's spot's, or hourly's."""
     found: Dict[PriceKey, Price] = {}
     for name, price in hourly.items():
-        found[(AZURE, REGION, name, Capacity.REGULAR)] = price
-        found[(AZURE, REGION, name, Capacity.SPOT)] = (spot or hourly)[name]
+        found[(AZURE, REGION, name, Capacity.REGULAR, System.LINUX)] = price
+        found[(AZURE, REGION, name, Capacity.SPOT, System.LINUX)] = (spot or hourly)[name]
     return found
 
 
 def months(before: ClusterState, types: Mapping[str, MachineType], hourly: Mapping[str, float]) -> List[int]:
     """Give what an AKS cluster costs a month before and after the step, with types at their hourly prices."""
-    offers = offers_of(CLUSTER, before, plans(aks_cluster(before), types), prices_of(hourly), Costs())
+    offers = offers_of(CLUSTER, before, plans(aks_cluster(before), types).candidates, prices_of(hourly), Costs())
     after, _ = Pipeline([CheaperTypes(before, offers)]).run(before)
     return [month(before), month(after)]
 
@@ -354,14 +354,14 @@ class OfferTest(unittest.TestCase):
     def test_a_spot_part_is_compared_at_spot_prices(self) -> None:
         """Each part's candidates are priced as its machines are bought; a regular one keeps its spot price beside."""
         planned = Planned({part: tuple(each) for part, each in self.planned(TYPE).items()}, ())
-        keys = {(AZURE, REGION, TYPE, capacity) for capacity in Capacity}
+        keys = {(AZURE, REGION, TYPE, capacity, System.LINUX) for capacity in Capacity}
         self.assertEqual(candidate_keys(CLUSTER, planned), keys)
         room, attach, zones = (
             {"cpu": 4000, "memory": 16 * GIB, "pods": 110},
             {AZURE_DISK: 8},
             {ZONE: frozenset({PREMIUM})},
         )
-        found = offers_of(CLUSTER, self.before, planned, prices_of({TYPE: 0.2}, {TYPE: 0.05}), Costs())
+        found = offers_of(CLUSTER, self.before, planned.candidates, prices_of({TYPE: 0.2}, {TYPE: 0.05}), Costs())
         self.assertEqual(
             found,
             {
@@ -374,8 +374,8 @@ class OfferTest(unittest.TestCase):
         """The price list has no price for the F4s v2, so it can't be compared."""
         planned = Planned({part: tuple(each) for part, each in self.planned(TYPE, F4S).items()}, ())
         prices = prices_of({TYPE: 0.2})
-        prices.update({(AZURE, REGION, F4S, capacity): "not in the price list" for capacity in Capacity})
-        found = offers_of(CLUSTER, self.before, planned, prices, Costs())
+        prices.update({(AZURE, REGION, F4S, capacity, System.LINUX): "not in the price list" for capacity in Capacity})
+        found = offers_of(CLUSTER, self.before, planned.candidates, prices, Costs())
         self.assertEqual([each.machine_type for each in found[REGULAR]], [TYPE])
 
 
@@ -394,6 +394,10 @@ class ByPool:
         """Give what a new machine costs in a pool."""
         return self.by_pool[pool]
 
+    def system(self, machine: Machine) -> System:
+        """Give Linux, which every machine's price holds."""
+        return System.LINUX
+
 
 class OfferCostTest(unittest.TestCase):
     """What an offer costs besides its price: the most it costs in a pool of its part."""
@@ -405,7 +409,7 @@ class OfferCostTest(unittest.TestCase):
         )
         extras = ByPool({f"node pool {name}": extra for name, extra in by_pool.items()})
         planned = plans(aks_cluster(before), listed())
-        found = offers_of(CLUSTER, before, planned, prices_of({TYPE: 0.2}), extras)
+        found = offers_of(CLUSTER, before, planned.candidates, prices_of({TYPE: 0.2}), extras)
         return [each.rate for each in found[REGULAR]]
 
     def test_the_dearest_pool_of_the_part_counts(self) -> None:
