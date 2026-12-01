@@ -41,7 +41,7 @@ class DataDisk:
     # None when its record couldn't be read, so its size is not known.
     size_gb: Optional[int]
     disk: Optional[Disk]
-    # Why it has no record, such as an unmanaged (VHD) disk; empty when it has one.
+    # Why it has no record, such as an unmanaged (VHD) disk, or why it stays with one; empty when a pool may take it.
     note: str
     # The device name it is attached at, on AWS; empty on Azure.
     device: str

@@ -294,6 +294,31 @@ class AwsInventoryTest(CloudTestCase):
         named = tuple(NotAssessed(AWS, ACCOUNT, EU, f"i-0{number}", reason) for number in (2, 3, 4))
         self.assertEqual(inventory.not_assessed, named)
 
+    def test_an_instance_that_a_service_runs_is_named(self) -> None:
+        """EMR and Batch tag theirs, and EC2 says which another service manages; a cluster's own tags say none of that.
+
+        A volume that a service manages is read, and says so.
+        """
+        items = [
+            instance(1, "m6i.2xlarge", [("/dev/sdf", "vol-01"), ("/dev/sdg", "vol-02")], {"team": "data"}),
+            instance(2, "m6i.2xlarge", [("/dev/sdf", "vol-03")], {"aws:elasticmapreduce:job-flow-id": "j-01"}),
+            instance(3, "m6i.2xlarge", [("/dev/sdf", "vol-04")], {"AWSBatchServiceTag": "batch"}),
+            {**instance(4, "m6i.2xlarge", [("/dev/sdf", "vol-05")]), "Operator": {"Managed": True}},
+        ]
+        managed = {**volume("vol-02", "gp3", 100, 3000, 125), "Operator": {"Managed": True}}
+        calls = [
+            *region_reads(EU, items, [volume("vol-01", "gp2", 500, 1500), managed]),
+            types_call(),
+            ssm_online(["i-01"]),
+        ]
+        inventory, _ = self.read(calls)
+        (vm,) = inventory.vms
+        kept = [("vol-01", ""), ("vol-02", "another AWS service manages its disk")]
+        self.assertEqual([("" if data.disk is None else data.disk.id, data.note) for data in vm.data], kept)
+        reason = "run by another AWS service: it is left to that service"
+        named = tuple(NotAssessed(AWS, ACCOUNT, EU, f"i-0{number}", reason) for number in (2, 3, 4))
+        self.assertEqual(inventory.not_assessed, named)
+
     def test_a_volume_whose_record_cannot_be_read_has_none(self) -> None:
         """Its instance's disk says so, and it is counted; the volume beside it is read."""
         item = instance(1, "m6i.2xlarge", [("/dev/sdf", "vol-01"), ("/dev/sdg", "vol-02")])

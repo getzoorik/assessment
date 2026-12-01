@@ -510,10 +510,8 @@ def cost_now(vm: Vm, prices: Mapping[str, Price]) -> Tuple[Optional[float], str]
     return cents(total), ""
 
 
-def priced_disks(
-    vm: Vm, guest: Guest, group: Mounts, prices: Mapping[str, Price]
-) -> Union[List[Tuple[int, Disk, float]], str]:
-    """Give the disks under a group by LUN, with their list prices, or why the group stays on its disks."""
+def cannot_move(guest: Guest, group: Mounts) -> str:
+    """Say which of a group's mounts can't move, and why; "" when they all can."""
     if ROOT in group:
         return f"{ROOT} stays on its disks"
     for mount in group:
@@ -522,9 +520,19 @@ def priced_disks(
         # A mount whose used space isn't reported can't be sized.
         if mount not in guest.mounts:
             return f"used space on {mount} not reported"
+    return ""
+
+
+def priced_disks(
+    vm: Vm, guest: Guest, group: Mounts, prices: Mapping[str, Price]
+) -> Union[List[Tuple[int, Disk, float]], str]:
+    """Give the disks under a group by LUN, with their list prices, or why the group stays on its disks."""
+    unmoved = cannot_move(guest, group)
+    if unmoved:
+        return unmoved
     disks: List[Tuple[int, Disk, float]] = []
     for data in under(vm, group):
-        if data.disk is None:
+        if data.disk is None or data.note:
             return kept_back(group, data.note)
         price = prices[data.disk.id]
         # A disk with no list price leaves nothing to set the pool's price against.

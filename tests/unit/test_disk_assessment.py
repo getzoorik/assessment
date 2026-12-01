@@ -27,7 +27,7 @@ from zoorik.disks.assessment import (
     screen,
     unreachable,
 )
-from zoorik.disks.aws_inventory import NO_SSM
+from zoorik.disks.aws_inventory import MANAGED, NO_SSM
 from zoorik.disks.model import (
     Activity,
     AzureLimits,
@@ -316,7 +316,7 @@ class AssessTest(unittest.TestCase):
         self.assertEqual((result.reasons, result.used_gb, result.saving), ((NO_LIMITS,), None, None))
 
     def test_a_group_that_cannot_move_stays_on_its_disks_and_the_pool_takes_the_others(self) -> None:
-        """/b's use, its disk's record, price or metrics are missing: the pool takes /a alone.
+        """/b's use, or its disk's record, price or metrics are missing, or a service has it: the pool takes /a alone.
 
         Three 128 GiB members hold /a's 100 GiB and cost $384, so 500 - 384 = 116 comes off.
         """
@@ -329,6 +329,7 @@ class AssessTest(unittest.TestCase):
         cases: Sequence[Tuple[DataDisk, Optional[float], Sequence[str], Mapping[str, Activity], str]] = [
             (attached(1, two), 70.0, ["/a"], measured, "used space on /b not reported"),
             (attached(1, None, unread), 70.0, ["/a", "/b"], measured, f"/b stays on its disks: {unread}"),
+            (attached(1, two, MANAGED), 70.0, ["/a", "/b"], measured, f"/b stays on its disks: {MANAGED}"),
             (attached(1, two), None, ["/a", "/b"], measured, f"/b stays on its disks: {UNPRICED}"),
             (attached(1, two), 70.0, ["/a", "/b"], denied, f"/b stays on its disks: {UNMEASURED}"),
             (

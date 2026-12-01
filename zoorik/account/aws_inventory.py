@@ -37,6 +37,7 @@ from zoorik.cloud.aws import (
     InstanceType,
     VolumeHolder,
     priced_here,
+    serviced,
 )
 from zoorik.cloud.cli import Window, utc_text, utc_time
 from zoorik.cloud.fields import Listed
@@ -51,8 +52,6 @@ from zoorik.savings import Place
 from zoorik.system.workers import parallel
 
 NOT_SURE = "could not tell EKS nodes apart"
-# The tags that EMR and Batch give their instances, whose sizes and number are theirs to set.
-SERVICE_TAGS = ("aws:elasticmapreduce:job-flow-id", "AWSBatchServiceTag")
 # The tags of a volume that was made for a Kubernetes volume claim.
 CLAIM_NAMESPACE = "kubernetes.io/created-for/pvc/namespace"
 CLAIM_NAME = "kubernetes.io/created-for/pvc/name"
@@ -173,11 +172,6 @@ class AwsAccount:
         """Read a region's Auto Scaling groups; none when they can't be read."""
         what = f"AWS's Auto Scaling groups in {region}"
         return unread.attempt(what, lambda: self._cli.auto_scaling_groups(region), unread.machines) or {}
-
-
-def serviced(instance: Ec2Instance) -> bool:
-    """Tell whether a service of AWS's manages an instance."""
-    return instance.facts.managed or any(tag in (instance.tags or {}) for tag in SERVICE_TAGS)
 
 
 def root_of(instance: Ec2Instance) -> Optional[AttachedVolume]:
