@@ -29,8 +29,6 @@
       "note": "",
       "pool": "system",
       "quiet": 2,
-      "spot": null,
-      "spot_note": "",
       "today": 4
      }
     ],
@@ -118,7 +116,7 @@
      },
      {
       "after": 405,
-      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
       "before": 405,
       "name": "Spot",
       "row": "spot",

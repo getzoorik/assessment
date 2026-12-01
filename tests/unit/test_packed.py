@@ -563,7 +563,7 @@ class SystemMachineTest(unittest.TestCase):
         before = state([system, user, cheap], machines, pods)
         after = big_pool(before)
         self.assertEqual((month(before), month(after), set(where(after).values())), (511, 146, {"s1"}))
-        lines = [(each.pool, each.today, each.after) for each in line_results(before, after, {TYPE: 0.08})]
+        lines = [(each.pool, each.today, each.after) for each in line_results(before, after)]
         self.assertEqual(lines, [("system", 2, 1), ("user", 1, 0), ("cheap", 1, 0)])
 
     def test_spread_counts_the_kept_system_machine(self) -> None:

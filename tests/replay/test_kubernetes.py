@@ -134,13 +134,14 @@ class KubernetesGoldenTest(unittest.TestCase):
 class WorkedFigureTest(unittest.TestCase):
     """The figure the plan works out by hand, on a cluster read with kubectl."""
 
-    def test_a_public_cluster_goes_from_830_to_498_split_161_and_171_then_to_432_and_288(self) -> None:
+    def test_a_public_cluster_goes_from_830_to_498_split_161_and_171_then_to_432_288_and_244(self) -> None:
         """Step 1 saves $0, step 2 $332 split $161 and $171, and step 4 $66: the System pool's three on F4s v2.
 
         Step 3 saves $0, since the pods are on as few of the cluster's machines as hold them already, and so do step 3
         again, step 5, as no pod has a start-up container, and step 6: every pod has a controller. Step 7 saves $144:
         A's 8 copies and B's 4 drop to 2 each at quiet times, on one F4s v2. Step 8 saves $0, as no app has an
-        autoscaler, and so do step 9, which is EKS's, and step 10: System machines stay regular.
+        autoscaler, and so does step 9, which is EKS's. Step 10 saves $44: one of the three runs on spot, in the busy
+        hours, as the one that runs alone at quiet times is the System pool's last regular machine.
         """
         cluster = only_cluster("aks-public")
         figures = [(step.name, step.before, step.after, step.saving) for step in cluster.steps]
@@ -157,11 +158,13 @@ class WorkedFigureTest(unittest.TestCase):
                 ("Fewer copies at quiet times", 432, 288, 144),
                 ("Autoscalers at quiet times", 288, 288, 0),
                 (GP3, 288, 288, 0),
-                ("Spot", 288, 288, 0),
+                ("Spot", 288, 244, 44),
             ],
         )
-        lines = [(line.machine_type, line.today, line.after, line.quiet, line.cost_after) for line in cluster.lines]
-        self.assertEqual(lines, [("Standard_D4s_v5", 5, 0, 0, 0), ("Standard_F4s_v2", 0, 3, 1, 288)])
+        lines = [(line.machine_type, line.capacity, line.today, line.after, line.quiet) for line in cluster.lines]
+        regular, spot = ("Standard_F4s_v2", "regular", 0, 2, 1), ("Standard_F4s_v2", "spot", 0, 1, 0)
+        self.assertEqual(lines, [("Standard_D4s_v5", "regular", 5, 0, 0), regular, spot])
+        self.assertEqual([line.cost_after for line in cluster.lines], [0, 216, 28])
         self.assertEqual([(each.name, each.share) for each in cluster.workloads], [("a", 161), ("b", 171)])
         self.assertEqual([(each.name, each.copies, each.quiet) for each in cluster.apps], [("a", 8, 2), ("b", 4, 2)])
         self.assertEqual(cluster.cheaper_types, ())
@@ -171,7 +174,8 @@ class WorkedFigureTest(unittest.TestCase):
 
         node-two keeps its D4s v5, $146 as its disk isn't known, for db-0, whose required affinity no pod in its
         namespace meets. Each pod of node-one asks little, so the F4s v2 holds them. It has 4 vCPUs as the D4s v5 does,
-        so a cluster of AKS Automatic, whose fee on each has no price here, may move to it too.
+        so a cluster of AKS Automatic, whose fee on each has no price here, may move to it too. It runs on spot, at
+        36.50 + 20 = $57 for $144, as nothing would put db-0 on a machine in node-two's place.
         """
         disks = "machine disks not known for 1 machine"
         notes = {"aks-private": (disks,), "aks-authorized-ranges": (disks, "AKS Automatic's fee isn't counted")}
@@ -179,12 +183,12 @@ class WorkedFigureTest(unittest.TestCase):
             with self.subTest(name):
                 cluster = only_cluster(name)
                 figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
-                self.assertEqual(figures, [("Pods that nothing recreates", 312, 290)])
+                self.assertEqual(figures, [("Pods that nothing recreates", 312, 290), ("Spot", 290, 203)])
                 self.assertEqual(cluster.cost_notes, named)
-                lines = [(line.pool, line.machine_type, line.today, line.after) for line in cluster.lines]
-                self.assertEqual(
-                    lines, [("system", "Standard_D4s_v5", 2, 1), ("one big pool", "Standard_F4s_v2", 0, 1)]
-                )
+                lines = [(line.machine_type, line.capacity, line.today, line.after) for line in cluster.lines]
+                kept, new = ("Standard_D4s_v5", "regular", 2, 1), ("Standard_F4s_v2", "spot", 0, 1)
+                self.assertEqual(lines, [kept, new])
+                self.assertEqual([line.pool for line in cluster.lines], ["system", "one big pool"])
                 self.assertEqual(sum(each.share for each in cluster.workloads), 0)
 
     def test_nodes_off_the_reservation_rule_get_step_4_by_what_they_show(self) -> None:
@@ -197,11 +201,12 @@ class WorkedFigureTest(unittest.TestCase):
 class QuietHoursTest(unittest.TestCase):
     """Steps 7 to 10 on a cluster read with kubectl, with its autoscalers."""
 
-    def test_one_big_pool_quiet_times_and_spot_take_830_to_664_to_581_to_498_then_to_440(self) -> None:
+    def test_one_big_pool_quiet_times_and_spot_take_830_to_664_to_581_to_498_then_to_381(self) -> None:
         """The System machine takes three pods, so apps needs three machines; api keeps its autoscaler's 4 copies.
 
         Web and cart drop to 2 copies, so apps' three machines are two at quiet times. Then api's autoscaler, which a
-        person made, lets it drop to 2 as well, so they are one, which then runs spot; the System machine stays regular.
+        person made, lets it drop to 2 as well, so they are one, which runs on spot: 20% of the four machines, rounded
+        up, and the one of apps' that runs all week. The System machine stays regular.
         """
         cluster = only_cluster("aks-quiet-hours")
         figures = [(step.name, step.before, step.after, step.saving) for step in cluster.steps]
@@ -218,11 +223,15 @@ class QuietHoursTest(unittest.TestCase):
                 ("Fewer copies at quiet times", 664, 581, 83),
                 ("Autoscalers at quiet times", 581, 498, 83),
                 (GP3, 498, 498, 0),
-                ("Spot", 498, 440, 58),
+                ("Spot", 498, 381, 117),
             ],
         )
-        lines = [(line.pool, line.today, line.after, line.quiet, line.spot, line.cost_after) for line in cluster.lines]
-        self.assertEqual(lines, [("apps", 6, 3, 1, 0.04, 274), ("system", 1, 1, 1, None, 166)])
+        lines = [
+            (line.pool, line.capacity, line.hourly, line.today, line.after, line.quiet, line.cost_after)
+            for line in cluster.lines
+        ]
+        regular, spot = ("apps", "regular", 0.2, 6, 2, 0, 166), ("apps", "spot", 0.04, 0, 1, 1, 49)
+        self.assertEqual(lines, [regular, spot, ("system", "regular", 0.2, 1, 1, 1, 166)])
         self.assertEqual(
             [(each.name, each.copies, each.quiet) for each in cluster.apps],
             [("api", 4, 2), ("cart", 4, 2), ("web", 4, 2)],
@@ -230,19 +239,19 @@ class QuietHoursTest(unittest.TestCase):
         self.assertIsNone(cluster.fewer_copies)
 
     def test_unread_autoscalers_and_no_spot_price_count_no_step_and_say_why(self) -> None:
-        """With its autoscalers refused, no app runs fewer copies; with no spot price, machines stay regular."""
+        """With its autoscalers refused, no app runs fewer copies; with no spot price, every machine stays regular."""
         cluster = only_cluster("aks-quiet-hours-not-counted")
         steps = [(step.name, step.saving) for step in cluster.steps[7:]]
         self.assertEqual(steps, [(FEWER, 0), ("Autoscalers at quiet times", 0), (GP3, 0), ("Spot", 0)])
         self.assertEqual(cluster.fewer_copies, f"cannot list horizontalpodautoscalers.autoscaling: {ACCESS_DENIED}")
         self.assertEqual(cluster.apps, ())
-        refused = ("machine disks not readable: access denied", "Defender for Containers fee not known: access denied")
-        self.assertEqual(cluster.cost_notes, refused)
-        apps = cluster.lines[0]
-        self.assertEqual(
-            (apps.pool, apps.quiet, apps.spot, apps.spot_note),
-            ("apps", 3, None, "no spot price for Standard_D4s_v5 in westeurope"),
+        named = (
+            "machine disks not readable: access denied",
+            "Defender for Containers fee not known: access denied",
+            "fewer than 20% of the machines on spot: no spot price for Standard_D4s_v5 in westeurope",
         )
+        self.assertEqual(cluster.cost_notes, named)
+        self.assertEqual([(line.capacity, line.quiet) for line in cluster.lines], [("regular", 3), ("regular", 1)])
 
 
 class PartOneTest(unittest.TestCase):
@@ -256,14 +265,14 @@ class PartOneTest(unittest.TestCase):
                 self.assertEqual(sum(row.month for row in part_one(result)), result.saving)
 
     def test_a_row_says_what_it_assumes_and_what_the_customer_does(self) -> None:
-        """The quiet-hours cluster saves 332 + 166 on its machines, 83 and 83 at quiet times, and 58 on spot."""
+        """The quiet-hours cluster saves 332 + 166 on its machines, 83 and 83 at quiet times, and 117 on spot."""
         rows = part_one(result_of("aks-quiet-hours"))
         any_pool = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
         started = "a start-up step needs no more reserved than its app's running containers do; its limit stays"
         again = "the pods that nothing recreates are created again on other machines"
         copies = "2 copies hold each app for 12 hours a day"
         minimum = "a minimum of 2 holds each app for 12 hours a day"
-        spot = "the machines running at quiet times, 12 h a day, on spot"
+        spot = "20% of the machines, rounded up, run on spot: the ones where it saves the most"
         self.assertEqual(
             [(row.row, row.assumption, row.todo, row.month) for row in rows],
             [
@@ -279,7 +288,7 @@ class PartOneTest(unittest.TestCase):
                 ("fewer copies at quiet times", copies, "Direct.", 83),
                 ("autoscalers at quiet times", minimum, "Direct.", 83),
                 ("machine disks on gp3", "", "Direct.", 0),
-                ("spot", spot, "Direct.", 58),
+                ("spot", spot, "Direct.", 117),
             ],
         )
 
@@ -323,15 +332,15 @@ class VolumesNotReadTest(unittest.TestCase):
     def test_an_unbound_claim_on_one_machine_leaves_step_4_its_attach_limits(self) -> None:
         """db-0's claim is bound to no volume, so its machine takes no other disk; step 4's rule is still checked.
 
-        db-0 stays, and db-1's disk can go on any other machine, so two machines hold the four pods: $664 to $332. Every
-        CSINode says 8 disks, as a D4s v5's eight slots do.
+        db-0 stays, and db-1's disk can go on any other machine, so two machines hold the four pods: $664 to $332. The
+        other one runs on spot: 166 + 49.20 is $215. Every CSINode says 8 disks, as a D4s v5's eight slots do.
         """
         disks = with_disks()
         claims = [claim("shop", "data-db-0", None), disks.objects["persistentvolumeclaims"][1]]
         cluster = dataclasses.replace(disks, objects={**disks.objects, "persistentvolumeclaims": claims})
         outcome = run(azure_scenario("aks-claim", d4s_reads("cluster-disks", cluster, None), D4S_PRICES))
         result = outcome.result.clusters[0]
-        self.assertEqual((result.today, result.after), (664, 332))
+        self.assertEqual((result.today, result.after), (664, 215))
         self.assertEqual((result.cheaper_types, result.volumes), ((), None))
 
     def test_no_reason_is_named_when_it_leaves_no_pod_in_place(self) -> None:
@@ -427,7 +436,7 @@ class ReadMethodTest(unittest.TestCase):
 class AutoModeTest(unittest.TestCase):
     """A cluster whose machines EKS Auto Mode runs, which EC2's lists leave out."""
 
-    def test_its_machines_cost_its_fee_too_on_spot_too_and_go_from_331_to_166_to_85_to_84_to_63(self) -> None:
+    def test_its_machines_cost_its_fee_too_on_spot_too_and_go_from_331_to_166_to_85_to_84_to_41(self) -> None:
         """An m6i.xlarge is $165.60 with its fee and its gp2 root, and an m6i.large $85.30; with a gp3 root 84.42.
 
         On spot that is $40.62. An m6i.large holds both pods once they reserve no more than they run with. The workload
@@ -435,7 +444,7 @@ class AutoModeTest(unittest.TestCase):
         """
         cluster = only_cluster("eks-auto-mode")
         figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
-        expected = [("Spare machines", 331, 166), ("Start-up containers", 166, 85), (GP3, 85, 84), ("Spot", 84, 63)]
+        expected = [("Spare machines", 331, 166), ("Start-up containers", 166, 85), (GP3, 85, 84), ("Spot", 84, 41)]
         self.assertEqual(figures, expected)
         self.assertEqual([(each.name, each.cpu, each.share) for each in cluster.workloads], [("web", 0, 165)])
         self.assertEqual(cluster.cost_notes, ())

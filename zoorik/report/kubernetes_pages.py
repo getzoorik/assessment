@@ -116,9 +116,9 @@ def pool_row(name: Cell, lines: Sequence[LineResult], cloud: str) -> Row:
 
     Under them come its machines at quiet times, when those differ from its machines after.
     """
-    mix_today = fleet(lines, [line.today for line in lines], cloud, quiet=False)
-    mix_after = fleet(lines, [line.after for line in lines], cloud, quiet=False)
-    mix_quiet = fleet(lines, [line.quiet for line in lines], cloud, quiet=True)
+    mix_today = fleet(lines, [line.today for line in lines], cloud)
+    mix_after = fleet(lines, [line.after for line in lines], cloud)
+    mix_quiet = fleet(lines, [line.quiet for line in lines], cloud)
     mix = Cell(f"{mix_today} {ARROW} {mix_after}", "" if mix_quiet == mix_after else f"at quiet times: {mix_quiet}")
     unpriced = [line for line in lines if line.hourly is None]
     if len(unpriced) == len(lines):
@@ -135,22 +135,18 @@ def machines(lines: Sequence[LineResult]) -> str:
     return f"{sum(line.today for line in lines)} {ARROW} {count(sum(line.after for line in lines), 'machine')}"
 
 
-def fleet(lines: Sequence[LineResult], numbers: Sequence[int], cloud: str, *, quiet: bool) -> str:
+def fleet(lines: Sequence[LineResult], numbers: Sequence[int], cloud: str) -> str:
     """Write a pool's machines, numbers of each line, as a mix such as 3 x D4s v5 + 1 x D8s v5 spot; 0 for none."""
-    parts = [line_machines(line, number, cloud, quiet=quiet) for line, number in zip(lines, numbers) if number]
+    parts = [line_machines(line, number, cloud) for line, number in zip(lines, numbers) if number]
     return " + ".join(parts) if parts else "0"
 
 
-def line_machines(line: LineResult, number: int, cloud: str, *, quiet: bool) -> str:
-    """Write number machines of a line: by their type, and so when on spot; by count alone when the type isn't known.
-
-    At quiet times a line counted on spot then is on spot.
-    """
+def line_machines(line: LineResult, number: int, cloud: str) -> str:
+    """Write number machines of a line: by their type, and so when on spot; by count alone when the type isn't known."""
     if line.machine_type is None:
         return count(number, "machine")
     machine = f"{number} {TIMES} {size_name(cloud, line.machine_type)}"
-    spot = line.capacity == Capacity.SPOT.value or (quiet and line.spot is not None)
-    return f"{machine} spot" if spot else machine
+    return f"{machine} spot" if line.capacity == Capacity.SPOT.value else machine
 
 
 def workloads_card(cluster: ClusterResult, names: Names) -> Optional[Card]:

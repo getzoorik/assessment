@@ -315,10 +315,12 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 
 **Step 9, machine disks on gp3.** On EKS, a machine's own gp2 volume becomes a gp3 one that does as much, where that costs less: one with the IOPS gp2 gives its size (3 a GB, at least the 3,000 it bursts to and at most 16,000) and its throughput (128 MB/s up to 170 GB, 250 above). A volume that EC2 keeps when its machine goes isn't in the machine's cost, so it isn't in this step either. The own volumes of a machine that a step adds cost on gp3 the most that those of a machine it can stand for do.
 
-**Step 10, spot.** The machines running at quiet times are counted on spot for those 12 hours a day, and step 6's machines at their regular price for the other 12. One formula holds for every cluster: a line's month costs 730 × (0.5 × its machines after step 6 × the regular price + 0.5 × its machines at quiet times × the spot price).
-- An AKS system pool stays on regular machines, and so do a line on spot today and a machine left as it is.
-- A line whose machine type has no spot price keeps its regular price in both halves, and the report names it with the reason.
-- The report states the assumption beside the figure: the machines running at quiet times, 12 h a day, on spot.
+**Step 10, spot.** Of the cluster's machines, 20%, rounded up, run on spot all month: of 4 machines 1, of 10 machines 2, of 11 machines 3.
+- All of the cluster's machines count, and those on spot today are among the 20%. The others are those where spot saves the most: the difference of a machine's two prices, for the hours it runs. Its disk and its fee stay.
+- The last regular machine of an AKS cluster's System pools stays regular, at quiet times too. So does a machine left as it is, and one with no spot price below its own.
+- Another machine takes the place of one that moves, so a machine with a pod that couldn't go there stays: one that asks for a machine that isn't on spot or for its own by name, one with a local volume or anything else that keeps it there, and one whose required pod affinity no pod meets where it is. Where an app has to spread, join or keep apart by how machines are bought, no machine of the cluster moves.
+- When fewer than 20% run on spot because their types have no spot price, the report gives the reason.
+- The report states the assumption beside the figure: 20% of the machines, rounded up, run on spot, the ones where it saves the most.
 
 **Costs.**
 - **What a machine costs.** Its hourly list price and its fees × 730 hours, and its own disks at their list price, before and after, so a fee and a disk go when the machine goes. On AKS that is its OS disk; on EKS, the volumes attached to it that aren't a PersistentVolume's. A disk that is local storage costs nothing. One that the cloud keeps when its machine is deleted is no saving.
@@ -328,7 +330,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
   - A disk that the run can't read, or that has no list price, counts $0, and so do the volumes of a machine with a magnetic one, which also costs something for each request. Where none of a pool's disks is known, a new machine of AKS has the disk AKS makes by default, and no step leaves a cluster with more machines whose disk isn't known.
   - The fees on AKS: Microsoft Defender for Containers, where the subscription's plan is on and its trial is over: its price for each of the machine's vCPUs. AKS Automatic's fee on a machine isn't counted, so no step leaves its clusters with more vCPUs; nor does one where the plan of Defender can't be read, or where its price can't.
   - The fee on EKS: EKS Auto Mode's for the machine's type, on spot too. A type with no fee is no candidate where one of the part's pools is run by EKS Auto Mode. A machine whose fee the run can't read counts without it, and no step leaves a cluster with more vCPUs of such machines.
-- A line (a pool's machines of one type, regular or spot) costs what its machines do, rounded to whole dollars. From step 7, half of those hours are the quiet hours, with the line's machines then, which step 10 prices at spot. A line with no list price counts in no total, and the report names it with the reason.
+- A line (a pool's machines of one type, regular or spot) costs what its machines do, rounded to whole dollars. From step 7, half of those hours are the quiet hours, with the line's machines then. A line with no list price counts in no total, and the report names it with the reason.
 - A step that would cost more than the state before it is not applied. So no step is negative, and the steps add up exactly to the cost today less the cost after.
 - The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1 to 3), by the CPU and memory each workload frees in step 1. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
 
@@ -403,7 +405,7 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
-- in an assessed cluster: machines with no list price, machines' own disks that couldn't be read or have no list price, fees of machines that couldn't be read or aren't counted, machine disks on gp3 where it has no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies and autoscalers at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
+- in an assessed cluster: machines with no list price, machines' own disks that couldn't be read or have no list price, fees of machines that couldn't be read or aren't counted, machine disks on gp3 where it has no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies and autoscalers at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and why fewer than 20% of the machines run on spot (types with no spot price);
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size that takes no premium disks or has fewer than 8 data-disk slots;
@@ -421,7 +423,7 @@ Every figure in the report is one of these:
 - read from the public price lists;
 - computed from those by the method above.
 
-One big pool, steps 5 to 8 and step 10 also rest on an assumption each, which the report states beside their figures: that an app may run in any pool, that a start-up step needs no more reserved than its app, that the pods nothing recreates are created again, that 2 copies, or a minimum of 2, hold an app for 12 hours a day, and that the machines of those hours run spot.
+One big pool, steps 5 to 8 and step 10 also rest on an assumption each, which the report states beside their figures: that an app may run in any pool, that a start-up step needs no more reserved than its app, that the pods nothing recreates are created again, that 2 copies, or a minimum of 2, hold an app for 12 hours a day, and that 20% of the machines run on spot.
 
 When a figure can't be known, the report gives the reason instead of a number: a node pool with no list price shows Not priced and why, and a cluster or VM with no estimate is listed under Not in the saving yet, with the reason. Nothing is guessed or filled in.
 

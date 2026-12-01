@@ -3,7 +3,7 @@
   "Cluster cluster-public (westeurope): 5 nodes, 12 pods"
  ],
  "result": {
-  "after": 288,
+  "after": 244,
   "clusters": [
    {
     "apps": [
@@ -44,14 +44,12 @@
       "note": "",
       "pool": "system",
       "quiet": 0,
-      "spot": null,
-      "spot_note": "",
       "today": 5
      },
      {
-      "after": 3,
+      "after": 2,
       "capacity": "regular",
-      "cost_after": 288,
+      "cost_after": 216,
       "cost_today": 0,
       "hourly": 0.17,
       "kind": "node pool",
@@ -59,8 +57,19 @@
       "note": "",
       "pool": "one big pool",
       "quiet": 1,
-      "spot": null,
-      "spot_note": "",
+      "today": 0
+     },
+     {
+      "after": 1,
+      "capacity": "spot",
+      "cost_after": 28,
+      "cost_today": 0,
+      "hourly": 0.05,
+      "kind": "node pool",
+      "machine_type": "Standard_F4s_v2",
+      "note": "",
+      "pool": "one big pool",
+      "quiet": 0,
       "today": 0
      }
     ],
@@ -147,8 +156,8 @@
       "todo": "Direct."
      },
      {
-      "after": 288,
-      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "after": 244,
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
       "before": 288,
       "name": "Spot",
       "row": "spot",
@@ -182,7 +191,7 @@
    }
   ],
   "not_assessed": [],
-  "saving": 542,
+  "saving": 586,
   "subscriptions": {
    "sub-one": "subscription-one"
   },

@@ -15,8 +15,8 @@ from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence,
 
 from zoorik.kubectl.objects import ADDON_MODE
 from zoorik.kubernetes.autoscalers import Autoscaled
-from zoorik.kubernetes.model import ClusterState, Pod, Workload
-from zoorik.kubernetes.steps import DIRECT, QUIET_HOURS
+from zoorik.kubernetes.model import WEEK, ClusterState, Pod, Workload
+from zoorik.kubernetes.steps import DIRECT
 from zoorik.kubernetes.steps.packed import phase
 from zoorik.kubernetes.steps.smaller_pods import RECONCILE
 
@@ -26,6 +26,8 @@ AUTOSCALERS_ROW = "autoscalers at quiet times"
 AUTOSCALERS_ASSUMPTION = "a minimum of 2 holds each app for 12 hours a day"
 APP_KINDS = ("Deployment", "Rollout")
 QUIET_COPIES = 2
+# The quiet hours of the week: 12 a day.
+QUIET_HOURS = WEEK // 2
 
 # How many copies fewer an app with a number of them runs at quiet times.
 Lowers = Callable[[Workload, int], int]

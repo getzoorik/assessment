@@ -174,13 +174,17 @@ def machine_prices(*items: Json) -> Fetch:
     return retail_prices("serviceName eq 'Virtual Machines'", *items)
 
 
-# A D4s v5 machine costs $0.20 an hour, or $0.04 on spot; an F4s v2 costs $0.17.
+# A D4s v5 machine costs $0.20 an hour, or $0.04 on spot; an F4s v2 $0.17, or $0.05.
 D4S_ITEMS = (
     machine_item(D4S, "Virtual Machines Dsv5 Series", "D4s v5", 0.2),
     machine_item(D4S, "Virtual Machines Dsv5 Series", "D4s v5 Spot", 0.04),
 )
+F4S_ITEMS = (
+    machine_item(F4S, "Virtual Machines FSv2 Series", "F4s v2", 0.17),
+    machine_item(F4S, "Virtual Machines FSv2 Series", "F4s v2 Spot", 0.05),
+)
 MACHINE_PRICES = machine_prices(*D4S_ITEMS)
-CANDIDATE_PRICES = machine_prices(*D4S_ITEMS, machine_item(F4S, "Virtual Machines FSv2 Series", "F4s v2", 0.17))
+CANDIDATE_PRICES = machine_prices(*D4S_ITEMS, *F4S_ITEMS)
 
 
 # The prices of a cluster whose machines have Premium SSDs: a P10 costs $20 a month.
@@ -435,15 +439,17 @@ def invoked(scenario: str, name: str, access: Mapping[str, object], sku: str) ->
 
 
 def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> KubernetesScenario:
-    """Read a public cluster with kubectl over window: the worked figure, $830 a month to $498, then $432, then $288.
+    """Read a public cluster with kubectl over window: the worked figure, $830 a month to $498, $432, $288, then $244.
 
     Each machine has a P10, so a D4s v5 is 146 + 20 = $166 and an F4s v2 124.10 + 20 = $144.10. Each pod asks 770m and
     1100 MiB after step 1, so five fit a machine and the twelve need three; the System pool keeps three of its five
     machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share of the $332 is $161 and B's $171. Step
     3 saves nothing more. Step 4: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve need three F4s
     v2: $432, a saving of $66. Step 7: at quiet times A and B run 2 copies each, and the four fit one F4s v2: (0.5 x 3 +
-    0.5 x 1) x 144.10 is $288, a saving of $144. Step 8 saves nothing, as no app has an autoscaler, and neither does
-    step 10, as a System pool stays regular. The subscription's other clusters are others.
+    0.5 x 1) x 144.10 is $288, a saving of $144. Step 8 saves nothing, as no app has an autoscaler. Step 10: one of
+    the three moves to spot, 730 x 0.05 + 20 = $56.50, but not the one that runs at quiet times, since the System pool
+    keeps a regular machine. So 0.5 x 56.50 is $28, and 144.10 + 0.5 x 144.10 $216: $244, a saving of $44. The
+    subscription's other clusters are others.
     """
     name = "cluster-public"
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
@@ -478,15 +484,16 @@ def with_answers(calls: Sequence[Call], *answers: Call) -> List[Call]:
 
 
 def aks_quiet_hours() -> KubernetesScenario:
-    """Read the quiet-hours cluster with kubectl: $1,162 a month to $830, $664, $581, $498, then $440.
+    """Read the quiet-hours cluster with kubectl: $1,162 a month to $830, $664, $581, $498, then $381.
 
     A machine is 146 + 20 = $166 with its P10. After step 1 each pod asks 990m and 1100 MiB, so three fit a machine and
     the twelve need four of apps' six, a saving of $332. In one big pool the System machine, whose taint is its pool's,
     takes three, so apps needs three machines: a saving of $166. At quiet times web and cart run 2 copies each; api
     keeps its autoscaler's 4. The eight fit the System machine and two more: (0.5 x 3 + 0.5 x 2) x 166 is $415 for apps,
     a saving of $83. With api's minimum at 2 then too, the six fit the System machine and one more: (0.5 x 3 + 0.5 x 1)
-    x 166 is $332, a saving of $83. That one runs spot at $0.04 then, 29.20 + 20 = 49.20 a month: 0.5 x 3 x 166 + 0.5 x
-    49.20 is $274, a saving of $58. The System machine stays regular, at $166.
+    x 166 is $332, a saving of $83. One of the four machines moves to spot, that one, which runs all week: 730 x 0.04 +
+    20 = 49.20, $49, beside 0.5 x 2 x 166 = $166 for apps' other two, a saving of $117. The System machine stays
+    regular, at $166.
     """
     return azure_scenario("aks-quiet-hours", d4s_reads("cluster-quiet", quiet_hours(), None), D4S_PRICES)
 
@@ -494,9 +501,9 @@ def aks_quiet_hours() -> KubernetesScenario:
 def aks_quiet_hours_not_counted() -> KubernetesScenario:
     """Read the quiet-hours cluster with its autoscalers, disks and plan refused and no spot price: $1,022 to $584.
 
-    Without its autoscalers no app is counted at fewer copies, and without a spot price apps' three machines stay
-    regular at quiet times too. A machine counts at its price, $146, without its disk and without what Defender for
-    Containers may charge. The cluster names each reason.
+    Without its autoscalers no app is counted at fewer copies, and without a spot price none of its four machines moves
+    to spot. A machine counts at its price, $146, without its disk and without what Defender for Containers may charge.
+    The cluster names each reason.
     """
     calls = d4s_reads("cluster-quiet", quiet_hours(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
     prices = (machine_prices(D4S_ITEMS[0]), AZURE_PRICES)
@@ -890,14 +897,14 @@ def auto_mode() -> Cluster:
 
 
 def eks_auto_mode() -> KubernetesScenario:
-    """Read a cluster whose machines EKS Auto Mode runs: $331 a month to $166, $85, $84, then $63 with spot.
+    """Read a cluster whose machines EKS Auto Mode runs: $331 a month to $166, $85, $84, then $41 on spot.
 
     Its fee is $0.02 an hour on an m6i.xlarge and $0.01 on an m6i.large, so one is 730 x 0.22 + 5 = $165.60 with its
     root volume, and the other 730 x 0.11 + 5 = $85.30. Each pod asks 495m and 990 MiB after step 1, but reserves the 1
     CPU it starts with, so one machine holds both, 331.20 to 165.60, and an m6i.large, which gives 1930m, doesn't. Step
-    5: at 495m each it does. Step 9: its root on gp3 costs 50 x 0.08 + 3 x 0.04 = $4.12, so it is 84.42. Step 10: at
-    quiet times it runs spot, 730 x (0.04 + 0.01) + 4.12 = $40.62, as the fee stays: 0.5 x 84.42 + 0.5 x 40.62 is $63.
-    EC2's lists leave both machines and their volumes out, so they are read by their ids.
+    5: at 495m each it does. Step 9: its root on gp3 costs 50 x 0.08 + 3 x 0.04 = $4.12, so it is 84.42. Step 10: on
+    spot it is 730 x (0.04 + 0.01) + 4.12 = 40.62, $41, as the fee stays. EC2's lists leave both machines and their
+    volumes out, so they are read by their ids.
     """
     name = "cluster-auto"
     machines = [instance(number, "m6i.xlarge", []) for number in (1, 2)]

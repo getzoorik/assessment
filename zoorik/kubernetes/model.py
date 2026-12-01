@@ -235,10 +235,6 @@ class LineResult:
     after: int
     # Its machines at quiet times, after the steps.
     quiet: int
-    # The hourly spot price its machines are counted at during quiet times, and why they stay regular when they could
-    # run spot; None and "" when neither applies.
-    spot: Optional[float]
-    spot_note: str
     # An unpriced line counts in neither total, so its costs are 0.
     cost_today: int
     cost_after: int
@@ -293,7 +289,7 @@ class ClusterResult:
     cheaper_types: Tuple[str, ...]
     # Why fewer copies and autoscalers at quiet times couldn't be counted on the cluster; None when they could.
     fewer_copies: Optional[str]
-    # What the machines' costs leave out, such as disks that couldn't be read, each reason once.
+    # What the machines' costs leave out, such as disks that couldn't be read or spot prices, each reason once.
     cost_notes: Tuple[str, ...]
 
     @property

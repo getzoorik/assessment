@@ -22,6 +22,7 @@ from zoorik.kubernetes.assessment import (
     assess,
     equipped,
     line_results,
+    not_on_spot,
     part_one,
     rated,
     types_of,
@@ -29,7 +30,7 @@ from zoorik.kubernetes.assessment import (
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import Extra
-from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Phase, Rate, StepResult
+from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
 from zoorik.pricing.machines import Capacity
@@ -197,7 +198,8 @@ class AssessTest(unittest.TestCase):
         costs = Costs({TYPE: Extra(21.68)}, ("machine disks not known for 1 machine",))
         found = [assess(reading, {}, hourly, Planned({}, ()), each) for each in (costs, Costs())]
         self.assertEqual([(each.today, each.after) for each in found], [(335, 168), (292, 146)])
-        self.assertEqual([each.cost_notes for each in found], [("machine disks not known for 1 machine",), ()])
+        spot = f"fewer than 20% of the machines on spot: {NO_SPOT_PRICE}"
+        self.assertEqual([each.cost_notes for each in found], [(*costs.notes, spot), (spot,)])
 
     def test_the_big_pool_is_packed_before_the_search_and_again_after_it(self) -> None:
         """A pod on a regular machine of 4 cores at $0.20, $146, and one on a spot machine of 4 at $0.10, $73.
@@ -229,14 +231,14 @@ class AssessTest(unittest.TestCase):
     def test_the_limits_of_a_namespace_hold_its_start_up_containers(self) -> None:
         """The same cluster where a request may be no less than its limit, which is 16 GiB on the start-up container.
 
-        So both machines stay, 146 + 73, and the regular one runs spot at quiet times: 0.5 x 146 + 0.5 x 73 is $110.
+        So both machines stay, and nothing is saved: one of the two is on spot already.
         """
         memory = {"memory": 16 * 2**30}
         ratio = LimitRange("shop", (LimitItem("Container", {}, {}, {"memory": Fraction(1)}),))
         setup = InitContainer("setup", memory, memory, (), False)
         for changes in ({}, {"controller": None}):
             found = self.regular_and_spot(1000, ("S", 1200, 0.036), (ratio,), init_containers=(setup,), **changes)
-            self.assertEqual(found, [("Spot", 219, 183)])
+            self.assertEqual(found, [])
 
     def test_pods_that_step_1_leaves_as_they_are_keep_their_start_up_containers(self) -> None:
         """X and y use 1 core each and reserve the 3 they start with, so one machine holds both once that is 1: $146.
@@ -370,18 +372,27 @@ class LineResultsTest(unittest.TestCase):
         """Apps runs E today and D after, which comes second, though D comes first by name."""
         today = state([pool()], [machine("m1", hourly=0.1, machine_type=OTHER_TYPE)], [])
         after = replace(today, machines=(machine("m2"),))
-        lines = line_results(today, after, {TYPE: 0.08, OTHER_TYPE: 0.04})
+        lines = line_results(today, after)
         self.assertEqual(
             [(each.machine_type, each.today, each.after, each.cost_today, each.cost_after) for each in lines],
             [(OTHER_TYPE, 1, 0, 73, 0), (TYPE, 0, 1, 0, 146)],
         )
 
-    def test_a_line_whose_machines_have_other_disks_is_not_on_spot_for_that(self) -> None:
-        """At quiet times the one with no disk runs alone, at the same $0.20; at $0.08 it does run on spot."""
-        machines = [machine("m1", rate=Rate(0.2)), machine("m2", rate=Rate(0.2, disk=21.68))]
-        today = state([pool()], machines, [])
-        for hourly, expected in ((0.2, None), (0.08, 0.08)):
-            with self.subTest(hourly):
-                quiet = replace(today, phases=(Phase(84, (replace(machines[0], rate=Rate(hourly)),), ()),))
-                (line,) = line_results(today, quiet, {TYPE: 0.08})
-                self.assertEqual(line.spot, expected)
+
+class NotOnSpotTest(unittest.TestCase):
+    """Why fewer machines run on spot than step 10 moves there."""
+
+    def test_each_reason_is_given_once(self) -> None:
+        """Of ten machines of two types with no spot price, two would move: one of each type, here."""
+        types = [OTHER_TYPE, *[TYPE] * 9]
+        machines = [machine(f"m{number}", machine_type=each) for number, each in enumerate(types)]
+        after = state([pool()], machines, [])
+        self.assertEqual(
+            not_on_spot(CLUSTER, after, prices(0.2, NO_SPOT_PRICE)),
+            (f"fewer than 20% of the machines on spot: {NO_PRICE}; {NO_SPOT_PRICE}",),
+        )
+
+    def test_nothing_is_said_when_enough_run_on_spot(self) -> None:
+        """One of the three runs there."""
+        machines = [machine("m1", capacity=Capacity.SPOT), machine("m2"), machine("m3")]
+        self.assertEqual(not_on_spot(CLUSTER, state([pool()], machines, []), prices(0.2, NO_SPOT_PRICE)), ())

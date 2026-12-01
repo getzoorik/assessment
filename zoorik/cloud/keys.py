@@ -38,5 +38,11 @@ POOL_LABELS = frozenset(
 )
 # So do those that start so: a pool's machines have one role.
 ROLE_LABELS = "node-role.kubernetes.io/"
+# What the platforms' labels say of a machine on spot.
+SPOT_LABELS = {
+    "karpenter.sh/capacity-type": "spot",
+    "eks.amazonaws.com/capacityType": "SPOT",
+    "kubernetes.azure.com/scalesetpriority": "spot",
+}
 # The taints the cluster autoscaler puts on a machine it removes.
 HELD_TAINTS = frozenset({"ToBeDeletedByClusterAutoscaler", "DeletionCandidateOfClusterAutoscaler"})

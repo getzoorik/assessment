@@ -29,8 +29,6 @@
       "note": "",
       "pool": "workers-self",
       "quiet": 1,
-      "spot": null,
-      "spot_note": "",
       "today": 1
      },
      {
@@ -44,8 +42,6 @@
       "note": "",
       "pool": "burst",
       "quiet": 0,
-      "spot": null,
-      "spot_note": "",
       "today": 1
      },
      {
@@ -59,8 +55,6 @@
       "note": "",
       "pool": "apps-on-demand",
       "quiet": 0,
-      "spot": null,
-      "spot_note": "",
       "today": 2
      },
      {
@@ -74,8 +68,6 @@
       "note": "",
       "pool": "apps-spot",
       "quiet": 0,
-      "spot": null,
-      "spot_note": "",
       "today": 2
      }
     ],
@@ -163,7 +155,7 @@
      },
      {
       "after": 33,
-      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
       "before": 33,
       "name": "Spot",
       "row": "spot",

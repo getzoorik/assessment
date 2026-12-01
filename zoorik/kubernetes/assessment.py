@@ -3,10 +3,10 @@
 Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a machine that
 may have a price are read once, the candidates of each part of a cluster are planned, and what its machines cost besides
 their price is read. Machines and candidates are priced at list prices, at spot for a part on spot today, and at spot
-too for the quiet hours of step 10. Then each cluster becomes one big pool, and the steps run on it in order: first
-those that change its pods and machines, then the tail, which goes by the whole fleet they leave. A cluster that can't
-be read, a machine that can't be priced, and a cluster whose usage, volumes, machine disks or autoscalers can't be read
-or whose cheaper machine types can't be counted are named with the reason.
+too for step 10. Then each cluster becomes one big pool, and the steps run on it in order: first those that change its
+pods and machines, then the tail, which goes by the whole fleet they leave. A cluster that can't be read, a machine that
+can't be priced, and a cluster whose usage, volumes, machine disks or autoscalers can't be read or whose cheaper machine
+types can't be counted are named with the reason.
 """
 
 from collections import Counter
@@ -52,7 +52,7 @@ from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.quiet_times import Autoscalers, FewerCopies
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
-from zoorik.kubernetes.steps.spot import Spot
+from zoorik.kubernetes.steps.spot import Spot, unpriced
 from zoorik.kubernetes.steps.startup import StartUp
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
@@ -364,15 +364,6 @@ def offers_of(
     return found
 
 
-def spot_prices(cluster: ClusterId, prices: Mapping[PriceKey, Price]) -> Dict[str, Price]:
-    """Give each machine type's spot price in a cluster's region, or why it has none."""
-    return {
-        machine_type: price
-        for (cloud, region, machine_type, capacity), price in prices.items()
-        if (cloud, region, capacity) == (cluster.cloud, cluster.region, Capacity.SPOT)
-    }
-
-
 def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Price], extras: Extras) -> ClusterState:
     """Give the state with what each machine costs, or why it has no price."""
 
@@ -392,30 +383,23 @@ def line_order(key: LineKey) -> Tuple[str, str, str]:
     return (pool, "" if machine_type is None else machine_type, "" if capacity is None else capacity.value)
 
 
-def spot_note(machine: Machine, spot_prices: Mapping[str, Price]) -> str:
-    """Say why a machine stays regular at quiet times though it could run spot; "" when it runs spot or can't."""
-    if machine.system or not machine.open or machine.machine_type is None or machine.capacity is Capacity.SPOT:
-        return ""
-    price = spot_prices[machine.machine_type]
-    return price if isinstance(price, str) else ""
+def not_on_spot(cluster: ClusterId, after: ClusterState, prices: Mapping[PriceKey, Price]) -> Tuple[str, ...]:
+    """Say why fewer of a cluster's machines run on spot than step 10 moves there, when some have no spot price."""
+    names = unpriced(after)
+    keys = [price_key(cluster, machine) for machine in after.machines if machine.name in names]
+    reasons = {str(prices[(key[0], key[1], key[2], Capacity.SPOT)]) for key in keys if key is not None}
+    return (f"fewer than 20% of the machines on spot: {'; '.join(sorted(reasons))}",) if reasons else ()
 
 
-def spot_hourly(rate: Optional[Rate], quiet: Optional[Rate]) -> Optional[float]:
-    """Give the spot price a line's machines are counted at during quiet times; None when they stay at their price."""
-    return None if rate is None or quiet is None or quiet.hourly == rate.hourly else quiet.hourly
-
-
-def line_results(today: ClusterState, after: ClusterState, spot_prices: Mapping[str, Price]) -> Tuple[LineResult, ...]:
+def line_results(today: ClusterState, after: ClusterState) -> Tuple[LineResult, ...]:
     """Give each line's machines and cost a month, today and after the steps; an unpriced line costs nothing in both.
 
-    A pool's lines of today come first, then those of the machine types the steps add. A line the steps add and empty
-    again has no machines today or after, so it is left out; its machines at quiet times are among those after.
+    A pool's lines of today come first, then those that the steps add. A line the steps add and empty again has no
+    machines today or after, so it is left out; its machines at quiet times are among those after.
     """
-    quiet_machines = after.times()[-1].machines
     machines = {line_of(machine): machine for machine in (*after.machines, *today.machines)}
-    quiet_rates = {line_of(machine): machine.rate for machine in quiet_machines}
     before, left = Counter(map(line_of, today.machines)), Counter(map(line_of, after.machines))
-    quiet = Counter(map(line_of, quiet_machines))
+    quiet = Counter(map(line_of, after.times()[-1].machines))
     costs_today, costs_after = line_months(today), line_months(after)
     results: List[LineResult] = []
     for pool in after.pools:
@@ -433,8 +417,6 @@ def line_results(today: ClusterState, after: ClusterState, spot_prices: Mapping[
                     today=before[line],
                     after=left[line],
                     quiet=quiet[line],
-                    spot=spot_hourly(rate, quiet_rates.get(line)),
-                    spot_note=spot_note(machine, spot_prices),
                     cost_today=costs_today.get(line, 0),
                     cost_after=costs_after.get(line, 0),
                 )
@@ -490,7 +472,7 @@ def assess(
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)
     return ClusterResult(
         cluster=reading.cluster,
-        lines=line_results(today, after, spot_prices(reading.cluster, prices)),
+        lines=line_results(today, after),
         steps=steps,
         workloads=workload_results(today, smaller_pods.apply(today), shared),
         apps=app_results(after),
@@ -500,7 +482,7 @@ def assess(
         volumes=snapshot.storage.reason if unknown else None,
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
-        cost_notes=extras.notes,
+        cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices)),
     )
 
 

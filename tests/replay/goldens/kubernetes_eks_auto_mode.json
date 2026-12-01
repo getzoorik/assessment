@@ -3,7 +3,7 @@
   "Cluster cluster-auto (eu-west-1): 2 nodes, 2 pods"
  ],
  "result": {
-  "after": 63,
+  "after": 41,
   "clusters": [
    {
     "apps": [],
@@ -29,23 +29,19 @@
       "note": "",
       "pool": "general-purpose",
       "quiet": 0,
-      "spot": null,
-      "spot_note": "",
       "today": 2
      },
      {
       "after": 1,
-      "capacity": "regular",
-      "cost_after": 63,
+      "capacity": "spot",
+      "cost_after": 41,
       "cost_today": 0,
-      "hourly": 0.1,
+      "hourly": 0.04,
       "kind": "node pool",
       "machine_type": "m6i.large",
       "note": "",
       "pool": "one big pool",
       "quiet": 1,
-      "spot": 0.04,
-      "spot_note": "",
       "today": 0
      }
     ],
@@ -132,8 +128,8 @@
       "todo": "Direct."
      },
      {
-      "after": 63,
-      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "after": 41,
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
       "before": 84,
       "name": "Spot",
       "row": "spot",
@@ -157,7 +153,7 @@
    }
   ],
   "not_assessed": [],
-  "saving": 268,
+  "saving": 290,
   "subscriptions": {},
   "today": 331,
   "unread": []

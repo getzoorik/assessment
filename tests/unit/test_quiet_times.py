@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from typing import Dict, List, Mapping, Optional, Tuple
 
-from tests.unit.fleet import GIB, NAMESPACE, TYPE, api_pod, machine, placed, pool, state
+from tests.unit.fleet import GIB, NAMESPACE, api_pod, machine, placed, pool, state
 from zoorik.kubectl.objects import ADDON_MODE
 from zoorik.kubernetes.assessment import app_results, line_results
 from zoorik.kubernetes.autoscalers import Autoscaled
@@ -100,7 +100,7 @@ class FewerCopiesTest(unittest.TestCase):
         self.assertEqual((after.machines, after.pods), (today.machines, today.pods))
         self.assertEqual((quiet_copies(after), after.phases[0].hours), ((1, 2), 84))
         self.assertEqual(app_results(after), (AppResult("Deployment", NAMESPACE, "web", 4, 2),))
-        (line,) = line_results(today, after, {TYPE: 0.08})
+        (line,) = line_results(today, after)
         self.assertEqual((line.today, line.after, line.quiet, line.cost_today, line.cost_after), (2, 2, 1, 292, 219))
         self.assertEqual(COPIES_ROW, "fewer copies at quiet times")
         self.assertEqual(COPIES_ASSUMPTION, "2 copies hold each app for 12 hours a day")

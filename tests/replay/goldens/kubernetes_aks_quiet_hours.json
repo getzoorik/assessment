@@ -3,7 +3,7 @@
   "Cluster cluster-quiet (westeurope): 7 nodes, 12 pods"
  ],
  "result": {
-  "after": 440,
+  "after": 381,
   "clusters": [
    {
     "apps": [
@@ -41,19 +41,30 @@
     "gpu_machines": 0,
     "lines": [
      {
-      "after": 3,
+      "after": 2,
       "capacity": "regular",
-      "cost_after": 274,
+      "cost_after": 166,
       "cost_today": 996,
       "hourly": 0.2,
       "kind": "node pool",
       "machine_type": "Standard_D4s_v5",
       "note": "",
       "pool": "apps",
-      "quiet": 1,
-      "spot": 0.04,
-      "spot_note": "",
+      "quiet": 0,
       "today": 6
+     },
+     {
+      "after": 1,
+      "capacity": "spot",
+      "cost_after": 49,
+      "cost_today": 0,
+      "hourly": 0.04,
+      "kind": "node pool",
+      "machine_type": "Standard_D4s_v5",
+      "note": "",
+      "pool": "apps",
+      "quiet": 1,
+      "today": 0
      },
      {
       "after": 1,
@@ -66,8 +77,6 @@
       "note": "",
       "pool": "system",
       "quiet": 1,
-      "spot": null,
-      "spot_note": "",
       "today": 1
      }
     ],
@@ -154,8 +163,8 @@
       "todo": "Direct."
      },
      {
-      "after": 440,
-      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "after": 381,
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
       "before": 498,
       "name": "Spot",
       "row": "spot",
@@ -199,7 +208,7 @@
    }
   ],
   "not_assessed": [],
-  "saving": 722,
+  "saving": 781,
   "subscriptions": {
    "sub-one": "subscription-one"
   },

@@ -23,8 +23,6 @@ SHARED_ROW = "smaller pods, spare machines and one big pool"
 SHARED_ASSUMPTION = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
 # What the customer does for a step that needs nothing of them.
 DIRECT = "Direct."
-# The quiet hours of the week: 12 a day.
-QUIET_HOURS = WEEK // 2
 
 
 class Step(Protocol):

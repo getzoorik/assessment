@@ -116,10 +116,6 @@ def cluster_issues(cluster: ClusterResult) -> str:
         issues.append(f"cheaper machine types not counted: {'; '.join(cluster.cheaper_types)}")
     if cluster.fewer_copies is not None:
         issues.append(f"fewer copies and autoscalers at quiet times not counted: {cluster.fewer_copies}")
-    regular = [line for line in cluster.lines if line.spot_note and line.quiet]
-    if regular:
-        notes = "; ".join(sorted({line.spot_note for line in regular}))
-        issues.append(f"{count(sum(line.quiet for line in regular), 'machine')} not on spot at quiet times: {notes}")
     return "; ".join(issues)
 
 

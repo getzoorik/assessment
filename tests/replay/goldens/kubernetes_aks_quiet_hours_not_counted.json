@@ -16,7 +16,8 @@
     },
     "cost_notes": [
      "machine disks not readable: access denied",
-     "Defender for Containers fee not known: access denied"
+     "Defender for Containers fee not known: access denied",
+     "fewer than 20% of the machines on spot: no spot price for Standard_D4s_v5 in westeurope"
     ],
     "fewer_copies": "cannot list horizontalpodautoscalers.autoscaling: access denied (it needs cluster-wide read access; see github.com/getzoorik/assessment#access-it-needs)",
     "gpu_machines": 0,
@@ -32,8 +33,6 @@
       "note": "",
       "pool": "apps",
       "quiet": 3,
-      "spot": null,
-      "spot_note": "no spot price for Standard_D4s_v5 in westeurope",
       "today": 6
      },
      {
@@ -47,8 +46,6 @@
       "note": "",
       "pool": "system",
       "quiet": 1,
-      "spot": null,
-      "spot_note": "",
       "today": 1
      }
     ],
@@ -136,7 +133,7 @@
      },
      {
       "after": 584,
-      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
       "before": 584,
       "name": "Spot",
       "row": "spot",

@@ -26,11 +26,11 @@ class PageOneTest(unittest.TestCase):
     """summary and saved_by, on the parts' results for made-up estates."""
 
     def test_today_is_the_machines_of_the_clusters_plus_the_disks(self) -> None:
-        """The cost today is the Kubernetes total plus DisksResult.today: $830 + $200, and $288 + $24 after."""
+        """The cost today is the Kubernetes total plus DisksResult.today: $830 + $200, and $244 + $24 after."""
         clusters, disks = clusters_of("aks-public"), disks_of("linux-vm")
         figures = summary(clusters, disks)
         self.assertEqual((figures.today, figures.after), (clusters.today + disks.today, clusters.after + disks.after))
-        self.assertEqual((figures.today, figures.after, figures.saving, figures.share), (1030, 312, 718, 70))
+        self.assertEqual((figures.today, figures.after, figures.saving, figures.share), (1030, 268, 762, 74))
 
     def test_the_rows_add_up_to_the_saving(self) -> None:
         """Each row the steps count in, then disks: together exactly the saving."""
@@ -62,7 +62,7 @@ class PageOneTest(unittest.TestCase):
                 Row(quiet_times.COPIES_ROW, 83, quiet_times.COPIES_ASSUMPTION),
                 Row(quiet_times.AUTOSCALERS_ROW, 83, quiet_times.AUTOSCALERS_ASSUMPTION),
                 Row(gp3_disks.ROW, 0, ""),
-                Row(spot.ROW, 58, spot.ASSUMPTION),
+                Row(spot.ROW, 117, spot.ASSUMPTION),
                 Row(DISKS_ROW, 176, ""),
             ),
         )
@@ -72,16 +72,16 @@ class PageOneTest(unittest.TestCase):
         self.assertEqual(Summary(8, 7, (Row(DISKS_ROW, 1, ""),)).share, 13)
 
     def test_the_headline_names_only_the_rows_that_saved_something(self) -> None:
-        """A private cluster saves on its bare pods alone, beside a VM that saves; the public one saves in three rows.
+        """A private cluster saves on its bare pods and on spot, beside a VM that saves; the public one in four rows.
 
         The quiet-hours cluster saves in every row but cheaper machine types and start-up containers.
         """
         private = saved_by(summary(clusters_of("aks-private"), disks_of("linux-vm")).rows)
-        self.assertEqual(private, "pods that nothing recreates, and disks")
+        self.assertEqual(private, "pods that nothing recreates, spot, and disks")
         public = saved_by(summary(clusters_of("aks-public"), disks_of("linux-vm")).rows)
         self.assertEqual(
             public,
-            "smaller pods, spare machines and one big pool, cheaper machine types, fewer copies at quiet times, "
+            "smaller pods, spare machines and one big pool, cheaper machine types, fewer copies at quiet times, spot, "
             "and disks",
         )
         quiet = saved_by(summary(clusters_of("aks-quiet-hours"), disks_of("linux-vm")).rows)
@@ -195,7 +195,7 @@ class NotInTheSavingTest(unittest.TestCase):
         self.assertEqual(cluster_issues(two), f"cheaper machine types not counted: {capacity}; {listed}")
 
     def test_unread_autoscalers_and_machines_with_no_spot_price_are_named_with_why(self) -> None:
-        """Fewer copies weren't counted, as no autoscaler could be read, and apps' 3 machines have no spot price.
+        """Fewer copies weren't counted, as no autoscaler could be read, and no machine's type has a spot price.
 
         Neither the machines' disks nor Defender for Containers' plan could be read, so the row gives four reasons.
         """
@@ -203,9 +203,9 @@ class NotInTheSavingTest(unittest.TestCase):
         self.assertEqual(
             cluster_issues(cluster),
             "machine disks not readable: access denied; Defender for Containers fee not known: access denied; "
+            "fewer than 20% of the machines on spot: no spot price for Standard_D4s_v5 in westeurope; "
             "fewer copies and autoscalers at quiet times not counted: cannot list "
-            f"horizontalpodautoscalers.autoscaling: {ACCESS_DENIED}; 3 machines not on spot at quiet times: no spot "
-            "price for Standard_D4s_v5 in westeurope",
+            f"horizontalpodautoscalers.autoscaling: {ACCESS_DENIED}",
         )
 
     def test_unread_volumes_are_named_once_with_what_they_leave_in_place(self) -> None:
@@ -217,5 +217,5 @@ class NotInTheSavingTest(unittest.TestCase):
         )
 
     def test_a_cluster_with_every_step_counted_names_nothing(self) -> None:
-        """The quiet-hours cluster read in full, on spot at quiet times, has no reason to give."""
+        """The quiet-hours cluster read in full, with spot prices, has no reason to give."""
         self.assertEqual(cluster_issues(clusters_of("aks-quiet-hours").clusters[0]), "")
