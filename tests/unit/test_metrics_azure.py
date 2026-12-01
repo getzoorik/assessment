@@ -58,6 +58,10 @@ def metric(name: str, *points: Json) -> Json:
     return series(name, {None: points})
 
 
+# The CPU of a VM that ran for a whole hour.
+CPU_HOUR = metric("Percentage CPU", point(HOUR_ONE, maximum=5.0, count=120))
+
+
 def machines(values: Mapping[str, Sequence[Json]]) -> Call:
     """Make Azure Monitor's answer about VMs, their data disks apart: the metrics given of each, and no other."""
     args = monitor_args(list(values), MACHINE_METRICS, aggregation=FIGURES)
@@ -288,17 +292,33 @@ class MachineTest(AzureUseCase):
     def test_a_minute_with_several_network_samples_sent_at_most_their_number_times_the_largest(self) -> None:
         """The fullest hour has 110 samples, so 2 a minute at most: 2 x 6,000,000 / 60 = 200,000 a second."""
         points = (point(HOUR_ONE, maximum=6e6, count=110), point(HOUR_TWO, maximum=1e6, count=50))
-        self.assertEqual(self.machine(*self.reads(metric("Network Out Total", *points))).sent, 2e5)
+        self.assertEqual(self.machine(*self.reads(CPU_HOUR, metric("Network Out Total", *points))).sent, 2e5)
 
     def test_one_sample_more_than_an_hours_minutes_is_a_minute_with_two(self) -> None:
-        """61 samples: 2 x 6,000,000 / 60 = 200,000 a second. An hour that doesn't say its number adds nothing."""
+        """61 samples: 2 x 6,000,000 / 60 = 200,000 a second. An hour that doesn't say its number adds nothing.
+
+        An hour with 129 CPU samples has no more than 60 minutes.
+        """
+        cpu = metric("Percentage CPU", point(HOUR_ONE, maximum=5.0, count=129))
         points = (point(HOUR_ONE, maximum=6e6, count=61), point(HOUR_TWO, maximum=1e6))
-        self.assertEqual(self.machine(*self.reads(metric("Network Out Total", *points))).sent, 2e5)
+        self.assertEqual(self.machine(*self.reads(cpu, metric("Network Out Total", *points))).sent, 2e5)
+
+    def test_an_hour_that_a_vm_ran_in_part_holds_the_samples_of_its_minutes(self) -> None:
+        """60 CPU samples are 30 minutes, so 60 of the network are 2 a minute: 2 x 6,000,000 / 60 = 200,000 a second."""
+        cpu = metric("Percentage CPU", point(HOUR_ONE, maximum=5.0, count=60), point(HOUR_TWO, maximum=5.0, count=20))
+        points = (point(HOUR_ONE, maximum=6e6, count=60), point(HOUR_TWO, maximum=1e6, count=20))
+        self.assertEqual(self.machine(*self.reads(cpu, metric("Network Out Total", *points))).sent, 2e5)
 
     def test_the_network_isnt_known_without_the_samples_a_minute_holds(self) -> None:
-        """Azure Monitor gave the largest sample, and not how many there were, or the other way round."""
+        """Azure Monitor gave the largest sample, and not how many there were, or the other way round.
+
+        Or both, and nothing that says how many minutes they were of.
+        """
         for points in (point(HOUR_ONE, maximum=6e6), point(HOUR_ONE, count=60)):
-            self.assertIsNone(self.machine(*self.reads(metric("Network Out Total", points))).sent)
+            self.assertIsNone(self.machine(*self.reads(CPU_HOUR, metric("Network Out Total", points))).sent)
+        both = metric("Network Out Total", point(HOUR_ONE, maximum=6e6, count=60))
+        for cpu in ([], [metric("Percentage CPU", point(HOUR_ONE, maximum=5.0))]):
+            self.assertIsNone(self.machine(*self.reads(*cpu, both)).sent)
 
     def test_the_memory_of_a_vm_that_started_is_read_by_minutes(self) -> None:
         """Hours of 0, 4.5 and 5 GiB left: the first is the start's. Its minutes of 0, 4.2 and 4 GiB give 4 GiB."""

@@ -231,23 +231,25 @@ def machine_use(series: Series, memory: Union[Series, AssessmentError]) -> Machi
         cpu=max((point.maximum for point in cpu if point.maximum is not None), default=None),
         memory_left=min(left, default=None),
         memory_note=note,
-        sent=sent(points_of(series, SENT)),
+        sent=sent(points_of(series, SENT), cpu),
         local_operations=max((hour.iops for hour in local.values()), default=None),
         os_disk=loads(os_disk, busiest).get("", {}),
         average={OS_DISK: mean(averages)} if averages else {},
     )
 
 
-def sent(points: Sequence[MetricPoint]) -> Optional[float]:
+def sent(points: Sequence[MetricPoint], cpu: Sequence[MetricPoint]) -> Optional[float]:
     """Give the bytes a VM sent a second in its busiest minute.
 
-    A point's maximum is its largest sample: a minute sent at most that, times the samples a minute holds.
+    A point's maximum is its largest sample: a minute sent at most that, times the samples a minute holds. The CPU's
+    samples tell how many minutes the fullest hour holds.
     """
     largest = max((point.maximum for point in points if point.maximum is not None), default=None)
     samples = max((point.count for point in points if point.count is not None), default=None)
-    if largest is None or samples is None:
+    hour = min(1.0, max((point.count for point in cpu if point.count is not None), default=0.0) / CPU_SAMPLES)
+    if largest is None or samples is None or hour == 0:
         return None
-    return largest * math.ceil(samples / MINUTES_PER_HOUR) / SECONDS_PER_MINUTE
+    return largest * math.ceil(samples / (hour * MINUTES_PER_HOUR)) / SECONDS_PER_MINUTE
 
 
 def disk_use(series: Series) -> DiskUse:
