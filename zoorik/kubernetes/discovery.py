@@ -11,7 +11,7 @@ is private only, the reason says to run this from inside its VPC.
 
 from dataclasses import dataclass
 from functools import partial
-from typing import Callable, List, Mapping, Protocol, Tuple, Union
+from typing import Callable, List, Mapping, Optional, Protocol, Tuple, Union
 
 from zoorik.cloud.aws import RUNNING_EKS, AwsCli, AwsScope, EksCluster
 from zoorik.cloud.azure import STOPPED, AksCluster, AzureCli, AzureScope, region_of
@@ -23,10 +23,14 @@ from zoorik.kubectl.api import KubeApi
 from zoorik.kubectl.direct import UNREACHABLE, Kubeconfig
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.aws_facts import AwsFacts
+from zoorik.kubernetes.aws_unjoined import EksMachines
 from zoorik.kubernetes.azure_facts import AzureFacts
+from zoorik.kubernetes.azure_unjoined import AksMachines
 from zoorik.kubernetes.collect import unmarked
 from zoorik.kubernetes.facts import Facts
 from zoorik.kubernetes.model import ClusterId, ClusterRead, NotAssessed, Unread
+from zoorik.kubernetes.unjoined import PoolMachines
+from zoorik.system.clock import Clock
 from zoorik.system.workers import parallel
 
 STOPPED_REASON = "the cluster is stopped"
@@ -44,7 +48,8 @@ class Readers:
     """The two read methods, each made for one cluster."""
 
     direct: Callable[[Kubeconfig], KubeApi]
-    invoke: Callable[[AksCluster], KubeApi]
+    # None under --no-invoke.
+    invoke: Optional[Callable[[AksCluster], KubeApi]]
 
 
 class Target(Protocol):
@@ -60,10 +65,11 @@ class Target(Protocol):
 
 @dataclass(frozen=True)
 class Known:
-    """A cluster whose record was read, and what reads its facts."""
+    """A cluster whose record was read: what reads its facts, and the machines its cloud lists for it."""
 
     cluster: ClusterId
     facts: Callable[[], Facts]
+    machines: PoolMachines
 
 
 @dataclass(frozen=True)
@@ -124,7 +130,7 @@ class AksInvoke:
     """An AKS cluster read through az aks command invoke."""
 
     record: AksCluster
-    readers: Readers
+    invoke: Callable[[AksCluster], KubeApi]
 
     @property
     def cluster(self) -> ClusterId:
@@ -133,19 +139,19 @@ class AksInvoke:
 
     def read(self, window: SampleWindow) -> ClusterRead:
         """Read the cluster through command invoke."""
-        return ClusterRead(self.readers.invoke(self.record).read(window), {}, self.record.automatic)
+        return ClusterRead(self.invoke(self.record).read(window), {}, self.record.automatic)
 
 
 class AksSource:
     """The AKS clusters of each enabled subscription of the signed-in directory."""
 
-    def __init__(self, cli: AzureCli, scope: AzureScope, readers: Readers, no_invoke: bool, facts: AzureFacts) -> None:
-        """List scope's clusters through cli; with no_invoke, name the clusters only command invoke could read."""
+    def __init__(self, cli: AzureCli, scope: AzureScope, readers: Readers, facts: AzureFacts, clock: Clock) -> None:
+        """List scope's clusters through cli, with their facts from facts and the time from clock."""
         self._cli = cli
         self._scope = scope
         self._readers = readers
-        self._no_invoke = no_invoke
         self._facts = facts
+        self._clock = clock
 
     def clusters(self, progress: Progress) -> Found:
         """List each subscription's clusters, a few subscriptions at a time."""
@@ -160,7 +166,8 @@ class AksSource:
                 unread.append(Unread(AZURE, sub.name, str(result)))
                 continue
             for record in sorted(result.read, key=lambda each: each.name):
-                known.append(Known(aks_id(record), partial(self._facts.facts, record)))
+                machines = AksMachines(self._cli, self._clock, record)
+                known.append(Known(aks_id(record), partial(self._facts.facts, record), machines))
                 way = self._way(record)
                 if isinstance(way, str):
                     named.append(NotAssessed(AZURE, record.subscription, record.location, record.name, way))
@@ -184,9 +191,9 @@ class AksSource:
             return AksDirect(self._cli, record, self._readers)
         if access.run_command_disabled:
             return INVOKE_OFF
-        if self._no_invoke:
+        if self._readers.invoke is None:
             return NO_INVOKE
-        return AksInvoke(record, self._readers)
+        return AksInvoke(record, self._readers.invoke)
 
 
 @dataclass(frozen=True)
@@ -231,12 +238,13 @@ def not_running(target: EksDirect) -> NotAssessed:
 class EksSource:
     """The EKS clusters of each enabled region of the signed-in account."""
 
-    def __init__(self, cli: AwsCli, scope: AwsScope, readers: Readers, facts: AwsFacts) -> None:
-        """List scope's clusters through cli."""
+    def __init__(self, cli: AwsCli, scope: AwsScope, readers: Readers, facts: AwsFacts, clock: Clock) -> None:
+        """List scope's clusters through cli, with their facts from facts and the time from clock."""
         self._cli = cli
         self._scope = scope
         self._readers = readers
         self._facts = facts
+        self._clock = clock
 
     def clusters(self, progress: Progress) -> Found:
         """List each region's clusters, a few regions at a time."""
@@ -254,7 +262,8 @@ class EksSource:
                 if isinstance(way, NotAssessed):
                     named.append(way)
                     continue
-                known.append(Known(way.cluster, partial(self._facts.facts, way.record)))
+                machines = EksMachines(self._cli, self._clock, way.record)
+                known.append(Known(way.cluster, partial(self._facts.facts, way.record), machines))
                 if way.record.status in RUNNING_EKS:
                     targets.append(way)
                 else:

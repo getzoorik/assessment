@@ -3,7 +3,8 @@
 import dataclasses
 import tempfile
 import unittest
-from typing import Dict, List, Sequence, Tuple
+from functools import partial
+from typing import Dict, List, Mapping, Sequence, Tuple
 
 from tests.replay import golden
 from tests.replay.clusters import claim, container, direct_calls, owner, pod
@@ -32,6 +33,7 @@ from tests.replay.kubernetes import (
     invoked,
     kubeconfig,
     machines_read,
+    pool_vms,
     quiet_hours,
     with_disks,
     worked_figure,
@@ -39,7 +41,7 @@ from tests.replay.kubernetes import (
 from tests.replay.recording import Call, Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayRunner
 from tests.replay.scenarios import EU, FACTS, GROUP, SUB, aws_failure, az_failure
-from zoorik.cloud.aws import AwsCli
+from zoorik.cloud.aws import RUNNING_ONLY, AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.cli import Host
 from zoorik.cloud.started import StartedCommands
@@ -60,7 +62,8 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
-from zoorik.savings import DIRECT, INDIRECT, Kind
+from zoorik.savings import DIRECT, INDIRECT, Kind, Saving
+from zoorik.system.clock import Clock
 from zoorik.system.process import Completed
 
 PART = "Kubernetes"
@@ -72,27 +75,43 @@ ACCESS_DENIED = f"access denied (it needs cluster-wide read access; {DOCS})"
 
 @dataclasses.dataclass(frozen=True)
 class Outcome:
-    """A scenario's run: its result, the document its golden holds, and the answers it never used."""
+    """A scenario's run: its result, the document its golden holds, the calls in order, and the answers not used."""
 
     result: KubernetesResult
     document: Dict[str, object]
+    asked: List[str]
     unused: List[str]
+
+
+class NotingRunner(ReplayRunner):
+    """A replay that notes each call it answers, as one text."""
+
+    def __init__(self, calls: Sequence[Call], temp_root: str, clock: Clock) -> None:
+        """Answer from calls as a replay does."""
+        super().__init__(calls, temp_root, clock)
+        self.asked: List[str] = []
+
+    def run(self, argv: Sequence[str], timeout: float, overrides: Mapping[str, str]) -> Completed:
+        """Note argv, then answer it."""
+        self.asked.append(" ".join(argv))
+        return super().run(argv, timeout, overrides)
 
 
 def run(scenario: KubernetesScenario) -> Outcome:
     """Run the Kubernetes part on the scenario's answers."""
     with tempfile.TemporaryDirectory() as temp_root:
         fake = FakeRun(FACTS, temp_root)
-        runner = ReplayRunner(scenario.calls, temp_root, fake.clock)
+        runner = NotingRunner(scenario.calls, temp_root, fake.clock)
         http = ReplayHttp(scenario.fetches)
         started = StartedCommands()
         host = Host(runner, fake.clock, temp_root, False)
         azure, aws = AzureCli(host, started), AwsCli(host, started)
-        readers = Readers(lambda config: DirectKubeApi(host, config), lambda cluster: InvokeKubeApi(azure, cluster))
+        invoke = None if scenario.no_invoke else partial(InvokeKubeApi, azure)
+        readers = Readers(partial(DirectKubeApi, host), invoke)
         clouds: List[ClusterCloud] = []
         if scenario.azure is not None:
             azure_prices = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http), AzureFees(http))
-            clouds.append(azure_clusters(azure, scenario.azure, azure_prices, readers, scenario.no_invoke))
+            clouds.append(azure_clusters(azure, scenario.azure, azure_prices, readers, fake.clock))
         if scenario.aws is not None:
             aws_prices = PriceLists(AwsMachinePrices(aws, fake.clock), AwsEbsPrices(aws), AwsFees(aws))
             clouds.append(aws_clusters(aws, scenario.aws, aws_prices, readers, fake.clock))
@@ -107,7 +126,7 @@ def run(scenario: KubernetesScenario) -> Outcome:
             "saving": result.saving,
         },
     }
-    return Outcome(result, document, [*runner.unused(), *http.unused()])
+    return Outcome(result, document, runner.asked, [*runner.unused(), *http.unused()])
 
 
 def plain(fields: Sequence[Tuple[str, object]]) -> Dict[str, object]:
@@ -298,12 +317,13 @@ class SameNameTest(unittest.TestCase):
             run(azure_scenario("alone", d4s_reads(name, each, None), D4S_PRICES)).result.clusters[0]
             for each in clusters.values()
         ]
-        records = [aks_record(name, resourceGroup=group) for group in clusters]
+        records = [aks_record(name, resourceGroup=group, nodeResourceGroup=f"{group}-nodes") for group in clusters]
         reads = [
             each
             for group, cluster in clusters.items()
             for each in (
                 credentials(name, group),
+                pool_vms(group=f"{group}-nodes"),
                 *direct_calls(cluster, kubeconfig=kubeconfig("aks", SUB, group, name)),
             )
         ]
@@ -348,6 +368,43 @@ class FeesTest(unittest.TestCase):
         versions = aws_failure(["eks", "describe-cluster-versions", "--region", EU], REFUSED_AWS)
         why = "Kubernetes versions not readable for eu-west-1: access denied"
         self.assertEqual(self.fees(with_call(BY_NAME["eks-named"], versions)), [(0, ()), (0, (why,))])
+
+
+class UnusedTest(unittest.TestCase):
+    """What the clusters of the scenarios pay for that nobody uses."""
+
+    def unused(self, scenario: KubernetesScenario) -> Saving:
+        """Give the scenario's row of it."""
+        (row,) = run(scenario).result.unused
+        return row
+
+    def test_machines_that_never_joined_count_at_their_price(self) -> None:
+        """The sixth D4s v5, 730 x 0.20 = $146, and the second m6i.large of the group, 730 x 0.10 = $73."""
+        one = "1 machine with no node"
+        for name, pool, dollars in (("aks-public", "system", 146.0), ("eks-node-kinds", "apps-on-demand", 73.0)):
+            row = self.unused(BY_NAME[name])
+            self.assertEqual([(each.name, each.change, each.dollars) for each in row.items], [(pool, one, dollars)])
+            self.assertEqual(row.unread, ())
+
+    def test_the_machines_of_a_cluster_are_read_after_its_nodes(self) -> None:
+        """So a machine deleted meanwhile isn't taken for one that never joined."""
+        for name, machines in (("aks-public", "aks-managed-poolName"), ("eks-node-kinds", RUNNING_ONLY)):
+            asked = run(BY_NAME[name]).asked
+            first = [next(at for at, call in enumerate(asked) if text in call) for text in ("/api/v1/nodes", machines)]
+            self.assertEqual(first, sorted(first), name)
+
+    def test_a_cluster_with_no_apps_counts_whole_and_in_no_other_row(self) -> None:
+        """The machine the steps leave, $166 with its P10, and its fee, $73; the Free tier isn't counted for it too."""
+        result = result_of("aks-no-apps")
+        self.assertEqual((result.today, result.after), (332, 166))
+        ((item,),) = [row.items for row in result.unused]
+        self.assertEqual((item.name, item.change, round(item.dollars, 2)), ("cluster-idle", "no apps", 239.0))
+        self.assertEqual([row.items for row in result.fees], [(), ()])
+
+    def test_machines_that_cant_be_read_are_named(self) -> None:
+        """The region's instances are refused."""
+        why = "machines with no node: EC2 instances not readable for eu-west-1: access denied"
+        self.assertEqual(self.unused(BY_NAME["eks-instances-refused"]).unread, (why,))
 
 
 class PartOneTest(unittest.TestCase):

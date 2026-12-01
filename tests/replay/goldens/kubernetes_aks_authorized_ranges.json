@@ -238,7 +238,16 @@
    "sub-one": "subscription-one"
   },
   "today": 312,
-  "unread": []
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
  },
  "started": "az aks command invoke had already started in 1 cluster (see the activity log); nothing else in your cloud was changed."
 }

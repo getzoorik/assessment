@@ -6,7 +6,8 @@ from typing import Dict, Mapping, Optional, Sequence
 from unittest import mock
 
 from tests.replay.clusters import AKS
-from tests.replay.scenarios import ACCOUNT, AWS_SCOPE, AZURE_SCOPE, EU, SUB
+from tests.replay.fake_cloud import VirtualClock
+from tests.replay.scenarios import ACCOUNT, AWS_SCOPE, AZURE_SCOPE, EU, FACTS, SUB
 from tests.unit.clis import CloudTestCase, answer, az
 from tests.unit.records import eks_record
 from tests.unit.test_collect import INSTANCES, karpenter, managed, node, provider, snapshot
@@ -60,7 +61,7 @@ class AksSourceTest(CloudTestCase):
         host, _ = self.host([answer(az("aks", "list", "--subscription", SUB), list(records))])
         azure = AzureCli(host, StartedCommands())
         readers = Readers(lambda config: DirectKubeApi(host, config), lambda cluster: InvokeKubeApi(azure, cluster))
-        return AksSource(azure, AZURE_SCOPE, readers, False, self.facts).clusters(ignore)
+        return AksSource(azure, AZURE_SCOPE, readers, self.facts, VirtualClock(FACTS.started)).clusters(ignore)
 
     def setUp(self) -> None:
         """Give each record's name as its facts."""
@@ -112,7 +113,7 @@ class AksSourceTest(CloudTestCase):
         cli.write_kubeconfig.return_value = "kubeconfig"
         for automatic in (True, False):
             aks = replace(AKS, sku=AksSku("Automatic" if automatic else "Base", "Standard"))
-            for target in (AksDirect(cli, aks, readers), AksInvoke(aks, readers)):
+            for target in (AksDirect(cli, aks, readers), AksInvoke(aks, lambda cluster: api)):
                 with self.subTest(automatic, target=type(target)):
                     self.assertEqual(target.read(SampleWindow(0)).vcpu_fee, automatic)
 
@@ -211,7 +212,7 @@ class EksSourceTest(unittest.TestCase):
         cli.cluster.side_effect = lambda region, name: eks_record(region=region, name=name, status=name)
         facts = mock.create_autospec(AwsFacts, instance=True)
         facts.facts.side_effect = lambda each: each.status
-        found = EksSource(cli, AWS_SCOPE, mock.Mock(), facts).clusters(ignore)
+        found = EksSource(cli, AWS_SCOPE, mock.Mock(), facts, VirtualClock(FACTS.started)).clusters(ignore)
         self.assertEqual([target.cluster.name for target in found.targets], ["ACTIVE", "UPDATING"])
         self.assertEqual(
             found.not_assessed,
@@ -228,7 +229,8 @@ class EksSourceTest(unittest.TestCase):
         cli = mock.create_autospec(AwsCli, instance=True)
         cli.cluster_names.return_value = ["cluster-one", "cluster-two"]
         cli.cluster.side_effect = [AccessDenied("access denied"), eks_record(name="cluster-two")]
-        found = EksSource(cli, AWS_SCOPE, mock.Mock(), mock.create_autospec(AwsFacts, instance=True)).clusters(ignore)
+        facts = mock.create_autospec(AwsFacts, instance=True)
+        found = EksSource(cli, AWS_SCOPE, mock.Mock(), facts, VirtualClock(FACTS.started)).clusters(ignore)
         reason = "could not read the cluster: access denied"
         self.assertEqual(found.not_assessed, (NotAssessed(AWS, ACCOUNT, EU, "cluster-one", reason),))
         self.assertEqual([each.cluster.name for each in found.known], ["cluster-two"])

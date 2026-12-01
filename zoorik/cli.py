@@ -14,6 +14,7 @@ import traceback
 from concurrent import futures
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Set, Tuple, TypeVar, Union
 
 from zoorik import CONTACT, __version__
@@ -87,7 +88,8 @@ STEPS = (
     "\n"
     "What you can save yourself, counted apart from that:\n"
     "  - cluster fees and support fees: a control plane on a cheaper tier, and a\n"
-    "    Kubernetes version in standard support"
+    "    Kubernetes version in standard support\n"
+    "  - machines that never joined their cluster, and clusters with no apps"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78
@@ -303,13 +305,14 @@ def start_lines(clouds: Clouds, shell: Optional[CloudShell]) -> List[str]:
 
 def run_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -> Tuple[KubernetesResult, DisksResult]:
     """Run the Kubernetes and Disks parts side by side on the clouds read, and give their results."""
-    readers = Readers(lambda config: DirectKubeApi(host, config), lambda cluster: InvokeKubeApi(clouds.azure, cluster))
+    invoke = None if chosen.no_invoke else partial(InvokeKubeApi, clouds.azure)
+    readers = Readers(partial(DirectKubeApi, host), invoke)
     cluster_clouds: List[ClusterCloud] = []
     disk_clouds: List[DiskCloud] = []
     if isinstance(clouds.azure_scope, AzureScope):
         directory, http = clouds.azure_scope, runtime.http
         azure = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http), AzureFees(http))
-        cluster_clouds.append(azure_clusters(clouds.azure, directory, azure, readers, chosen.no_invoke))
+        cluster_clouds.append(azure_clusters(clouds.azure, directory, azure, readers, runtime.clock))
         disk_clouds.append(azure_disks(clouds.azure, directory, azure.disks, AzureUse(clouds.azure, directory)))
     if isinstance(clouds.aws_scope, AwsScope):
         account, cli = clouds.aws_scope, clouds.aws
@@ -346,7 +349,7 @@ def side_by_side(first: Callable[[], First], second: Callable[[], Second]) -> Tu
 
 def manual_rows(kubernetes: KubernetesResult) -> List[Saving]:
     """Give what the customer can save with steps of their own, row by row, in the order the report gives them."""
-    return [*kubernetes.fees]
+    return [*kubernetes.fees, *kubernetes.unused]
 
 
 def nothing_found(

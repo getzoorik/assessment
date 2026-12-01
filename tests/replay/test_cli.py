@@ -342,12 +342,13 @@ class ExitCodeTest(unittest.TestCase):
 
         With its price, the same estate has a report.
         """
-        self.assertEqual(finished(no_machines()).lines[RUN][-3], "With a few manual steps: $365 a month")
+        self.assertEqual(finished(no_machines()).lines[RUN][-3], "With a few manual steps: $438 a month")
         refused = Fetch(CLUSTER_FEES.url, Failure("PriceListUnreachable", "the public price list is not reachable"))
         estate = no_machines()
         run_of = finished(replace(estate, scenario=replace(estate.scenario, fetches=(refused,))))
         self.assertEqual(run_of.code, 1)
-        why = "Support fees: cluster fees not readable for westeurope: the public price list is not reachable"
+        row = "Machines that never joined, clusters with no apps: clusters with no apps"
+        why = f"{row}: cluster fees not readable for westeurope: the public price list is not reachable"
         self.assertEqual(run_of.lines[RUN][-2:], [why, NOTHING])
 
     def test_an_existing_report_is_never_replaced(self) -> None:

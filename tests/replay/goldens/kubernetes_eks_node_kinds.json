@@ -229,7 +229,30 @@
   "saving": 376,
   "subscriptions": {},
   "today": 409,
-  "unread": []
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [
+     {
+      "change": "1 machine with no node",
+      "dollars": 73.0,
+      "kind": "pool-",
+      "name": "apps-on-demand",
+      "place": {
+       "account": "123456789012",
+       "cloud": "aws",
+       "cluster": "cluster-eks",
+       "namespace": "",
+       "region": "eu-west-1"
+      }
+     }
+    ],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
  },
  "started": "Nothing in your cloud was changed."
 }

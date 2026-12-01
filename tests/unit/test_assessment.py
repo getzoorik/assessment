@@ -361,7 +361,7 @@ class PartOneTest(unittest.TestCase):
         )
         first = Place(AZURE, "sub-one", "westeurope")
         second = Place(AWS, "acct-two", "eu-west-1")
-        savings = part_one(KubernetesResult((one, two), (), (), {}, ()))
+        savings = part_one(KubernetesResult((one, two), (), (), {}))
         self.assertEqual(
             savings,
             (
@@ -382,7 +382,7 @@ class PartOneTest(unittest.TestCase):
 
     def test_without_a_cluster_there_is_no_row(self) -> None:
         """No cluster was assessed, so no step ran."""
-        self.assertEqual(part_one(KubernetesResult((), (), (), {}, ())), ())
+        self.assertEqual(part_one(KubernetesResult((), (), (), {})), ())
 
 
 def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:

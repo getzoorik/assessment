@@ -213,7 +213,30 @@
    "sub-one": "subscription-one"
   },
   "today": 830,
-  "unread": []
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [
+     {
+      "change": "1 machine with no node",
+      "dollars": 146.0,
+      "kind": "pool-",
+      "name": "system",
+      "place": {
+       "account": "sub-one",
+       "cloud": "azure",
+       "cluster": "cluster-public",
+       "namespace": "",
+       "region": "westeurope"
+      }
+     }
+    ],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
  },
  "started": "Nothing in your cloud was changed."
 }

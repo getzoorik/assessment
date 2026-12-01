@@ -23,7 +23,7 @@ from zoorik.report.pdf import MUTED
 from zoorik.report.summary import LIST_PRICES, disclosure
 
 NAMES = Names("0123456789abcdef", anonymize=False)
-NO_CLUSTERS = KubernetesResult((), (), (), {}, ())
+NO_CLUSTERS = KubernetesResult((), (), (), {})
 
 
 def gathered(kubernetes: KubernetesResult, disks: DisksResult) -> Parts:

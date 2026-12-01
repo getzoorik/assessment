@@ -221,7 +221,18 @@
   "saving": 321,
   "subscriptions": {},
   "today": 350,
-  "unread": []
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": [
+     "machines with no node: EC2 instances not readable for eu-west-1: access denied"
+    ]
+   }
+  ]
  },
  "started": "Nothing in your cloud was changed."
 }

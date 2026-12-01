@@ -46,6 +46,7 @@ from tests.replay.kubernetes import (
     eks_node_kinds,
     instance_types,
     kubeconfig,
+    pool_vms,
     region_volumes,
 )
 from tests.replay.recording import Call, Fetch
@@ -135,7 +136,7 @@ def disk_instance_reads() -> List[Call]:
         types_call(),
         ssm_online(["i-07"]),
         *ssm_read("i-07", printed),
-        cloudwatch({"vol-07": (6000, 6000, 600e6, 300e6), **{f"vol-root-{number:02}": () for number in range(1, 8)}}),
+        cloudwatch({"vol-07": (6000, 6000, 600e6, 300e6), **{f"vol-root-{number:02}": () for number in range(1, 9)}}),
         *ebs_prices(),
     ]
 
@@ -218,12 +219,12 @@ def manual_only() -> Estate:
 
 
 def no_machines() -> Estate:
-    """Make a subscription whose one cluster is read and has no machine, and pays $365 a month for long-term support."""
+    """Make a subscription whose one cluster has no machine and no app: long-term support costs 730 x 0.60 = $438."""
     name = "cluster-empty"
     record = aks_record(name, sku={"name": "Base", "tier": "Premium"}, supportPlan="AKSLongTermSupport")
     cluster = Cluster({kind.name: [] for kind in (*KINDS, *OPTIONAL_KINDS)}, (top(),))
     reads = direct_calls(cluster, kubeconfig=kubeconfig("aks", SUB, GROUP, name))
-    calls = [*azure_signed_in(), aks_list(record), *containers(), credentials(name), *reads]
+    calls = [*azure_signed_in(), aks_list(record), *containers(), credentials(name), *reads, pool_vms()]
     run = scenario(
         "no-machines", answered_once(calls, azure_inventory([], [])), [CLUSTER_FEES], installed=("az", "kubectl")
     )
