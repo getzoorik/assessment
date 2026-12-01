@@ -2,7 +2,7 @@
 
 import unittest
 from dataclasses import replace
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 from unittest import mock
 
 from tests.unit.fleet import GIB, TYPE, api_pod, disk, local_volume, machine, peaks, placed, pool, state, taint
@@ -106,6 +106,14 @@ def large(name: str) -> Machine:
 class OrderTest(unittest.TestCase):
     """The machine that opens first, and the packings again with one that opened as the last to open."""
 
+    @staticmethod
+    def six_machines() -> ClusterState:
+        """Make four machines of 3 cores at $0.13, $94.90, and two large ones, with two pods of 3 cores on each."""
+        three = {"cpu": 3000, "memory": 16 * GIB, "pods": 110}
+        machines = [machine(f"s{n}", hourly=0.13, machine_type="small", allocatable=three) for n in range(4)]
+        machines += [large("l0"), large("l1")]
+        return state([pool()], machines, [placed(api_pod(f"p{n}", 3000), f"l{n % 2}") for n in range(4)])
+
     def test_room_for_more_than_the_pods_ask_for_is_worth_nothing(self) -> None:
         """One pod of 2 cores: 4 cores at $146 open before 8 at $219, which cost less a core: $365 to $146."""
         before = state([pool()], [large("large"), machine("m")], [placed(api_pod("p", 2000), "large")])
@@ -131,12 +139,20 @@ class OrderTest(unittest.TestCase):
         A large one costs the least a core, 219 / 8, but holds two pods: 2 x 219 = $438. With one of them last it is
         219 + 2 x 94.9 = $408.80, and with the other last too 4 x 94.9, $380.
         """
-        three = {"cpu": 3000, "memory": 16 * GIB, "pods": 110}
-        machines = [machine(f"s{n}", hourly=0.13, machine_type="small", allocatable=three) for n in range(4)]
-        machines += [large("l0"), large("l1")]
-        before = state([pool()], machines, [placed(api_pod(f"p{n}", 3000), f"l{n % 2}") for n in range(4)])
+        before = self.six_machines()
         after = SpareMachines().apply(before)
         self.assertEqual((month(before), month(after), names(after)), (818, 380, ["s0", "s1", "s2", "s3"]))
+
+    def test_no_packing_starts_past_the_bound(self) -> None:
+        """Those four pods and six machines: a packing takes 40 x 4 + 4 x 6 = 184 checks of a pod against a machine.
+
+        The first leaves $438, the second 219 + 2 x 94.9 = $408.80 and the third $380: a bound lets the next one start
+        only where those before it have made fewer.
+        """
+        before = self.six_machines()
+        for work, expected in ((1, 438), (184, 438), (185, 409), (368, 409), (369, 380)):
+            with self.subTest(work), mock.patch.object(packed, "WORK", work):
+                self.assertEqual(month(SpareMachines().apply(before)), expected)
 
     def test_no_machine_goes_for_more_of_a_cost_with_no_price(self) -> None:
         """Two large machines, $438 and two disks with no price, or four small ones, $380 and four: the large two."""
@@ -268,6 +284,39 @@ class SpreadAndAffinityTest(unittest.TestCase):
         before = state(list(pools.values()), machines, pods)
         after = SpareMachines().apply(before)
         self.assertEqual((month(before), month(after), names(after)), (730, 584, ["a1", "a5", "b2", "b3"]))
+
+    def test_the_skew_of_a_moved_pod_may_grow_up_to_its_maximum(self) -> None:
+        """Web-1 is on m1, in zone 1, and web-2 and web-3 on m2 and m3, in zone 2; web-2 joins web-1.
+
+        When m2 goes, m1 has 2 and m3 1, a skew of 1: within the maximum. When m2 stays it has none, so m1's skew is 2:
+        that breaks web-1's spread, over machines too, and not web-3's, over zones alone: 2 in zone 1 and 1 in zone 2.
+        """
+        both = (spread(ZONE_LABEL), spread(HOSTNAME))
+        rules = {"web-1": both, "web-2": both, "web-3": both[:1]}
+        machines = {"m1": machine("m1"), "m2": machine("m2", "zone-2"), "m3": machine("m3", "zone-2")}
+
+        def webs(source: str, names: Sequence[str], nodes: Sequence[str]) -> ClusterState:
+            """Place the webs, which came from source, on nodes, with the machines of names."""
+            pods = [
+                replace(placed(api_pod(name, labels={"app": "web"}, spread=rules[name]), source or node), node=node)
+                for name, node in zip(rules, nodes)
+            ]
+            return state([pool()], [machines[name] for name in names], pods)
+
+        left = ("m1", "m3")
+        for source, names, kept, expected in (
+            ("gone", left, ("web-1", "web-3"), True),
+            ("gone", tuple(machines), ("web-1",), False),
+            ("gone", tuple(machines), ("web-3",), True),
+            ("gone", tuple(machines), ("web-1", "web-3"), False),
+            ("gone", tuple(machines), (), True),
+            ("", tuple(machines), ("web-1", "web-3"), True),
+        ):
+            with self.subTest(source=source, names=names, kept=kept):
+                before = webs(source, tuple(machines), ("m1", "m2", "m3"))
+                after = webs(source, names, ("m1", "m1", "m3"))
+                since = {pod.key for pod in before.pods if pod.source.name not in kept}
+                self.assertEqual(packed.keeps_spread(before, after, since), expected)
 
     def test_required_affinity_places_a_pod_after_its_target(self) -> None:
         """The larger pod needs the cache's machine, so it is placed after the cache, and lands beside it."""

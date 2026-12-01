@@ -5,10 +5,10 @@ from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
-from tests.unit.fleet import api_pod, machine, placed
-from zoorik.kubectl.objects import AffinityTerm, LabelSelector, SpreadConstraint
+from tests.unit.fleet import api_pod, machine, placed, taint
+from zoorik.kubectl.objects import AffinityTerm, LabelSelector, SpreadConstraint, Toleration
 from zoorik.kubernetes import packing
-from zoorik.kubernetes.model import Machine, Pod
+from zoorik.kubernetes.model import ONE_POOL, Machine, Pod
 from zoorik.kubernetes.packing import Job, Opener, Packing, companions, largest_share, order, pack
 from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL, Board, Daemons, Overhead, Placed
 
@@ -106,6 +106,12 @@ class OpenerTest(unittest.TestCase):
         machines = [machine("a", "zone-1"), machine("b", "zone-1"), machine("c", "zone-2"), machine("d", "zone-2")]
         self.assertEqual(self.opened(Opener(machines, ()), 5), ["a", "c", "b", "d", None])
 
+    def test_three_zones_take_turns_and_one_with_none_to_open_is_passed_over(self) -> None:
+        """Zone 1 has three machines, zone 2 one and zone 3 two: a in zone 1, c in 2, d in 3, b in 1, e in 3, f in 1."""
+        zones = {"a": "zone-1", "b": "zone-1", "f": "zone-1", "c": "zone-2", "d": "zone-3", "e": "zone-3"}
+        opener = Opener([machine(name, zone) for name, zone in zones.items()], ())
+        self.assertEqual(self.opened(opener, 7), ["a", "c", "d", "b", "e", "f", None])
+
     def test_a_machine_is_made_when_none_that_waits_in_its_zone_fits(self) -> None:
         """Zone 1 has a, then made ones; zone 2 made ones alone. Each has its template's name and its own number."""
         templates = [machine("new-1", "zone-1"), machine("new-2", "zone-2")]
@@ -129,6 +135,24 @@ class PackTest(unittest.TestCase):
         self.assertEqual(where(found), {"web-1": "new-1/1", "web-2": "new-2/2", "web-3": "new-1/3"})
         self.assertEqual(names(found), ["new-1/1", "new-2/2", "new-1/3"])
 
+    def test_a_made_machine_runs_the_daemonsets_pods_from_the_start(self) -> None:
+        """Both replicas need the agent beside them and spread over machines: the first made machine, alone, takes both.
+
+        Had web-2 found no agent there, it would make a second one, and the skew of both on the first would be 2.
+        """
+        over = SpreadConstraint(1, HOSTNAME, "DoNotSchedule", LabelSelector({"app": "web"}, ()), None, None, None, ())
+        pods = [app(f"web-{n}", "m1", affinity=(term("agent"),), spread=(over,)) for n in (1, 2)]
+        agent = app("agent", "m1", controller=("DaemonSet", "agent"))
+        found = packed(
+            pods,
+            [machine("m1")],
+            candidates=(),
+            templates=(machine("new", pool=ONE_POOL.id),),
+            overheads={ONE_POOL.id: NONE, "node pool apps": NONE},
+            daemons=Daemons({"m1": [agent]}, (agent,), frozenset({agent.workload})),
+        )
+        self.assertEqual(where(found), {"web-1": "new/1", "web-2": "new/1"})
+
     def test_a_pod_that_finds_no_machine_stays_and_the_rest_is_packed_again(self) -> None:
         """Nothing holds 5 cores, so big stays on m2, and so does m2; small joins web on m1, and m3 goes."""
         machines = [machine("m1"), machine("m2", allocatable={**ROOM, "cpu": 6000}), machine("m3")]
@@ -136,6 +160,20 @@ class PackTest(unittest.TestCase):
         found = packed(pods, machines, candidates=(machines[0], machines[2]))
         self.assertEqual(where(found), {"big": "m2", "small": "m2", "web": "m1"})
         self.assertEqual((names(found), found.rounds), (["m2", "m1"], 2))
+
+    def test_a_pod_that_only_the_second_pass_finds_no_machine_for_stays(self) -> None:
+        """Both replicas are placed on m1, the one machine of the first pass that is open; big tolerates and opens m2.
+
+        With m2 among them, which keeps the replicas off, two on m1 are a skew of 2, so web-2 stays on m3, and web-1
+        doesn't join it there for the same reason.
+        """
+        over = SpreadConstraint(1, HOSTNAME, "DoNotSchedule", LabelSelector({"app": "web"}, ()), None, None, None, ())
+        machines = [machine("m1"), machine("m2", allocatable={**ROOM, "cpu": 8000}, taints=(taint("big"),))]
+        machines.append(machine("m3"))
+        pods = [app("web-1", "m1", spread=(over,)), app("web-2", "m3", spread=(over,))]
+        pods.append(app("big", "m2", 5000, tolerations=(Toleration("big", "Exists", None, None),)))
+        found = packed(pods, machines, candidates=tuple(machines[:2]))
+        self.assertEqual((where(found), found.rounds), ({"web-1": "m1", "web-2": "m3", "big": "m2"}, 2))
 
     def test_a_pod_that_stayed_in_one_round_stays_in_the_next(self) -> None:
         """Nothing holds big's 5 cores, so it stays on m2. Then guard, which must keep away from it in the zone, stays.

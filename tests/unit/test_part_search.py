@@ -153,13 +153,17 @@ class WorkedFigureTest(unittest.TestCase):
         )
 
     def test_a_second_search_names_its_machines_apart(self) -> None:
-        """The machines of a first search stay under their names, and a second one's are numbered after them."""
+        """The machines of earlier searches stay under their names, and a search's are numbered after all of them."""
         before = state([pool()], on_b(2), one_each(2))
         first = cheaper(before, [offer(TYPE_A, 0.2, 4)]).apply(before)
         second = cheaper(before, [offer(TYPE_C, 0.15, 4)]).apply(first)
         self.assertEqual([each.name for each in first.machines], [f"new/1/a.xlarge/zone-1/1/{n}" for n in (1, 2)])
         self.assertEqual([each.name for each in second.machines], [f"new/2/c.xlarge/zone-1/1/{n}" for n in (1, 2)])
         self.assertEqual(second.pools, (pool(), ONE_POOL))
+        machines = (first.machines[0], second.machines[1])
+        pods = tuple(replace(pod, node=each.name) for pod, each in zip(second.pods, machines))
+        third = cheaper(before, [offer("d.xlarge", 0.1, 4)]).apply(replace(second, machines=machines, pods=pods))
+        self.assertEqual([each.name for each in third.machines], [f"new/3/d.xlarge/zone-1/1/{n}" for n in (1, 2)])
 
     def test_a_part_with_no_cheaper_type_stays_as_it_is(self) -> None:
         """An offer at the same price saves nothing, and no pool is added for it."""
@@ -273,6 +277,15 @@ class MisfitTest(unittest.TestCase):
         after = moved_to(before, *offers)
         self.assertEqual((month(before), month(after)), (438, 256))
         self.assertEqual(on_types(after), {"p0": TYPE_C, "p1": TYPE_A})
+
+    def test_a_pod_that_allows_one_type_is_asked_about_each(self) -> None:
+        """P0 allows a.xlarge and b.xlarge: c.xlarge, in the same zones, takes it no more for that: $219 to $146."""
+        either = (NodeSelectorTerm((Requirement(TYPE_LABEL, "In", (TYPE_A, TYPE_B)),), ()),)
+        before = state([pool()], on_b(1), one_each(1, node_affinity=either))
+        first, second = offer(TYPE_A, 0.2, 4), offer(TYPE_C, 0.15, 4)
+        for offers in ((first, second), (second, first)):
+            with self.subTest([each.machine_type for each in offers]):
+                self.assertEqual(month(moved_to(before, *offers)), 146)
 
     def test_a_pod_that_asks_for_what_comes_with_its_type_stays_on_it(self) -> None:
         """P1 asks for 1 GiB of hugepages, which no new machine gives: $657 to 2 x 146 + 219 = $511."""
@@ -560,6 +573,17 @@ class ZoneTest(unittest.TestCase):
         before = state([pool()], machines, pods)
         found = [month(moved_to(before, offer(TYPE_A, 0.2, 4, zones=each))) for each in (zones[:1], zones)]
         self.assertEqual((month(before), found), (657, [657, 438]))
+
+    def test_a_pod_that_must_spread_over_no_zones_takes_a_type_of_one(self) -> None:
+        """The same three copies, spread over machines or over zones where that can be: one a.xlarge, $146."""
+        zones = ("zone-1", "zone-2", "zone-3")
+        machines = [machine(f"m{n}", zone, hourly=0.3, machine_type=TYPE_B) for n, zone in enumerate(zones)]
+        soft = replace(spread_over(ZONE_LABEL), when_unsatisfiable="ScheduleAnyway")
+        for constraint in (spread_over(HOSTNAME), soft):
+            with self.subTest(constraint):
+                pods = one_each(3, 1000, labels={"app": "web"}, spread=(constraint,))
+                before = state([pool()], machines, pods)
+                self.assertEqual((month(before), month(moved_to(before, offer(TYPE_A, 0.2, 4)))), (657, 146))
 
     def test_no_machine_is_made_in_a_zone_no_pod_may_run_in(self) -> None:
         """Two of web, spread over zones, have disks of zone 1, so zone 2 isn't one in their spread: one new machine.
@@ -883,6 +907,7 @@ class CoverTest(unittest.TestCase):
         }
         found = {name: covers(replace(other, **change), other) for name, (change, _) in changes.items()}
         self.assertEqual(found, {name: expected for name, (_, expected) in changes.items()})
+        self.assertFalse(covers(other, replace(other, zones={**other.zones, "zone-2": frozenset()})))
 
     def test_an_offer_covers_none_that_has_less_uncounted(self) -> None:
         """One that has more of a disk or of vCPUs the run can't price may not be taken where the other one may."""
