@@ -4,6 +4,9 @@ They run on the fleet as it is before the tail, one after another, and the same 
 one. So a step is measured by what the steps before it leave, no dollar counts twice, and the rows add up exactly. A
 step's saving is split between the things it changes, by the CPU and memory each frees, and where it names none, or they
 free none, it is the cluster's.
+
+Packing and searching the machines again can save more on a fleet that nothing changed. So that is done first, until it
+saves nothing more, and a step that packs and searches does so too: no step counts what it saves without its change.
 """
 
 from dataclasses import dataclass
@@ -36,12 +39,15 @@ class ManualStep(Step, Protocol):
 
 
 def fleet_rows(
-    cluster: ClusterId, fleet: ClusterState, steps: Sequence[ManualStep], tail: Sequence[Step]
+    cluster: ClusterId, fleet: ClusterState, again: Sequence[Step], steps: Sequence[ManualStep], tail: Sequence[Step]
 ) -> Tuple[Saving, ...]:
-    """Run the customer's steps on the fleet, with the tail that settles it, and give each row with what it saves."""
+    """Run the customer's steps on the fleet, with the tail that settles it, and give each row with what it saves.
+
+    Again packs and searches the fleet's machines, and what it saves alone is in no row.
+    """
     rows: List[Saving] = []
-    before = fleet
-    for step, (result, left) in zip(steps, Pipeline(steps, tail).stages(fleet)):
+    before = Pipeline(again, tail).repeated(fleet)
+    for step, (result, left) in zip(steps, Pipeline(steps, tail).stages(before)):
         items = tuple(named(cluster, result.saving, step.changed(before, left)))
         rows.append(Saving(step.row, step.assumption, step.todo, items, step.unread))
         before = left

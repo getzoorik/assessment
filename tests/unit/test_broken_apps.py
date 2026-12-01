@@ -26,6 +26,7 @@ GPU = "node pool gpu"
 CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
 OLD = Workload("StatefulSet", "shop", "old")
 OLD_PODS = "1 pod in CrashLoopBackOff"
+OFFERS = (offer("T4", 0.16, 4, 8), offer("T2", 0.1, 2, 8))
 
 
 def waits(name: str, minutes: int, *containers: Waiting, **changes: Any) -> ApiPod:
@@ -41,6 +42,16 @@ def crashing(name: str, **changes: Any) -> ApiPod:
 def found(*pods: ApiPod, owners: Sequence[Owned] = ()) -> Mapping[Workload, str]:
     """Give the broken apps of a cluster of pods."""
     return broken_apps(snapshot([], pods, owners=tuple(owners)))
+
+
+def searched_twice(pod: Pod) -> ClusterState:
+    """Make a cluster where a second search among OFFERS saves more, with a pod on a machine m4 of its own.
+
+    The first leaves a and b, c, and d on three T4s: 3 x 116.80. The second puts a beside c, and b on a T2 at $73.
+    """
+    web = (("a", "m3", 1, 1), ("b", "m1", 2, 6), ("c", "m2", 3, 4), ("d", "m3", 3, 2))
+    pods = [placed(api_pod(name, cores * 1000, gib * GIB), on) for name, on, cores, gib in web]
+    return state([pool()], [machine(f"m{number}") for number in range(1, 5)], [*pods, pod])
 
 
 class FaultsTest(unittest.TestCase):
@@ -147,7 +158,7 @@ class StepTest(unittest.TestCase):
         """Pods of 3 cores on two machines of $146: without the broken one, $292 to $146, all of it the app's."""
         today = state([pool()], [machine("m1"), machine("m2")], [self.old("m1"), self.web("web-1", "m2")])
         self.assertEqual(
-            fleet_rows(CLUSTER, today, [BrokenApps({OLD: OLD_PODS}, [OneBigPool(today.machines)])], []),
+            fleet_rows(CLUSTER, today, [], [BrokenApps({OLD: OLD_PODS}, [OneBigPool(today.machines)])], []),
             (
                 Saving(
                     "Broken pods, and jobs for the hours they run",
@@ -181,6 +192,12 @@ class StepTest(unittest.TestCase):
         today = state([pool()], [machine("m1"), machine("m2")], pods)
         big_pool, types = OneBigPool(today.machines), cheaper(today, [offer("T2", 0.1, 2, 8)])
         self.assertEqual(month(self.run_on(today, big_pool, types, big_pool)), 73)
+
+    def test_the_search_goes_on_until_it_finds_nothing(self) -> None:
+        """Without the broken pod on m4, the first search leaves $350.40, and the second 306.60."""
+        today = searched_twice(self.old("m4"))
+        big_pool, types = OneBigPool(today.machines), cheaper(today, OFFERS)
+        self.assertEqual(month(self.run_on(today, big_pool, types, big_pool)), 307)
 
     def test_an_open_machine_that_only_a_broken_app_was_on_takes_other_pods(self) -> None:
         """Web's pod moves to the machine at $0.10 that Part 1 added for the broken app: $219 to $73, not to $146."""

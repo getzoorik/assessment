@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from tests.replay.clusters import READ_AT
 from tests.unit.fleet import GIB, api_pod, disk, machine, placed, pool, state, taint
+from tests.unit.test_broken_apps import OFFERS, searched_twice
 from tests.unit.test_collect import node, snapshot
 from tests.unit.test_packed import names, where
 from tests.unit.test_part_search import cheaper, offer
@@ -193,7 +194,7 @@ class StepTest(unittest.TestCase):
         self.assertEqual(where(left), {"report-m1": "job/shop/report/m1", "a": "m1"})
         self.assertEqual(names(left), ["job/shop/report/m1", "m1"])
         self.assertEqual([pod.stays for pod in left.pods], [None, "its machine runs for its job alone"])
-        (row,) = fleet_rows(CLUSTER, today, [step], [])
+        (row,) = fleet_rows(CLUSTER, today, [], [step], [])
         self.assertEqual(
             [(item.kind, item.name, item.place.namespace, item.change, item.dollars) for item in row.items],
             [(Kind.WORKLOAD, "report", "shop", "14 of 168 hours a week", 134)],
@@ -284,6 +285,12 @@ class StepTest(unittest.TestCase):
         today = state([pool()], [machine("m1"), machine("m2")], pods)
         big_pool, types = OneBigPool(today.machines), cheaper(today, [offer("T2", 0.1, 3)])
         self.assertEqual(month(self.run_on(today, big_pool, types, big_pool)), 85)
+
+    def test_the_search_goes_on_until_it_finds_nothing(self) -> None:
+        """Without report's pod on m4, the first search leaves $350.40, and the second 306.60. Its copy costs 12."""
+        today = searched_twice(self.job("m4"))
+        big_pool, types = OneBigPool(today.machines), cheaper(today, OFFERS)
+        self.assertEqual(month(self.run_on(today, big_pool, types, big_pool)), 307 + 12)
 
     def test_a_gpu_machine_that_only_a_job_needs_costs_its_hours_too(self) -> None:
         """A closed machine at $0.526 an hour, $383.98, costs 32 with report alone. With another app's pod it stays."""
@@ -384,7 +391,7 @@ class StepTest(unittest.TestCase):
             *(self.web(f"misc-{number}", "n5", 2000) for number in range(2)),
         ]
         fleet = state([pool()], [machine(f"n{number}", rate=rate) for number in range(1, 6)], pods)
-        (row,) = fleet_rows(CLUSTER, fleet, [self.step(fleet, {night: 14 * HOUR})], [Spot()])
+        (row,) = fleet_rows(CLUSTER, fleet, [], [self.step(fleet, {night: 14 * HOUR})], [Spot()])
         self.assertEqual(month(Spot().apply(fleet)), 621)
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("night", 134)])
 

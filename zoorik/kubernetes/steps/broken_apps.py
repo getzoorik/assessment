@@ -93,12 +93,11 @@ class BrokenApps:
         self._again = Pipeline(again)
 
     def apply(self, state: ClusterState) -> ClusterState:
-        """Give the state the steps leave without the broken apps."""
+        """Give the state without the broken apps."""
         keys = {pod.key for pod in state.pods if pod.workload in self._apps}
         if not keys:
             return state
-        left, _ = self._again.run(without(state, keys))
-        return left
+        return self._again.repeated(without(state, keys))
 
     def changed(self, before: ClusterState, left: ClusterState) -> Mapping[Workload, Changed]:
         """Give the broken apps, and what each frees: its requests on open machines, and on closed ones that go."""

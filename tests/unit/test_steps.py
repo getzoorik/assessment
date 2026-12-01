@@ -51,6 +51,22 @@ class Without:
         return without(before, 1)
 
 
+class DownTo:
+    """A step that takes the last machine away until so many are left."""
+
+    name = row = "Down"
+    assumption = ""
+    todo = DIRECT
+
+    def __init__(self, number: int) -> None:
+        """Leave number machines."""
+        self._number = number
+
+    def apply(self, before: ClusterState) -> ClusterState:
+        """Give the state without its last machine, unless it has no more than the number."""
+        return before if len(before.machines) <= self._number else without(before, 1)
+
+
 def without(before: ClusterState, number: int) -> ClusterState:
     """Give the state without its last machines."""
     return replace(before, machines=before.machines[:-number])
@@ -180,6 +196,11 @@ class TailTest(unittest.TestCase):
         tail = Counted()
         _, (result,) = Pipeline([Same()], [tail]).run(self.FIVE)
         self.assertEqual((result.before, result.after, tail.runs), (621, 621, 1))
+
+    def test_steps_are_repeated_for_as_long_as_that_costs_less(self) -> None:
+        """Down from five machines to two, a machine each time, and once more, which leaves the two."""
+        self.assertEqual(Pipeline([DownTo(2)]).repeated(self.FIVE), without(self.FIVE, 3))
+        self.assertEqual(Pipeline([DownTo(5)]).repeated(self.FIVE), self.FIVE)
 
     def test_a_step_that_costs_more_once_settled_is_not_applied(self) -> None:
         """Five at $0.17 cost 620.50, $621, which is no more than the $621 with one on spot, so the step is applied.

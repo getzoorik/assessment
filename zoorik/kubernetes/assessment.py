@@ -509,7 +509,7 @@ def assess(
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
         cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices)),
-        manual=fleet_rows(reading.cluster, fleet, own_steps, tail),
+        manual=fleet_rows(reading.cluster, fleet, again, own_steps, tail),
     )
 
 

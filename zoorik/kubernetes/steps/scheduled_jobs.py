@@ -180,8 +180,7 @@ class ScheduledJobs:
                 jobs, left = others, back
         if fleet_month(left.machines) >= fleet_month(state.machines) or grows(left.machines, state.machines):
             return state
-        left, _ = self._again.run(left)
-        return left
+        return self._again.repeated(left)
 
     def changed(self, before: ClusterState, left: ClusterState) -> Mapping[Workload, Changed]:
         """Give the jobs on machines of their own, how long those run, and what the job asks there."""

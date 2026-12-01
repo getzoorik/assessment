@@ -2,16 +2,27 @@
 
 import unittest
 from dataclasses import replace
+from datetime import timedelta
 from fractions import Fraction
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
-from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, pool, state
+from tests.replay.clusters import READ_AT
+from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, placed, pool, state
+from tests.unit.test_broken_apps import searched_twice
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Storage
-from zoorik.kubectl.objects import ADDON_MODE, CsiNode, InitContainer, LimitItem, LimitRange, PersistentVolumeClaim
+from zoorik.kubectl.objects import (
+    ADDON_MODE,
+    CsiNode,
+    InitContainer,
+    LimitItem,
+    LimitRange,
+    PersistentVolumeClaim,
+    Waiting,
+)
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import ContainerKey, Peak, Usage
 from zoorik.kubernetes.allocatable import TypeRoom
@@ -306,6 +317,28 @@ class AssessTest(unittest.TestCase):
         bare = "Pods that nothing recreates"
         self.assertEqual(self.regular_and_spot(1000, ("S", 1200, 0.036), controller=None), [(bare, 219, 53)])
         self.assertEqual(self.regular_and_spot(3900, ("L", 7800, 0.06), controller=None), [(bare, 219, 44)])
+
+    def test_what_another_search_would_save_is_no_saving_of_a_broken_app(self) -> None:
+        """Web's four pods are on three T4s after the steps, $350, and a second search moves them to two and a T2: $307.
+
+        The broken app asks for nothing, so without it nothing more goes.
+        """
+        nodes = [
+            node(name, {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for name in ("m1", "m2", "m3")
+        ]
+        pods = [pod.source for pod in searched_twice(placed(api_pod("old", 0, 0, ("StatefulSet", "old")), "m1")).pods]
+        broken = (Waiting("CrashLoopBackOff", 40),)
+        old = replace(pods.pop(), started=READ_AT - timedelta(hours=3), waiting=broken)
+        source = aks_read(nodes, [*pods, old])
+        listed, candidates = dict(prices(0.2, NO_SPOT_PRICE)), []
+        for name, cores, price in (("T4", 4000, 0.16), ("T2", 2000, 0.1)):
+            listed[(AZURE, REGION, name, Capacity.REGULAR)] = price
+            listed[(AZURE, REGION, name, Capacity.SPOT)] = f"no spot price for {name} in westeurope"
+            room = TypeRoom({"cpu": cores, "memory": 8 * 2**30, "pods": 110}, {})
+            candidates.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
+        planned = Planned({Part(Capacity.REGULAR, "amd64"): tuple(candidates)}, ())
+        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, planned, Costs())
+        self.assertEqual((result.after, [row.items for row in result.manual]), (350, [()]))
 
     def regular_and_spot(
         self,

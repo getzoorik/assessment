@@ -135,6 +135,13 @@ class Pipeline:
             state = left
         return state, tuple(results)
 
+    def repeated(self, state: ClusterState) -> ClusterState:
+        """Run every step on state, and again for as long as that costs less, and give the state this leaves."""
+        left, _ = self.run(state)
+        while fleet_month(left.machines) < fleet_month(state.machines):
+            state, (left, _) = left, self.run(left)
+        return left
+
     def stages(self, state: ClusterState) -> Iterator[Tuple[StepResult, ClusterState]]:
         """Run every step on state, and give each one's costs and the state it leaves, before its tail."""
         before = month(self.settled(state))

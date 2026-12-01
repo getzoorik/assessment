@@ -5,7 +5,7 @@ from dataclasses import replace
 from typing import Mapping, Sequence, Tuple
 
 from tests.unit.fleet import machine, pool, state
-from tests.unit.test_steps import FirstOnSpot
+from tests.unit.test_steps import At, DownTo, FirstOnSpot, without
 from zoorik.cloud.keys import AZURE
 from zoorik.kubernetes.manual import Changed, fleet_rows
 from zoorik.kubernetes.model import ClusterId, ClusterState, Rate, Workload
@@ -48,6 +48,19 @@ class Less:
         return {} if left is before else self._changed
 
 
+class Gives(Less):
+    """A step that leaves a state, whatever it was given, and says that it frees nothing."""
+
+    def __init__(self, given: ClusterState) -> None:
+        """Leave the state given."""
+        super().__init__(0, {})
+        self._given = given
+
+    def apply(self, before: ClusterState) -> ClusterState:
+        """Give the state to leave."""
+        return self._given
+
+
 def workload(change: str, cpu: int, memory: int = 0) -> Changed:
     """Give a workload's change, and the CPU and memory it frees."""
     return Changed(Kind.WORKLOAD, change, Freed(cpu, memory))
@@ -63,7 +76,7 @@ class FleetRowsTest(unittest.TestCase):
         """
         steps = [Less(1, {A: workload("gone", 1000)}, "less"), Less(1, {}, "fewer")]
         self.assertEqual(
-            fleet_rows(CLUSTER, FIVE, steps, TAIL),
+            fleet_rows(CLUSTER, FIVE, [], steps, TAIL),
             (
                 Saving(
                     "less",
@@ -86,7 +99,7 @@ class FleetRowsTest(unittest.TestCase):
     def test_a_steps_saving_is_split_by_what_each_thing_frees(self) -> None:
         """Of 146, a frees two thirds of the CPU and b one, with no memory: 97.33 and 48.67, so 97 and 49."""
         changed = {B: workload("one", 1000), A: workload("two", 2000)}
-        (row,) = fleet_rows(CLUSTER, FIVE, [Less(1, changed)], TAIL)
+        (row,) = fleet_rows(CLUSTER, FIVE, [], [Less(1, changed)], TAIL)
         self.assertEqual(
             row.items,
             (
@@ -97,7 +110,7 @@ class FleetRowsTest(unittest.TestCase):
 
     def test_things_that_free_neither_cpu_nor_memory_leave_the_saving_to_the_cluster(self) -> None:
         """Pods that ask for nothing can hold a machine by their slots: the $146 are real, and the cluster's."""
-        (row,) = fleet_rows(CLUSTER, FIVE, [Less(1, {A: workload("gone", 0)})], TAIL)
+        (row,) = fleet_rows(CLUSTER, FIVE, [], [Less(1, {A: workload("gone", 0)})], TAIL)
         self.assertEqual(row.items, (Item(Kind.CLUSTER, "cluster-one", HERE, "", 146),))
 
     def test_a_step_that_would_cost_more_is_not_applied_and_counts_nothing(self) -> None:
@@ -106,7 +119,7 @@ class FleetRowsTest(unittest.TestCase):
         Its row keeps what couldn't be read for it.
         """
         steps = [Less(-2, {}, "more", ("jobs not read",)), Less(1, {}, "less")]
-        more, less = fleet_rows(CLUSTER, FIVE, steps, TAIL)
+        more, less = fleet_rows(CLUSTER, FIVE, [], steps, TAIL)
         self.assertEqual((more.items, more.unread, less.month), ((), ("jobs not read",), 146))
 
     def test_steps_of_one_row_are_one_row(self) -> None:
@@ -115,13 +128,28 @@ class FleetRowsTest(unittest.TestCase):
             Less(1, {A: workload("gone", 1000)}, unread=("jobs not read",)),
             Less(1, {B: workload("gone", 1000)}, unread=("jobs not read", "pods not read")),
         ]
-        (row,) = fleet_rows(CLUSTER, FIVE, steps, TAIL)
+        (row,) = fleet_rows(CLUSTER, FIVE, [], steps, TAIL)
         self.assertEqual(([each.name for each in row.items], row.month), (["a", "b"], 292))
         self.assertEqual(row.unread, ("jobs not read", "pods not read"))
 
+    def test_what_packing_and_searching_again_saves_alone_is_in_no_row(self) -> None:
+        """It leaves three of the five machines: 292 + 37 = $329. A step that leaves them too saves nothing.
+
+        One that leaves two saves 329 - (146 + 37) = $146.
+        """
+        for number, saving in ((3, 0), (2, 146)):
+            with self.subTest(number):
+                (row,) = fleet_rows(CLUSTER, FIVE, [DownTo(3)], [Gives(without(FIVE, 5 - number))], TAIL)
+                self.assertEqual(row.month, saving)
+
+    def test_packing_and_searching_again_may_not_cost_more_once_settled(self) -> None:
+        """At $0.171 and none on spot the five cost 624.15, so the $621 stay, and a step that leaves them saves 0."""
+        (row,) = fleet_rows(CLUSTER, FIVE, [At(0.171)], [Gives(FIVE)], TAIL)
+        self.assertEqual(row.month, 0)
+
     def test_without_a_step_there_is_no_row(self) -> None:
         """Nothing runs, so nothing is said."""
-        self.assertEqual(fleet_rows(CLUSTER, FIVE, [], TAIL), ())
+        self.assertEqual(fleet_rows(CLUSTER, FIVE, [], [], TAIL), ())
 
 
 if __name__ == "__main__":
