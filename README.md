@@ -292,7 +292,7 @@ npx zoorik assess --anonymize
 
 ## Access it needs
 
-When a cluster, a subscription, a region or a VM can't be read, the run goes on, and the report lists it under Not in the saving yet, with the reason.
+Without a permission the run goes on without what rests on it, and so it does when a cluster, a subscription, a region or a VM can't be read. The report lists each under Not in the saving yet, with the reason.
 
 **Azure:**
 - Reader on the subscriptions. It also covers Azure Monitor's batch read, the plan of Microsoft Defender for Containers (`Microsoft.Security/pricings/read`) and the bill (Cost Management Reader covers that too). On an Enterprise Agreement the bill is read only where *view charges* is on.
@@ -301,20 +301,25 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 - For the read inside VMs, `Microsoft.Compute/virtualMachines/runCommand/action`. Virtual Machine Contributor has it.
 
 **AWS:**
-- `ec2:DescribeRegions`;
-- for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
-- for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricData`;
-- for the types of the VMs, also `ec2:DescribeInstanceTypeOfferings`, `autoscaling:DescribeAutoScalingGroups` and `cloudwatch:ListMetrics`;
-- for the clusters' fees, `eks:DescribeClusterVersions`; for a cluster with a provisioned control plane, also `cloudwatch:ListMetrics` and `cloudwatch:GetMetricData`;
-- for the machines of Auto Scaling groups that never joined their cluster, `autoscaling:DescribeAutoScalingGroups`;
-- for the load balancers of the clusters, `elasticloadbalancing:DescribeLoadBalancers`, `elasticloadbalancing:DescribeTags`, `elasticloadbalancing:DescribeAccountLimits`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth`, `elasticloadbalancing:DescribeListeners`, `elasticloadbalancing:DescribeListenerCertificates`, `elasticloadbalancing:DescribeRules`, `elasticloadbalancing:GetLoadBalancerWebACL`, `wafv2:GetWebACLForResource`, `wafv2:GetWebACL`, `ec2:DescribeSecurityGroups` and `cloudwatch:GetMetricData`;
-- for the unused resources, `ec2:DescribeAddresses`, `ec2:DescribeNatGateways`, `ec2:DescribeRouteTables`, `ec2:DescribeVpnConnections`, `ec2:DescribeCapacityReservations`, `elasticloadbalancing:DescribeLoadBalancers` and `cloudwatch:GetMetricData`;
-- for the bill, `ce:GetCostAndUsage` (ReadOnlyAccess has it, ViewOnlyAccess doesn't);
-- `pricing:GetProducts`;
-- for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
-- an EKS access entry for the identity on each cluster.
 
-The identity that created an EKS cluster usually has an access entry already. For any other identity, choose one of these:
+| What for | Permissions |
+|---|---|
+| the regions the account can use | `ec2:DescribeRegions` |
+| the clusters and what they pay for themselves | `eks:ListClusters`, `eks:DescribeCluster`, `eks:DescribeClusterVersions` |
+| machines, VMs, disks and their groups | `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `autoscaling:DescribeAutoScalingGroups` |
+| the types machines, VMs and disks may become | `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` |
+| list prices and spot prices | `pricing:GetProducts`, `ec2:DescribeSpotPriceHistory` |
+| what VMs, disks and other resources did in the last 14 days | `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics` |
+| load balancers | `elasticloadbalancing:DescribeLoadBalancers` |
+| the load balancers that a cluster's Ingresses could share | `elasticloadbalancing:DescribeTags`, `elasticloadbalancing:DescribeAccountLimits`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth`, `elasticloadbalancing:DescribeListeners`, `elasticloadbalancing:DescribeListenerCertificates`, `elasticloadbalancing:DescribeRules`, `elasticloadbalancing:GetLoadBalancerWebACL`, `wafv2:GetWebACLForResource`, `wafv2:GetWebACL`, `ec2:DescribeSecurityGroups` |
+| unused resources | `ec2:DescribeAddresses`, `ec2:DescribeNatGateways`, `ec2:DescribeRouteTables`, `ec2:DescribeVpnConnections`, `ec2:DescribeCapacityReservations` |
+| the bill (ReadOnlyAccess has it, ViewOnlyAccess doesn't) | `ce:GetCostAndUsage` |
+| which instances can be read inside | `ssm:DescribeInstanceInformation` |
+| the read inside instances, only if you answer y | `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document), `ssm:GetCommandInvocation` |
+
+An instance that is read inside also needs the Systems Manager agent, registered with Systems Manager.
+
+**EKS clusters:** an access entry on each cluster. The identity that created an EKS cluster usually has one already. For any other identity, choose one of these:
 - Associate `AmazonEKSAdminViewPolicy` at cluster scope. This policy can also read Secrets, but the run never asks for them.
 - Put a Kubernetes group in the access entry, and bind that group to the role below, which allows only `get` and `list`.
 
