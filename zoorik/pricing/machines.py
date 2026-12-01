@@ -2,7 +2,8 @@
 
 The rule for every machine type, with Linux or with Windows, is the lowest positive price the price list gives it. Each
 region's list is read once, and so is its spot price history on AWS, where a spot price is the average, over the
-region's zones, of each zone's latest price. What a 1-year commitment lowers a price to comes from the same lists.
+region's zones, of each zone's latest price. What a 1-year commitment lowers a price to comes from the same lists, and
+for a type that they sell on no reservation from the savings plans' prices.
 """
 
 from dataclasses import dataclass
@@ -284,8 +285,10 @@ class AwsMachine:
     """One machine type's list prices per hour in a region and with one system: on demand, and for a year."""
 
     on_demand: float
-    # With nothing paid upfront; None for a type sold on no such term.
+    # As a Reserved Instance, with nothing paid upfront; None for a type sold on no such term.
     one_year: Optional[float]
+    # What a bill and the savings plans call an hour of it.
+    usage_type: str
 
 
 @dataclass(frozen=True)
@@ -322,14 +325,23 @@ class AwsMachinePrices:
         return price
 
     def committed(self, region: str, machine_type: str, system: System) -> Committed:
-        """Give what a standard Reserved Instance lowers: the on-demand price with the same system.
+        """Give what a 1-year EC2 Instance Savings Plan lowers: the on-demand price with the same system.
 
-        A 1-year EC2 Instance Savings Plan with nothing paid upfront costs the same.
+        A standard Reserved Instance costs the same, so the plan's price is read only for a type that has none of these,
+        as the newest have.
         """
         machine = self._listed.get((region, system)).types.get(machine_type)
-        if machine is None or machine.one_year is None:
+        if machine is None:
             raise no_commitment(machine_type, region)
-        return Committed(machine.on_demand, machine.one_year)
+        hourly = self._on_plan(machine, system) if machine.one_year is None else machine.one_year
+        if hourly is None:
+            raise no_commitment(machine_type, region)
+        return Committed(machine.on_demand, hourly)
+
+    def _on_plan(self, machine: AwsMachine, system: System) -> Optional[float]:
+        """Give a machine type's lowest price on a 1-year EC2 Instance Savings Plan; None when it is on none."""
+        operation = dict(ON_DEMAND_TERMS[system])["operation"]
+        return lowest(hourly_prices(self._aws.plan_prices(machine.usage_type, operation)))
 
     def usage(self, region: str, system: System) -> Mapping[str, PriceDimension]:
         """Give the on-demand price of each usage type of the region's machines, as a bill names it."""
@@ -344,14 +356,21 @@ class AwsMachinePrices:
         on_demand: Dict[str, List[PriceDimension]] = {}
         one_year: Dict[str, List[PriceDimension]] = {}
         usage: Dict[str, Set[PriceDimension]] = {}
+        usage_types: Dict[str, str] = {}
         for product in self._aws.price_products(EC2_PRICES, (("regionCode", region), *ON_DEMAND_TERMS[system])):
             machine_type, regular = product.attributes.get("instanceType"), hourly_prices(product.on_demand)
+            usage_type = product.attributes.get("usagetype", "")
             if machine_type is not None:
+                usage_types[machine_type] = usage_type
                 on_demand.setdefault(machine_type, []).extend(regular)
                 one_year.setdefault(machine_type, []).extend(hourly_prices(product.one_year))
-            usage.setdefault(product.attributes.get("usagetype", ""), set()).update(regular)
+            usage.setdefault(usage_type, set()).update(regular)
         prices = {kind: lowest(found) for kind, found in on_demand.items()}
-        types = {kind: AwsMachine(price, lowest(one_year[kind])) for kind, price in prices.items() if price is not None}
+        types = {
+            kind: AwsMachine(price, lowest(one_year[kind]), usage_types[kind])
+            for kind, price in prices.items()
+            if price is not None
+        }
         return AwsMachines(types, one_price(usage))
 
     def _read_spot(self, key: Tuple[str, System]) -> Dict[str, float]:

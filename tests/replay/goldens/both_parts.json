@@ -1,6 +1,6 @@
 {
  "pages": 5,
- "sha256": "1f400c0d66f73c48bb2ecffa01f1530d9c3e4abc32e2b07bf4ed13d605025d94",
+ "sha256": "75bbe38010118efcaa4b94741ed54ecfac647ccb65c1e6b5bb8e23f1315fefe2",
  "text": [
   [
    "Cloud cost assessment",
@@ -294,7 +294,16 @@
    "1-",
    "year",
    "reservations",
-   "(Azure)",
+   "(Azure;",
+   "a",
+   "savings",
+   "plan",
+   "for",
+   "the",
+   "sizes",
+   "that",
+   "have",
+   "none)",
    "or",
    "a",
    "1-",

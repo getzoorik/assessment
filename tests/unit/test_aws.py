@@ -1125,6 +1125,29 @@ class MetricsAndPricesTest(CloudTestCase):
             [SpotPrice("m5.large", "eu-west-1a", 0.035, "t1")],
         )
 
+    def test_a_usage_types_savings_plan_prices_are_read_in_their_pages(self) -> None:
+        """Only a plan for a year, 365 x 86,400 = 31,536,000 seconds, in US dollars has a price, one it gives whole."""
+
+        def rate(usd: object, seconds: int = 31536000, currency: str = "USD") -> Dict[str, object]:
+            """Make the price of one plan."""
+            return {
+                "savingsPlanOffering": {"durationSeconds": seconds, "currency": currency},
+                "rate": usd,
+                "unit": "Hrs",
+            }
+
+        asked = ["savingsplans", "describe-savings-plans-offering-rates", "--savings-plan-types", "EC2Instance"]
+        asked += ["--savings-plan-payment-options", "No Upfront", "--usage-types", "EU-BoxUsage:m8i.large"]
+        asked += ["--operations", "RunInstances", "--region", "us-east-1"]
+        unread = [rate("x"), rate(0.07), rate(None), {"rate": "0.07", "unit": "Hrs"}]
+        first = {"searchResults": [rate("0.05", seconds=94608000), rate("0.078055"), *unread], "nextToken": "page-two"}
+        second = {"searchResults": [rate("0.55", currency="CNY"), rate("0.09")], "nextToken": ""}
+        host, _ = self.host([answer(aws(*asked), first), answer(aws(*asked, "--next-token", "page-two"), second)])
+        self.assertEqual(
+            AwsCli(host, StartedCommands()).plan_prices("EU-BoxUsage:m8i.large", "RunInstances"),
+            [PriceDimension(0.078055, "Hrs"), PriceDimension(0.09, "Hrs")],
+        )
+
     def test_a_bill_is_read_in_its_months_and_pages(self) -> None:
         """30 days touch two months, each with its own groups. An empty token, like none, ends the pages."""
         lines = (COMPUTE, ["Usage"], ["USAGE_TYPE", "OPERATION"])

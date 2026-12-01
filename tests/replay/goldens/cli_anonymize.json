@@ -31,7 +31,7 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 12,
-   "sha256": "1ca03dd9d6488f7abb95a661661207491356918e2281b2ca52622eb74a66208f",
+   "sha256": "1f4cf5e9779cbda42301ab9f1ba60229357a4474f232cfef6b79d26e3a955e8a",
    "text": [
     [
      "Cloud cost assessment",
@@ -588,7 +588,16 @@
      "1-",
      "year",
      "reservations",
-     "(Azure)",
+     "(Azure;",
+     "a",
+     "savings",
+     "plan",
+     "for",
+     "the",
+     "sizes",
+     "that",
+     "have",
+     "none)",
      "or",
      "a",
      "1-",

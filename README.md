@@ -75,7 +75,7 @@ The report has two parts, both in US dollars a month at public list prices. The 
 | Cheaper GPU machines | Add a pool of a cheaper type and move the GPU apps to it |
 | ARM machines | Build the images for arm64 too, and add an ARM pool |
 | [Non-production off at nights and weekends](#non-production-off-at-nights-and-weekends) | Set a start and stop schedule |
-| [A 1-year commitment](#a-1-year-commitment) | Buy reservations (Azure) or a Savings Plan (AWS) for the machines that run all day |
+| [A 1-year commitment](#a-1-year-commitment) | Buy reservations (Azure; a savings plan for the sizes that have none) or a Savings Plan (AWS) for the machines that run all day |
 | Cluster fees | Move a control plane to a cheaper tier |
 | Support fees | Upgrade a cluster to a Kubernetes version in standard support |
 | Shared load balancer (EKS) | Give the Ingresses that can share a load balancer one group |
@@ -181,6 +181,7 @@ Your VMs, and every managed disk and EBS volume, those of Kubernetes volume clai
 - **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, and for every other attached volume that a cheaper type may replace, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. For each instance that runs, also CPUUtilization, NetworkIn and NetworkOut, and the CloudWatch agent's mem_used_percent where the agent reports it.
 - **EC2 Auto Scaling:** the groups of your instances.
 - **The AWS Price List API:** EBS and EC2 list prices, through `aws pricing get-products`.
+- **Savings Plans:** the 1-year EC2 Instance Savings Plan price of each type that runs all day and that the Price List has no Reserved Instance of, through `aws savingsplans describe-savings-plans-offering-rates`.
 
 ### Unused resources
 
@@ -291,7 +292,7 @@ Nothing. There is no upload and no telemetry, and you send the report yourself. 
 - your clusters;
 - your Azure and AWS APIs, through `az` and `aws`;
 - the public Azure price list, which receives a region, and whether the run looks up machines, 1-year reservations, savings plans, managed disks or another service there;
-- the AWS Price List API, through `aws`, which receives a region code for each lookup.
+- the AWS Price List API, through `aws`, which receives a region code for each lookup, and the Savings Plans API, which receives a machine type and its region.
 
 Cost Management and Cost Explorer, which are among your cloud's APIs, receive the days, the subscription or account and which lines of the bill the run asks for.
 
@@ -348,6 +349,7 @@ Without a permission the run goes on without what rests on it, and so it does wh
 | the load balancers that a cluster's Ingresses could share | `elasticloadbalancing:DescribeTags`, `elasticloadbalancing:DescribeAccountLimits`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth`, `elasticloadbalancing:DescribeListeners`, `elasticloadbalancing:DescribeListenerCertificates`, `elasticloadbalancing:DescribeRules`, `elasticloadbalancing:GetLoadBalancerWebACL`, `wafv2:GetWebACLForResource`, `wafv2:GetWebACL`, `ec2:DescribeSecurityGroups` |
 | unused resources | `ec2:DescribeAddresses`, `ec2:DescribeNatGateways`, `ec2:DescribeRouteTables`, `ec2:DescribeVpnConnections`, `ec2:DescribeCapacityReservations` |
 | the bill (ReadOnlyAccess has it, ViewOnlyAccess doesn't) | `ce:GetCostAndUsage` |
+| the Savings Plan price of a type that is sold as no Reserved Instance, as the newest are (ReadOnlyAccess has it, ViewOnlyAccess doesn't) | `savingsplans:DescribeSavingsPlansOfferingRates` |
 | which instances can be read inside | `ssm:DescribeInstanceInformation` |
 | the read inside instances, only if you answer y | `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document), `ssm:GetCommandInvocation` |
 
@@ -678,7 +680,7 @@ The machines that run all day at their regular price, as every row above and eve
 
 - **A VM** runs all day when it ran at least 333 of the last 336 hours. One that was made or resized in them isn't counted, nor is one on spot, on a dedicated host or on capacity with a price of its own, one that a schedule turns off, or one that another service of the cloud manages.
 - **A cluster's machines** that run all day are counted by type: as many as run in the hours of the week that have the fewest of them, once the steps and the rows of [What you can change on a cluster yourself](#what-you-can-change-on-a-cluster-yourself) are taken. One on spot, for a scheduled job, on a dedicated host or dedicated hardware, or of a cluster with no apps isn't counted. Nor is one that may be on a dedicated host, and the report says so.
-- **The price** is, on Azure, the 1-year reservation's, or the 1-year savings plan's for a size that has none; neither pays for Windows. On AWS it is the 1-year standard Reserved Instance's with nothing upfront, which is also the EC2 Instance Savings Plan's, and it pays for Windows too.
+- **The price** is, on Azure, the 1-year reservation's, or the 1-year savings plan's for a size that has none; neither pays for Windows. On AWS it is the 1-year EC2 Instance Savings Plan's with nothing upfront, which is also the standard Reserved Instance's where there is one, and it pays for Windows too.
 - **Today's commitments come first.** What each cloud's bills show that they pay for, at regular prices, is taken off before anything is counted, from the machines that a commitment saves the largest share of. A bill that can't be read counts as no commitments, and is named.
 
 Commitments are bought for a number of machines of a type and region, so the report lists them that way.

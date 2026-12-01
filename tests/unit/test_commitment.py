@@ -60,7 +60,8 @@ class OneYearTest(unittest.TestCase):
         expected = Saving(
             "A 1-year commitment",
             "these machines run all year, and have no commitment where the bill of the last 30 days shows none",
-            "Buy 1-year reservations (Azure) or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront.",
+            "Buy 1-year reservations (Azure; a savings plan for the sizes that have none) "
+            "or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront.",
             items,
         )
         self.assertEqual(counted(line(count=3)), expected)

@@ -104,6 +104,9 @@ RUNNING_ONLY = "Name=instance-state-name,Values=running"
 IN_SERVICE = "InService"
 # The term of a 1-year commitment with nothing paid upfront, as the Price List names it.
 ONE_YEAR_TERM = {"LeaseContractLength": "1yr", "OfferingClass": "standard", "PurchaseOption": "No Upfront"}
+# The same of an EC2 Instance Savings Plan, whose length is in seconds.
+PLAN_TERM = ("--savings-plan-types", "EC2Instance", "--savings-plan-payment-options", "No Upfront")
+YEAR_SECONDS = 365 * 24 * 3600
 # What a bill's figures are, with the payments of its commitments spread over what they cover.
 COST_METRICS = ("NetAmortizedCost", "UsageQuantity")
 # Of a series' figures only these are kept where they are added up: how many there are, their sum and the lowest.
@@ -765,6 +768,21 @@ class AwsCli:
         items = Record(self._cli.read(argv, PRICE_LIST_TIMEOUT), "aws pricing get-products").texts("PriceList")
         return [product for product in map(_price_item, items) if product is not None]
 
+    def plan_prices(self, usage_type: str, operation: str) -> List[PriceDimension]:
+        """Read a usage type's prices for a year with nothing paid upfront, on the EC2 Instance Savings Plans."""
+        argv = ["aws", "savingsplans", "describe-savings-plans-offering-rates", *PLAN_TERM]
+        argv += ["--usage-types", usage_type, "--operations", operation, "--region", ACCOUNT_REGION]
+        prices: List[PriceDimension] = []
+        token: Sequence[str] = ()
+        while True:
+            page = Record(self._cli.read([*argv, *token]), "aws savingsplans describe-savings-plans-offering-rates")
+            rates = listed(page.records("searchResults"), _plan_rate).read
+            prices.extend(price for rate in rates for price in rate)
+            following = page.optional_text("nextToken")
+            if not following:
+                return prices
+            token = ("--next-token", following)
+
     def spot_prices(self, region: str, product: str, at: datetime) -> List[SpotPrice]:
         """Read every machine type's spot prices in each zone of a region, for a product and in effect at a time.
 
@@ -1293,6 +1311,14 @@ def _product(record: Record) -> PriceProduct:
 def _one_year(term: Record) -> Tuple[PriceDimension, ...]:
     """Read a reserved term's prices; a term that isn't for a year with nothing paid upfront has none here."""
     return _dimensions(term) if term.text_map("termAttributes") == ONE_YEAR_TERM else ()
+
+
+def _plan_rate(rate: Record) -> Tuple[PriceDimension, ...]:
+    """Read a Savings Plan's price; a plan that isn't for a year, or isn't sold in US dollars, has none here."""
+    plan = rate.record("savingsPlanOffering")
+    if plan.number("durationSeconds") != YEAR_SECONDS or plan.text("currency") != "USD":
+        return ()
+    return (PriceDimension(usd=rate.decimal("rate"), unit=rate.text("unit")),)
 
 
 def _dimensions(term: Record) -> Tuple[PriceDimension, ...]:

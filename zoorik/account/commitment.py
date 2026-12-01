@@ -18,7 +18,10 @@ from zoorik.system.workers import parallel
 
 ROW = "A 1-year commitment"
 ASSUMPTION = "these machines run all year, and have no commitment where the bill of the last 30 days shows none"
-TODO = "Buy 1-year reservations (Azure) or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront."
+TODO = (
+    "Buy 1-year reservations (Azure; a savings plan for the sizes that have none) "
+    "or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront."
+)
 WHAT = "machine"
 # A VM whose metrics cover this many of the window's 336 hours runs all day.
 ALL_DAY_HOURS = 333

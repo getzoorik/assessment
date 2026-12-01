@@ -91,7 +91,8 @@ MANUAL = (
     Saving(
         "A 1-year commitment",
         "these machines run all year",
-        "Buy 1-year reservations (Azure) or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront.",
+        "Buy 1-year reservations (Azure; a savings plan for the sizes that have none) "
+        "or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront.",
         (
             Item(Kind.TYPE, "3 \xd7 D4s v5", EAST, "", 160.98),
             Item(Kind.TYPE, "2 \xd7 m6i.xlarge", VMS, "", 94.88),
