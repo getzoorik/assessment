@@ -428,6 +428,7 @@ class AnonymizeTest(unittest.TestCase):
             "shop",
             "web",
             "worker",
+            "cart",
             "vm-one",
             "i-07",
             "subscription-one",
@@ -438,8 +439,8 @@ class AnonymizeTest(unittest.TestCase):
                 self.assertRegex(plain, word(name))
                 self.assertNotRegex(hidden, word(name))
         # The workloads a and b are also words of the report's own text, so their hashes are counted instead: the four
-        # workloads, and a and b again as the apps that run fewer copies at quiet times.
-        self.assertEqual(len(re.findall(r"(?<![\w-])wl-[0-9a-f]{8}(?![\w-])", hidden)), 6)
+        # workloads, a and b again as the apps that run fewer copies at quiet times, and the two Ingresses.
+        self.assertEqual(len(re.findall(r"(?<![\w-])wl-[0-9a-f]{8}(?![\w-])", hidden)), 8)
         for kept in ("westeurope", "eu-west-1", "m6i.large", "m6i.2xlarge"):
             with self.subTest(kept):
                 self.assertRegex(hidden, word(kept))

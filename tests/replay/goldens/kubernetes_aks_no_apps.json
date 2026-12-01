@@ -179,6 +179,15 @@
     "unread": []
    }
   ],
+  "idle": [
+   {
+    "account": "sub-one",
+    "cloud": "azure",
+    "group": "group-one",
+    "name": "cluster-idle",
+    "region": "westeurope"
+   }
+  ],
   "not_assessed": [],
   "saving": 166,
   "subscriptions": {

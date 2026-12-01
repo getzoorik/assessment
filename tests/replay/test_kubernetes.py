@@ -40,10 +40,11 @@ from tests.replay.kubernetes import (
 )
 from tests.replay.recording import Call, Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayRunner
-from tests.replay.scenarios import EU, FACTS, GROUP, SUB, aws_failure, az_failure
+from tests.replay.scenarios import EU, FACTS, GROUP, REGION, SUB, aws_failure, az_failure
 from zoorik.cloud.aws import RUNNING_ONLY, AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.cli import Host
+from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
@@ -62,7 +63,7 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
-from zoorik.savings import DIRECT, INDIRECT, Kind, Saving
+from zoorik.savings import DIRECT, INDIRECT, Kind, Place, Saving
 from zoorik.system.clock import Clock
 from zoorik.system.process import Completed
 
@@ -400,6 +401,14 @@ class UnusedTest(unittest.TestCase):
         ((item,),) = [row.items for row in result.unused]
         self.assertEqual((item.name, item.change, round(item.dollars, 2)), ("cluster-idle", "no apps", 239.0))
         self.assertEqual([row.items for row in result.fees], [(), ()])
+
+    def test_the_clusters_with_apps_are_those_read_and_those_that_werent(self) -> None:
+        """The one with no apps isn't among them, nor another cloud's."""
+        self.assertEqual(result_of("aks-no-apps").with_apps(AZURE), ())
+        self.assertEqual(result_of("aks-public").with_apps(AZURE), (Place(AZURE, SUB, REGION, "cluster-public"),))
+        self.assertEqual(result_of("aks-public").with_apps(AWS), ())
+        named = [each.cluster for each in result_of("eks-named").with_apps(AWS)]
+        self.assertEqual(named, ["cluster-creating", "cluster-private", "cluster-public"])
 
     def test_machines_that_cant_be_read_are_named(self) -> None:
         """The region's instances are refused."""

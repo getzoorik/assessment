@@ -183,8 +183,8 @@ class KubernetesAssessment:
             left = clusters[-1].after
             nobody_uses.append(cluster_with_no_apps(cluster, each.source.snapshot, facts[cluster], left))
         # A cluster with no apps is counted whole, with its fees.
-        empty = {each.cluster for each in assessed if no_apps(each.source.snapshot) is True}
-        fees = [(cluster, own) for cluster, own in facts.items() if cluster not in empty]
+        idle = tuple(each.cluster for each in assessed if no_apps(each.source.snapshot) is True)
+        fees = [(cluster, own) for cluster, own in facts.items() if cluster not in idle]
         return KubernetesResult(
             clusters=tuple(clusters),
             not_assessed=(*(named for each in found for named in each.not_assessed), *failed),
@@ -192,6 +192,7 @@ class KubernetesAssessment:
             subscriptions={key: name for each in found for key, name in each.names.items()},
             fees=(cluster_fees(fees), support_fees(fees)),
             unused=(unused(nobody_uses),),
+            idle=idle,
         )
 
     def _discover(self, cloud: ClusterCloud) -> Found:

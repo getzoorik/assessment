@@ -14,7 +14,7 @@ from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.pricing.machines import HOURS_PER_MONTH, Capacity
-from zoorik.savings import Saving
+from zoorik.savings import Place, Saving
 
 MEMORY = "memory"
 PODS = "pods"
@@ -345,6 +345,8 @@ class KubernetesResult:
     fees: Tuple[Saving, ...] = ()
     # What they pay for that nobody uses.
     unused: Tuple[Saving, ...] = ()
+    # The clusters with no apps, which count there whole.
+    idle: Tuple[ClusterId, ...] = ()
 
     @property
     def today(self) -> int:
@@ -360,3 +362,9 @@ class KubernetesResult:
     def saving(self) -> int:
         """Give the saving a month."""
         return self.today - self.after
+
+    def with_apps(self, cloud: str) -> Tuple[Place, ...]:
+        """Give a cloud's clusters, those that weren't read too, without those with no apps."""
+        read = [each.cluster for each in self.clusters if each.cluster not in self.idle]
+        listed: Tuple[Union[ClusterId, NotAssessed], ...] = (*read, *self.not_assessed)
+        return tuple(Place(cloud, each.account, each.region, each.name) for each in listed if each.cloud == cloud)

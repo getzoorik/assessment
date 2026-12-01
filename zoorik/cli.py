@@ -21,6 +21,7 @@ from zoorik import CONTACT, __version__
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope, OtherDirectory
 from zoorik.cloud.cli import Host
+from zoorik.cloud.keys import AWS
 from zoorik.cloud.shell import CloudShell, cloud_shell
 from zoorik.cloud.started import StartedCommands
 from zoorik.console import Console
@@ -39,6 +40,8 @@ from zoorik.kubernetes.assessment import (
     azure_clusters,
     part_one,
 )
+from zoorik.kubernetes.aws_balancers import AwsBalancers
+from zoorik.kubernetes.balancers import Shared
 from zoorik.kubernetes.discovery import Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult, LineResult
 from zoorik.metrics.aws import AwsUse
@@ -46,9 +49,11 @@ from zoorik.metrics.azure import AzureUse
 from zoorik.output import report_folder, write_report
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
+from zoorik.pricing.balancer_prices import BalancerPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.http import UrllibHttpClient
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
+from zoorik.pricing.price_list import PriceList
 from zoorik.report.closing import CloudUnread
 from zoorik.report.document import Run, report
 from zoorik.report.figures import titled
@@ -60,6 +65,7 @@ from zoorik.system.runtime import Runtime, real_runtime
 
 KUBERNETES = "Kubernetes"
 DISKS = "Disks"
+ACCOUNT = "Account"
 # A run a signal stops exits with 128 plus the signal's number, as a shell reports it: Ctrl-C gives 130.
 SIGNAL_EXIT = 128
 # How often the main thread wakes while it waits, so a stop signal's handler runs at once on every system.
@@ -89,6 +95,7 @@ STEPS = (
     "What you can save yourself, counted apart from that:\n"
     "  - cluster fees and support fees: a control plane on a cheaper tier, and a\n"
     "    Kubernetes version in standard support\n"
+    "  - shared load balancers (EKS): one for the Ingresses that can share one\n"
     "  - machines that never joined their cluster, and clusters with no apps"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
@@ -264,10 +271,9 @@ def assess(chosen: Options, runtime: Runtime, started: StartedCommands) -> int:
     shell = cloud_shell(runtime.env)
     for line in start_lines(clouds, shell):
         console.line(line)
-    kubernetes, disks = run_parts(clouds, chosen, runtime, host)
+    kubernetes, disks, manual = run_parts(clouds, chosen, runtime, host)
     console.clear_status()
-    cost = kubernetes.today, disks.today
-    parts = gather(cost, part_one(kubernetes), [disks_saving(disks)], manual_rows(kubernetes), None)
+    parts = gather((kubernetes.today, disks.today), part_one(kubernetes), [disks_saving(disks)], manual, None)
     if parts.today == 0 and not parts.manual:
         return nothing_found(console, clouds, kubernetes, disks, parts)
     facts = Run(begun, chosen.sample_minutes, clouds.read, clouds.unread, clouds.elsewhere)
@@ -303,12 +309,15 @@ def start_lines(clouds: Clouds, shell: Optional[CloudShell]) -> List[str]:
     return [START.format(version=__version__), *idle, *clouds.lines()]
 
 
-def run_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -> Tuple[KubernetesResult, DisksResult]:
-    """Run the Kubernetes and Disks parts side by side on the clouds read, and give their results."""
+def run_parts(
+    clouds: Clouds, chosen: Options, runtime: Runtime, host: Host
+) -> Tuple[KubernetesResult, DisksResult, List[Saving]]:
+    """Run the Kubernetes and Disks parts side by side on the clouds read; give their results and the manual rows."""
     invoke = None if chosen.no_invoke else partial(InvokeKubeApi, clouds.azure)
     readers = Readers(partial(DirectKubeApi, host), invoke)
     cluster_clouds: List[ClusterCloud] = []
     disk_clouds: List[DiskCloud] = []
+    balancers: List[AwsBalancers] = []
     if isinstance(clouds.azure_scope, AzureScope):
         directory, http = clouds.azure_scope, runtime.http
         azure = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http), AzureFees(http))
@@ -319,11 +328,15 @@ def run_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -> 
         aws = PriceLists(AwsMachinePrices(cli, runtime.clock), AwsEbsPrices(cli), AwsFees(cli))
         cluster_clouds.append(aws_clusters(cli, account, aws, readers, runtime.clock))
         disk_clouds.append(aws_disks(cli, account, aws.disks, AwsUse(cli), runtime.clock))
+        balancers.append(AwsBalancers(cli, BalancerPrices(PriceList(cli)), runtime.clock.now()))
     console = runtime.console
     window = SampleWindow(chosen.sample_minutes)
     kubernetes = KubernetesAssessment(cluster_clouds, window, console.part(KUBERNETES))
     disks = DisksAssessment(disk_clouds, runtime.clock, runtime.prompt, console.part(DISKS))
-    return side_by_side(kubernetes.run, disks.run)
+    progress = console.part(ACCOUNT).progress("load balancers")
+    clusters, pools = side_by_side(kubernetes.run, disks.run)
+    shared = [each.shared(clusters.with_apps(AWS), progress) for each in balancers]
+    return clusters, pools, manual_rows(clusters, shared)
 
 
 def side_by_side(first: Callable[[], First], second: Callable[[], Second]) -> Tuple[First, Second]:
@@ -347,9 +360,9 @@ def side_by_side(first: Callable[[], First], second: Callable[[], Second]) -> Tu
         executor.shutdown(wait=False)
 
 
-def manual_rows(kubernetes: KubernetesResult) -> List[Saving]:
+def manual_rows(kubernetes: KubernetesResult, shared: Sequence[Shared]) -> List[Saving]:
     """Give what the customer can save with steps of their own, row by row, in the order the report gives them."""
-    return [*kubernetes.fees, *kubernetes.unused]
+    return [*kubernetes.fees, *(row for each in shared for row in each.savings), *kubernetes.unused]
 
 
 def nothing_found(

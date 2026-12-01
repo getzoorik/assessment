@@ -9,6 +9,7 @@ parts.
 from dataclasses import dataclass, replace
 from typing import List, Optional, Sequence, Tuple
 
+from tests.replay.balancers import balancer_list, ingress_balancer, shared_reads
 from tests.replay.clusters import Cluster, direct_calls, top
 from tests.replay.disks import (
     AWS_KERNEL,
@@ -86,6 +87,8 @@ REFUSED_GRAPH = (
 FIRST_NAME = "zoorik-assessment-20260105-0930.pdf"
 # An instance with a gp2 data volume of 500 GB, beside the EKS cluster's machines; it is in the disk part.
 DISK_INSTANCE = instance(7, "m6i.2xlarge", [("/dev/sdf", "vol-07")])
+# The Ingresses of cluster-eks, with a load balancer each.
+INGRESSES = ("cart", "web")
 DISK_INSTANCE_VOLUMES = (root_volume(7), volume("vol-07", "gp2", 500, 1500))
 
 
@@ -165,8 +168,9 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     then $33: $1,239 to $277, a saving of $707 from smaller pods, spare machines and one big pool, $66 from cheaper
     machine types, $144 from fewer copies at quiet times, $1 from machine disks on gp3 and $44 from spot. Disks: the
     Azure VM's $200 to $24 and the instance's $50 to $9, so $250 to $33, a saving of $217. Page 1: $1,489 to $310, a
-    saving of $1,179, 79% of the cost today. Both parts read the VMs, and the region's VM sizes, volumes, instance types
-    and disk prices, once.
+    saving of $1,179, 79% of the cost today. Manual steps: two machines never joined, 146 + 73 = $219, and the EKS
+    cluster's two Ingresses can share a load balancer, 730 x 0.0252 = 18.40 for the one that goes, $18: $237. Both parts
+    read the VMs, and the region's VM sizes, volumes, instance types and disk prices, once.
     """
     clusters_azure = aks_public(FIVE_MINUTES)
     clusters_aws = eks_node_kinds(FIVE_MINUTES, [DISK_INSTANCE])
@@ -176,6 +180,8 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
         *aws_signed_in(),
         *clusters_azure.calls,
         *clusters_aws.calls,
+        balancer_list(*map(ingress_balancer, INGRESSES)),
+        *shared_reads(INGRESSES),
         *disks_azure.calls,
         *disk_instance_reads(),
     ]
