@@ -2,7 +2,9 @@
 
 import unittest
 from dataclasses import replace
+from typing import List
 
+from tests.replay import golden
 from tests.replay.scenarios import FACTS
 from tests.replay.test_disks import result_of as disks_of
 from tests.replay.test_kubernetes import ACCESS_DENIED
@@ -11,12 +13,12 @@ from zoorik.cloud.keys import AZURE
 from zoorik.disks.model import DisksResult
 from zoorik.kubernetes.assessment import part_one
 from zoorik.kubernetes.discovery import NO_NAME
-from zoorik.kubernetes.model import KubernetesResult, WorkloadResult
+from zoorik.kubernetes.model import ClusterResult, KubernetesResult, WorkloadResult
 from zoorik.kubernetes.steps import SHARED_ROW, quiet_times, spot
-from zoorik.report.blocks import Cell
+from zoorik.report.blocks import Cell, Report
 from zoorik.report.closing import LeftOut, cluster_issues, left_out
-from zoorik.report.figures import saving_cell
-from zoorik.report.kubernetes_pages import NO_ROOM, RAISED, pool_row, workload_row
+from zoorik.report.figures import less, saving_cell
+from zoorik.report.kubernetes_pages import NO_ROOM, RAISED, pool_row, steps_card, workload_row
 from zoorik.report.names import Names
 from zoorik.report.parts import DISKS_ROW, Parts, disks_saving, gather
 from zoorik.report.pdf import MUTED
@@ -29,6 +31,14 @@ NO_CLUSTERS = KubernetesResult((), (), (), {})
 def gathered(kubernetes: KubernetesResult, disks: DisksResult) -> Parts:
     """Gather the first part's rows of both results, as the command does."""
     return gather((kubernetes.today, disks.today), part_one(kubernetes), [disks_saving(disks)], (), None)
+
+
+def card_text(cluster: ClusterResult) -> List[str]:
+    """Draw a cluster's first card on a page of its own, and give the page's text."""
+    document = Report("", "", "", "")
+    document.add(steps_card(cluster, {}, NAMES))
+    (page,) = golden.text(document.pdf())
+    return page
 
 
 class PartsTest(unittest.TestCase):
@@ -97,6 +107,24 @@ class KubernetesRowsTest(unittest.TestCase):
         smaller = replace(line, cost_after=line.cost_today - 146)
         changes = [pool_row(Cell("apps"), [each], AZURE)[4] for each in (grown, same, smaller)]
         self.assertEqual(changes, [Cell("+$146"), Cell("$0"), saving_cell(146)])
+
+    def test_a_step_that_saves_nothing_has_no_line(self) -> None:
+        """The cluster's spare machines save 830 - 498, and its smaller pods nothing; all its steps take it to 244."""
+        cluster = clusters_of("aks-public").clusters[0]
+        self.assertIn("Smaller pods", [step.name for step in cluster.steps])
+        steps = " ".join(card_text(cluster))
+        self.assertNotIn("Smaller pods", steps)
+        self.assertIn("Spare machines", steps)
+        self.assertIn(f"$830 $498 {less(332)}", steps)
+        self.assertIn(f"All steps $830 $244 {less(586)}", steps)
+
+    def test_a_cluster_whose_steps_save_nothing_has_its_cost_alone(self) -> None:
+        """Every step leaves the $830 of today."""
+        cluster = clusters_of("aks-public").clusters[0]
+        same = tuple(replace(step, before=830, after=830) for step in cluster.steps)
+        lines = tuple(replace(line, cost_after=line.cost_today) for line in cluster.lines)
+        steps = " ".join(card_text(replace(cluster, steps=same, lines=lines)))
+        self.assertIn("Step Before After Saving All steps $830 $830 $0", steps)
 
     def test_a_raised_or_held_workload_frees_nothing_and_says_why(self) -> None:
         """A raised workload asks for more than today; a held one keeps today's requests: its machines have no room."""
