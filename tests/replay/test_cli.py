@@ -470,7 +470,7 @@ class DiscountsTest(unittest.TestCase):
         """
         run_of = finished(whole_estate())
         self.assertIn("With your current discounts: $2,015 a month", run_of.lines[RUN])
-        paid = "At the prices you paid from 4 Dec 2025 to 2 Jan 2026."
+        paid = "At the prices you paid from 27 Dec 2025 to 2 Jan 2026."
         line = f"With your current discounts: $2,015 a month . {paid} Assumption: the discount stays the same on what"
         self.assertIn(line, " ".join(run_of.pages[0]).replace("\u00a0", " "))
 

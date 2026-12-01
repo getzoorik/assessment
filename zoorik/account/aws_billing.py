@@ -59,7 +59,7 @@ class AwsBills:
         return Billing(
             machines=added(paid for row, paid in priced([*used, *committed], linux) if row.keys[1] == LINUX),
             disks=added(paid for _, paid in priced(disks, joined(self._disks.usage, regions.disks))),
-            covered=a_month(added(covered).regular),
+            covered=a_month(added(covered).regular, days),
         )
 
 

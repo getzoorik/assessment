@@ -44,7 +44,7 @@ class AzureBills:
         return Billing(
             machines=at_linux_price([line for line in machines if line[1].system is System.LINUX]),
             disks=disks,
-            covered=a_month(at_linux_price(committed(machines)).regular),
+            covered=a_month(at_linux_price(committed(machines)).regular, days),
         )
 
 

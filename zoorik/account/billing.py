@@ -12,10 +12,11 @@ from zoorik.format import count, half_up
 from zoorik.pricing.machines import HOURS_PER_MONTH
 from zoorik.savings import Place, Saving
 
-BILL_DAYS = 30
+# A week of bill has each day of it once, and little of it is from before a commitment that began or ended lately.
+BILL_DAYS = 7
 # The lines of today and of the two days before it aren't all on the bill yet.
 DAYS_BEHIND = 2
-BILL_HOURS = 24 * BILL_DAYS
+HOUR = timedelta(hours=1)
 
 Price = TypeVar("Price")
 
@@ -103,11 +104,21 @@ class Bills:
     days: Window
     read: Mapping[Owner, Billing]
     unread: Tuple[str, ...]
+    # How many of each cloud's bills say nothing of what is paid.
+    missing: Mapping[str, int]
 
     @property
     def last(self) -> datetime:
         """Give the last of the days they cover."""
         return self.days.end - timedelta(days=1)
+
+    def says(self, clouds: Iterable[str]) -> bool:
+        """Tell whether a bill of any of the clouds was read."""
+        return not {cloud for cloud, _ in self.read}.isdisjoint(clouds)
+
+    def silent(self, clouds: Iterable[str]) -> str:
+        """Count the clouds' bills that say nothing, such as 2 subscriptions and 1 AWS account; "" when all do."""
+        return " and ".join(count(self.missing[each], BILLED[each]) for each in sorted(clouds) if each in self.missing)
 
     def covered(self, cloud: str) -> float:
         """Give the regular price, for a month, of the machines that the cloud's commitments pay for today."""
@@ -124,7 +135,7 @@ class Discounts:
 
 
 def bill_days(now: datetime) -> Window:
-    """Give the 30 whole days that end 3 days before now."""
+    """Give the 7 whole days that end 3 days before now."""
     end = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=DAYS_BEHIND)
     return Window(end - timedelta(days=BILL_DAYS), end)
 
@@ -135,9 +146,9 @@ def added(lines: Iterable[Paid]) -> Paid:
     return Paid(sum(line.regular for line in found), sum(line.paid for line in found))
 
 
-def a_month(dollars: float) -> float:
-    """Give what dollars over the bill's 30 days are over a month of 730 hours."""
-    return dollars * HOURS_PER_MONTH / BILL_HOURS
+def a_month(dollars: float, days: Window) -> float:
+    """Give what dollars over a bill's days are over a month of 730 hours."""
+    return dollars * HOURS_PER_MONTH / ((days.end - days.start) / HOUR)
 
 
 def joined(read: Callable[[str], Mapping[str, Price]], regions: Sequence[str]) -> Dict[str, Price]:
@@ -175,7 +186,7 @@ def read_bills(
             bills[cloud, account] = bill
         else:
             gaps.append(Gap(cloud, "shows nothing with a list price", ""))
-    return Bills(days, bills, named(gaps))
+    return Bills(days, bills, named(gaps), Counter(gap.cloud for gap in gaps))
 
 
 def with_discounts(machines: Sequence[Saving], disks: Sequence[Saving], bills: Bills) -> Discounts:

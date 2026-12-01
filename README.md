@@ -200,7 +200,7 @@ What may be charged for though nothing uses it.
 
 ### What you pay today
 
-For each subscription and account with a cluster, a VM or a disk, what its machines and disks used and cost over the 30 whole days that end 3 days before the run, since the last days aren't all on a bill yet. It is read for the line **With your current discounts**, and to leave out of the 1-year commitment what your commitments pay for already.
+For each subscription and account with a cluster, a VM or a disk, what its machines and disks used and cost over the 7 whole days that end 3 days before the run, since the last days aren't all on a bill yet. It is read for the line **With your current discounts**, and to leave out of the 1-year commitment what your commitments pay for already.
 
 - **Azure:** Cost Management gives, for each meter of your virtual machines and storage, the quantity, the cost in USD and whether a reservation or a savings plan pays for it.
 - **AWS:** Cost Explorer gives, for each usage type and operation of your EC2 instances and for each usage type of their disks and network, the quantity, the cost, and whether a Reserved Instance or a Savings Plan pays for it.
@@ -676,12 +676,12 @@ Not counted: a VM that is charged for while it is off (a dedicated host, reserve
 
 ### A 1-year commitment
 
-The machines that run all day at their regular price, as every row above and every Kubernetes step leaves them, cost less with a 1-year commitment and nothing paid upfront. The report states the assumption beside the figure: these machines run all year, and have no commitment where the bill of the last 30 days shows none. A commitment bought in those days is only partly on the bill.
+The machines that run all day at their regular price, as every row above and every Kubernetes step leaves them, cost less with a 1-year commitment and nothing paid upfront. The report states the assumption beside the figure: these machines run all year, and have no commitment where the last 7 days on the bill show none. Those end 3 days before the run, and a commitment bought in them or after them is only partly on the bill, or not yet.
 
 - **A VM** runs all day when it ran at least 333 of the last 336 hours. One that was made or resized in them isn't counted, nor is one on spot, on a dedicated host or on capacity with a price of its own, one that a schedule turns off, or one that another service of the cloud manages.
 - **A cluster's machines** that run all day are counted by type: as many as run in the hours of the week that have the fewest of them, once the steps and the rows of [What you can change on a cluster yourself](#what-you-can-change-on-a-cluster-yourself) are taken. One on spot, for a scheduled job, on a dedicated host or dedicated hardware, or of a cluster with no apps isn't counted. Nor is one that may be on a dedicated host, and the report says so.
 - **The price** is, on Azure, the 1-year reservation's, or the 1-year savings plan's for a size that has none; neither pays for Windows. On AWS it is the 1-year EC2 Instance Savings Plan's with nothing upfront, which is also the standard Reserved Instance's where there is one, and it pays for Windows too.
-- **Today's commitments come first.** What each cloud's bills show that they pay for, at regular prices, is taken off before anything is counted, from the machines that a commitment saves the largest share of. A bill that can't be read counts as no commitments, and is named.
+- **Today's commitments come first.** What each cloud's bills show that they pay for, at regular prices, is taken off before anything is counted, from the machines that a commitment saves the largest share of. A bill that can't be read, or that has nothing with a list price on it, counts as no commitments: it is named, and the assumption says how many there are.
 
 Commitments are bought for a number of machines of a type and region, so the report lists them that way.
 
@@ -712,7 +712,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
 
 Every figure is at list prices. Where your bill is below them, a line under the headline says what the saving is worth with the discounts you have: the dollars each cluster and each VM saves × what its bill pays for a dollar of list price. The percentage stays the same, and what you can save with manual steps has no such line.
 
-- Each subscription and account has a figure for its machines and one for its disks: what the bill of the 30 days says was paid, over what the same would cost at list prices. It is never above 1.
+- Each subscription and account has a figure for its machines and one for its disks: what the bill of the 7 days says was paid, over what the same would cost at list prices. It is never above 1.
 - Its machines are Linux ones at their regular price, or that a reservation or a savings plan pays for. Spot machines aren't among them. The machine disks on gp3 and the VMs' data disks are worth the disks' figure, and the rest the machines'.
 - The line rests on an assumption, which the report states under it: the discount stays the same on what is left.
 - A bill that can't be read, or that has nothing with a list price on it, counts with no discount, and the report says so.
