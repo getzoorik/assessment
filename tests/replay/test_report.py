@@ -13,11 +13,12 @@ from zoorik.cloud.keys import AZURE
 from zoorik.disks.model import DisksResult, tally
 from zoorik.kubernetes.assessment import part_one
 from zoorik.kubernetes.discovery import NO_NAME
-from zoorik.kubernetes.model import ClusterResult, KubernetesResult, WorkloadResult
+from zoorik.kubernetes.model import ClusterResult, KubernetesResult, NotAssessed, WorkloadResult
 from zoorik.kubernetes.steps import SHARED_ROW, quiet_times, spot
 from zoorik.report.blocks import Cell, Report
 from zoorik.report.closing import LeftOut, cluster_issues, left_out
-from zoorik.report.figures import less, saving_cell
+from zoorik.report.document import Run, report
+from zoorik.report.figures import DOT, less, saving_cell
 from zoorik.report.kubernetes_pages import NO_ROOM, RAISED, pool_row, steps_card, workload_row
 from zoorik.report.names import Names
 from zoorik.report.parts import DISKS_ROW, Parts, disks_saving, gather
@@ -26,6 +27,7 @@ from zoorik.report.summary import LIST_PRICES, disclosure
 
 NAMES = Names("0123456789abcdef", anonymize=False)
 NO_CLUSTERS = KubernetesResult((), (), (), {})
+NO_DISKS = DisksResult((), (), (), {}, {})
 
 
 def gathered(kubernetes: KubernetesResult, disks: DisksResult) -> Parts:
@@ -93,8 +95,43 @@ class DisclosureTest(unittest.TestCase):
 
     def test_with_no_cost_today_it_gives_the_prices_alone(self) -> None:
         """A stopped cluster costs nothing, and there is no VM."""
-        nothing = DisksResult((), (), (), {}, {})
-        self.assertEqual(disclosure(clusters_of("aks-stopped"), nothing, FACTS.started, 0), LIST_PRICES)
+        self.assertEqual(disclosure(clusters_of("aks-stopped"), NO_DISKS, FACTS.started, 0), LIST_PRICES)
+
+    def test_it_says_how_many_of_the_clusters_the_cost_holds(self) -> None:
+        """Two clusters that run weren't read and one is stopped, so the $830 is of one cluster of three."""
+        unread = NotAssessed(AZURE, "sub-one", "westeurope", "cluster-two", "no room")
+        stopped = replace(unread, name="cluster-four", runs=False)
+        estate = replace(
+            clusters_of("aks-public"), not_assessed=(unread, replace(unread, name="cluster-three"), stopped)
+        )
+        self.assertEqual(
+            disclosure(estate, NO_DISKS, FACTS.started, 0),
+            f"Cost today: the priced machines of 1 of 3 clusters ($830), each cost counted once. {LIST_PRICES} "
+            "Usage: peaks from one sample, 5 January 2026 09:30 UTC.",
+        )
+
+
+class HeaderTest(unittest.TestCase):
+    """Page 1's first lines: the clouds read, and what of them."""
+
+    def header(self, kubernetes: KubernetesResult) -> str:
+        """Write the report of a result, and give the line below its title."""
+        run = Run(FACTS.started, 0, ("Azure",), (), ())
+        pages = golden.text(report(kubernetes, NO_DISKS, gathered(kubernetes, NO_DISKS), run, NAMES))
+        return pages[0][1]
+
+    def test_it_counts_the_clusters_read(self) -> None:
+        """One cluster was read, and none is left out; a stopped one is none that the figure should hold."""
+        estate = clusters_of("aks-public")
+        stopped = NotAssessed(AZURE, "sub-one", "westeurope", "cluster-two", "stopped", runs=False)
+        for each in (estate, replace(estate, not_assessed=(stopped,))):
+            self.assertEqual(self.header(each), DOT.join(["Azure", "1 cluster", "5 January 2026"]))
+
+    def test_it_says_of_how_many_where_one_was_not_read(self) -> None:
+        """Nobody takes the figure of one cluster for the whole account's."""
+        unread = NotAssessed(AZURE, "sub-one", "westeurope", "cluster-two", "no room")
+        estate = replace(clusters_of("aks-public"), not_assessed=(unread,))
+        self.assertEqual(self.header(estate), DOT.join(["Azure", "1 of 2 clusters read", "5 January 2026"]))
 
 
 class KubernetesRowsTest(unittest.TestCase):

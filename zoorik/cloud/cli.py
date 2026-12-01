@@ -137,10 +137,7 @@ class CloudCli:
 
     def read(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT) -> object:
         """Run argv, the program and its arguments, and give its JSON answer."""
-        completed = self._call(argv, timeout)
-        if completed.exit != 0:
-            raise self.failure(completed.stderr)
-        return parse_json(completed.stdout, argv[0])
+        return parse_json(self.text(argv, timeout), argv[0])
 
     def read_unless(self, argv: Sequence[str], absent: Reason, timeout: float = DEFAULT_TIMEOUT) -> Optional[object]:
         """Run argv and give its JSON answer, or None when it fails with the reason absent."""
@@ -152,10 +149,15 @@ class CloudCli:
         return parse_json(completed.stdout, argv[0])
 
     def run(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT) -> None:
-        """Run argv, which answers with no JSON, to its end."""
+        """Run argv, whose answer says nothing, to its end."""
+        self.text(argv, timeout)
+
+    def text(self, argv: Sequence[str], timeout: float = DEFAULT_TIMEOUT) -> str:
+        """Run argv and give its answer as it is."""
         completed = self._call(argv, timeout)
         if completed.exit != 0:
             raise self.failure(completed.stderr)
+        return completed.stdout
 
     def failure(self, text: str) -> AssessmentError:
         """Give the typed failure for a CLI's error text: its reasons table's row, else a short reason."""

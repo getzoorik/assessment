@@ -46,6 +46,7 @@ from zoorik.kubernetes.assessment import (
     offered,
     part_one,
     rated,
+    read_line,
     types_of,
 )
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
@@ -141,6 +142,17 @@ class DiscoveryTest(unittest.TestCase):
                 "1 region with no EKS clusters.",
             ],
         )
+
+
+class ReadLineTest(unittest.TestCase):
+    """read_line: what the run says it read of a cluster."""
+
+    def test_a_node_that_came_for_the_read_alone_is_not_counted(self) -> None:
+        """Two nodes were there before the read, and a third came for it."""
+        nodes = [node(f"node-{number}", {}) for number in range(3)]
+        read = aks_read(nodes, passing=frozenset({"node-2"}))
+        cluster = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
+        self.assertEqual(read_line(cluster, read), "Cluster cluster-one (westeurope): 2 nodes, 0 pods")
 
 
 class RatedTest(unittest.TestCase):

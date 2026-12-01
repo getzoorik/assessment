@@ -9,12 +9,12 @@ import base64
 import dataclasses
 import gzip
 import zlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from importlib import import_module
 from importlib.util import find_spec
-from typing import Callable, Dict, List, Optional, Union
+from typing import Callable, Dict, FrozenSet, List, Optional, Set, Union
 
-from zoorik.cloud.azure import AksCluster, AzureCli
+from zoorik.cloud.azure import COMMAND_POLL_SECONDS, AksCluster, AzureCli, Invoked
 from zoorik.cloud.cli import utc_time
 from zoorik.cloud.fields import parse_json
 from zoorik.errors import AssessmentError, ClusterUnreadable, UnexpectedResponse
@@ -183,6 +183,32 @@ def usage_section(text: str) -> Usage:
     return usage_of([table], None)
 
 
+def added_for(invoked: Invoked, read: Snapshot) -> FrozenSet[str]:
+    """Name the node that came to make room for the command's pod: it came while the pod waited, and has no other app.
+
+    Every node has the DaemonSets' pods and its own static ones.
+    """
+    own = f"command-{invoked.command}"
+    for pod in read.pods:
+        if pod.namespace == INVOKE_NAMESPACE and pod.name == own and pod.started is not None and invoked.waited > 0:
+            # The result is read every few seconds, so the wait may have ended that much later.
+            since = pod.started - timedelta(seconds=invoked.waited + COMMAND_POLL_SECONDS)
+            came = {node.name for node in read.nodes if node.created is not None and node.created >= since}
+            return frozenset({pod.node or ""} & (came - nodes_with_apps(read, but=own)))
+    return frozenset()
+
+
+def nodes_with_apps(read: Snapshot, but: str) -> Set[str]:
+    """Name the nodes with a pod that isn't a DaemonSet's, a static one or the command's own."""
+    return {
+        pod.node or ""
+        for pod in read.pods
+        if not pod.static
+        and (pod.controller is None or pod.controller.kind != "DaemonSet")
+        and (pod.namespace, pod.name) != (INVOKE_NAMESPACE, but)
+    }
+
+
 class InvokeKubeApi:
     """A cluster read through az aks command invoke, for an AKS cluster whose API server is private or IP-limited."""
 
@@ -197,10 +223,11 @@ class InvokeKubeApi:
         It has the window, the time each sample's request may take, and the reads' own time.
         """
         timeout = window.seconds + window.samples * REQUEST_TIMEOUT_SECONDS + INVOKE_READ_SECONDS
-        logs = self._azure.invoke(self._cluster, script(window), timeout)
-        sections = sections_of(logs)
+        invoked = self._azure.invoke(self._cluster, script(window), timeout)
+        sections = sections_of(invoked.logs)
         items = {kind.name: kind_items(kind, section(sections, kind.name)) for kind in KINDS}
         optional = {kind.name: items_or_reason(kind, section(sections, kind.name)) for kind in OPTIONAL_KINDS}
         usage, read_at = usage_section(section(sections, USAGE)), time_section(section(sections, NOW))
         read = snapshot(items, optional, usage, read_at)
-        return dataclasses.replace(read, pods=tuple(pod for pod in read.pods if pod.namespace != INVOKE_NAMESPACE))
+        pods = tuple(pod for pod in read.pods if pod.namespace != INVOKE_NAMESPACE)
+        return dataclasses.replace(read, pods=pods, passing=added_for(invoked, read))

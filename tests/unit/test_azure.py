@@ -8,12 +8,15 @@ from datetime import datetime, timezone
 from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Type
 
 from tests.replay.bills import COSTS_URL, DAYS, cost_page, cost_query
+from tests.replay.clusters import NO_ROOM_YET
 from tests.replay.recording import Call
+from tests.replay.scenarios import call
 from tests.unit.clis import CloudTestCase, answer, az, failing
 from zoorik.cloud.azure import (
     AUTOSCALE_QUERY,
     CHANGES_QUERY,
     CLUSTERS_TIMEOUT,
+    COMMAND_START_TIMEOUT,
     CONTAINERS_QUERY,
     DISK_QUERY,
     GRAPH_URL,
@@ -36,6 +39,7 @@ from zoorik.cloud.azure import (
     Container,
     DataDiskRef,
     DiskRecord,
+    Invoked,
     ManagedGroup,
     MetricBatch,
     MetricPoint,
@@ -54,11 +58,12 @@ from zoorik.cloud.azure import (
     in_uniform_set,
     managing_types,
 )
-from zoorik.cloud.cli import Window, kubeconfig_file
+from zoorik.cloud.cli import DEFAULT_TIMEOUT, Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
 from zoorik.cloud.gpus import Gpus
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, AssessmentError, CommandFailed, CommandTimedOut, NotSignedIn, UnexpectedResponse
+from zoorik.system.process import Completed
 
 SIGNED_OUT = "ERROR: Please run 'az login' to setup account."
 VM_ID = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.Compute/virtualMachines/vm-one"
@@ -248,21 +253,21 @@ def rest_get(url: str, page: object) -> Call:
     return answer(az("rest", "--method", "get", "--url", url), page)
 
 
-def invoked(state: str, *, logs: Optional[str] = None, reason: Optional[str] = None) -> Dict[str, object]:
-    """Make az aks command invoke's answer for a command in state."""
-    return {"id": "run one", "provisioningState": state, "exitCode": None, "logs": logs, "reason": reason}
+def ended(state: str, *, logs: Optional[str] = None, reason: Optional[str] = None) -> Dict[str, object]:
+    """Make the result of a command in state."""
+    return {"properties": {"provisioningState": state, "exitCode": None, "logs": logs, "reason": reason}}
 
 
-def invoke_call(script: str, value: Dict[str, object]) -> Call:
-    """Make the command invoke of script in cluster-one, and its answer."""
+def invoke_call(text: str = "command id: 1f, started at: None, status: Running\nPlease use command\n") -> Call:
+    """Make the command invoke of true in cluster-one, and what az says when it has started it."""
     where = ("--subscription", "sub-one", "--resource-group=group-one", "--name", "cluster-one")
-    return answer(az("aks", "command", "invoke", *where, "--command", script), value)
+    return call(az("aks", "command", "invoke", *where, "--command", "true", "--no-wait"), text)
 
 
 def result_call(value: Dict[str, object]) -> Call:
-    """Make one read of the result of cluster-one's command, and its answer."""
+    """Make one read of the result of cluster-one's command 1f, and its answer."""
     cluster_id = "/subscriptions/sub-one/resourceGroups/group-one/providers/Microsoft.ContainerService/managedClusters"
-    return rest_get(f"{cluster_id}/cluster-one/commandResults/run%20one?api-version=2025-07-01", value)
+    return rest_get(f"{cluster_id}/cluster-one/commandResults/1f?api-version=2025-07-01", value)
 
 
 class ScopeTest(CloudTestCase):
@@ -603,64 +608,122 @@ class ClusterTest(CloudTestCase):
         self.assertNotIn("-a", runner.argvs[0])
 
     def test_command_invoke_gives_the_logs_and_is_kept_as_started(self) -> None:
-        """A command invoke that ended while az waited gives its logs, and the run keeps that it started there."""
-        host, runner = self.host([invoke_call("kubectl get nodes", invoked("Succeeded", logs="node-one Ready\n"))])
+        """Az doesn't wait for the command. Its result gives its logs, and the run keeps that it started there."""
+        host, runner = self.host([invoke_call(), result_call(ended("Succeeded", logs="node-one Ready\n"))])
         started = StartedCommands()
-        logs = AzureCli(host, started).invoke(self.read(cluster())[0], "kubectl get nodes", 90.0)
-        self.assertEqual(logs, "node-one Ready\n")
-        self.assertEqual([timeout for _, timeout, _ in runner.runs], [90.0])
+        found = AzureCli(host, started).invoke(self.read(cluster())[0], "true", 90.0)
+        self.assertEqual(found, Invoked("1f", "node-one Ready\n", 0.0))
+        self.assertEqual([timeout for _, timeout, _ in runner.runs], [COMMAND_START_TIMEOUT, DEFAULT_TIMEOUT])
         self.assertEqual(
             started.note(),
             "az aks command invoke had already started in 1 cluster (see the activity log); "
             "nothing else in your cloud was changed.",
         )
 
-    def test_a_command_invoke_that_did_not_succeed_is_named(self) -> None:
-        """A failed command invoke is named by its reason, or by its state when it gives none."""
-        gone = invoked("Failed", reason="(ResourceNotFound) the pod is gone")
-        self.assertEqual(self.failure(gone), (CommandFailed, "not found"))
-        self.assertEqual(self.failure(invoked("Canceled")), (CommandFailed, "command invoke ended as Canceled"))
+    def test_the_command_is_found_in_whatever_az_says_of_it(self) -> None:
+        """Az says two lines, and one where it can't read the command's result yet."""
+        texts = (
+            'command id: 1f, started at: None, status: Failed\nPlease use command "az aks command result"\n',
+            "failed to fetch command result for command id: 1f\n",
+        )
+        for text in texts:
+            with self.subTest(text):
+                host, _ = self.host([invoke_call(text), result_call(ended("Succeeded", logs="a"))])
+                found = AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 90.0)
+                self.assertEqual(found.command, "1f")
 
-    def test_a_command_still_running_when_az_stops_waiting_is_read_until_it_ends(self) -> None:
-        """The command's result is read every 10 seconds: it has no properties yet, then it runs, then it has ended."""
+    def test_an_answer_that_names_no_command_is_unexpected(self) -> None:
+        """Without the command's id its result can't be read."""
+        self.assertEqual(
+            self.failure(invoke_call("\n")),
+            (UnexpectedResponse, "unexpected answer: az aks command invoke named no command"),
+        )
+
+    def test_a_command_that_cannot_start_is_named(self) -> None:
+        """Az fails the call before there is a command."""
+        refused = replace(invoke_call(), outcome=Completed(1, "", "ERROR: (ResourceNotFound) the cluster is gone"))
+        self.assertEqual(self.failure(refused), (CommandFailed, "not found"))
+
+    def test_a_command_that_did_not_succeed_is_named(self) -> None:
+        """The result's reason names the failure, and its state where it gives none."""
+        cases = (
+            (ended("Failed", reason="(ResourceNotFound) the pod is gone"), (CommandFailed, "not found")),
+            (ended("Failed", reason="(Forbidden) access to the pod"), (AccessDenied, "access denied")),
+            (ended("Canceled"), (CommandFailed, "command invoke ended as Canceled")),
+        )
+        for result, failure in cases:
+            with self.subTest(failure):
+                self.assertEqual(self.failure(invoke_call(), result_call(result)), failure)
+
+    def test_the_result_is_read_until_the_command_has_ended(self) -> None:
+        """It is read every 10 seconds: it has no properties yet, then no state, then the command runs, then it ends."""
         calls = [
-            invoke_call("true", invoked("Running")),
-            result_call({"id": "run one"}),
-            result_call({"id": "run one", "properties": {"startedAt": "2026-01-05T09:30:00Z"}}),
-            result_call({"id": "run one", "properties": {"provisioningState": "Running"}}),
-            result_call({"id": "run one", "properties": {"provisioningState": "Succeeded", "logs": "a"}}),
+            invoke_call(),
+            result_call({"id": "1f"}),
+            result_call({"id": "1f", "properties": {"startedAt": "2026-01-05T09:30:00Z"}}),
+            result_call({"id": "1f", "properties": {"provisioningState": "Running"}}),
+            result_call(ended("Succeeded", logs="a")),
         ]
         host, runner = self.host(calls)
-        logs = AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 1560.0)
-        self.assertEqual((logs, len(runner.runs), self.clock.monotonic()), ("a", 5, 40.0))
+        found = AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 1560.0)
+        self.assertEqual((found.logs, found.waited, len(runner.runs), self.clock.monotonic()), ("a", 0.0, 5, 40.0))
 
     def test_a_command_still_running_at_the_end_of_its_time_is_named(self) -> None:
         """A command given 25 seconds is read at 10, 20 and 30 seconds, then it has had its time."""
-        running = result_call({"id": "run one", "properties": {"provisioningState": "Running"}})
-        with self.assertRaisesRegex(CommandTimedOut, "^no answer in time$"):
-            host, runner = self.host([invoke_call("true", invoked("Running")), running, running, running])
-            AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 25.0)
-        self.assertEqual((len(runner.runs), self.clock.monotonic()), (4, 30.0))
+        running = result_call(ended("Running"))
+        self.assertEqual(
+            self.failure(invoke_call(), running, running, running, timeout=25.0),
+            (CommandTimedOut, "no answer in time"),
+        )
+        self.assertEqual(self.clock.monotonic(), 30.0)
 
-    def test_a_command_that_ended_without_success_after_az_stopped_waiting_is_named(self) -> None:
-        """The result's reason names the failure, and its state where it gives none, as the first answer's do."""
-        failed = {"provisioningState": "Failed", "reason": "(Forbidden) access to the pod"}
-        found = self.failure(invoked("Running"), result_call({"properties": failed}))
-        self.assertEqual(found, (AccessDenied, "access denied"))
-        found = self.failure(invoked("Running"), result_call({"properties": {"provisioningState": "Canceled"}}))
-        self.assertEqual(found, (CommandFailed, "command invoke ended as Canceled"))
+    def test_a_command_whose_pod_waits_for_room_is_read_until_it_ran(self) -> None:
+        """Azure says it failed at 10 and 20 seconds, as no machine has room, and it runs once one has.
+
+        It has its 25 seconds from the last time that no machine had room: 20 + 25 = 45, so it is read at 50 too.
+        """
+        no_room, running = result_call({"properties": NO_ROOM_YET}), result_call(ended("Running"))
+        calls = [invoke_call(), no_room, no_room, running, running, result_call(ended("Succeeded", logs="a"))]
+        host, runner = self.host(calls)
+        found = AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 25.0)
+        self.assertEqual((found, self.clock.monotonic()), (Invoked("1f", "a", 20.0), 50.0))
+        self.assertEqual([argv[1] for argv in runner.argvs].count("aks"), 1)
+
+    def test_a_command_whose_pod_finds_no_room_says_what_kubernetes_says(self) -> None:
+        """The result is read at 10, 20 and up to 300 seconds, 30 times: 5 minutes. The reason is its first sentence."""
+        no_room = [result_call({"properties": NO_ROOM_YET})] * 30
+        self.assertEqual(
+            self.failure(invoke_call(), *no_room),
+            (
+                CommandFailed,
+                "no machine had room for the pod that reads it (200m of CPU and 500 MiB) in 5 minutes: "
+                '"0/2 nodes are available: 1 Insufficient memory, 1 node(s) had untolerated taint(s)"',
+            ),
+        )
+        self.assertEqual(self.clock.monotonic(), 300.0)
+
+    def test_a_pod_with_no_room_and_no_reason_is_named(self) -> None:
+        """Azure says Unschedulable alone."""
+        no_room = [result_call(ended("Failed", reason="Unschedulable"))] * 30
+        error, text = self.failure(invoke_call(), *no_room)
+        self.assertIs(error, CommandFailed)
+        self.assertEqual(
+            text, "no machine had room for the pod that reads it (200m of CPU and 500 MiB) in 5 minutes: unknown error"
+        )
 
     def test_a_command_that_printed_nothing_gives_no_logs(self) -> None:
         """Azure leaves logs out, or sends null, for a command that printed nothing."""
-        for ended in (invoked("Succeeded"), without(invoked("Succeeded"), "logs")):
-            host, _ = self.host([invoke_call("true", ended)])
-            self.assertEqual(AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 60.0), "")
+        bare: Dict[str, object] = {"properties": {"provisioningState": "Succeeded"}}
+        for result in (ended("Succeeded"), bare):
+            host, _ = self.host([invoke_call(), result_call(result)])
+            found = AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 60.0)
+            self.assertEqual(found.logs, "")
 
-    def failure(self, value: Dict[str, object], *results: Call) -> Tuple[Type[AssessmentError], str]:
-        """Run a command whose invoke answers value, and whose result answers results, and give its failure."""
-        host, _ = self.host([invoke_call("true", value), *results])
+    def failure(self, *calls: Call, timeout: float = 60.0) -> Tuple[Type[AssessmentError], str]:
+        """Run a command that calls answer, and give its failure."""
+        host, _ = self.host(calls)
         with self.assertRaises(AssessmentError) as raised:
-            AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", 60.0)
+            AzureCli(host, StartedCommands()).invoke(self.read(cluster())[0], "true", timeout)
         return type(raised.exception), str(raised.exception)
 
 

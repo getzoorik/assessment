@@ -11,7 +11,18 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
-from zoorik.cloud.cli import DEFAULT_TIMEOUT, CloudCli, Host, Reason, Tool, Window, kubeconfig_file, parts, utc_text
+from zoorik.cloud.cli import (
+    DEFAULT_TIMEOUT,
+    CloudCli,
+    Host,
+    Reason,
+    Tool,
+    Window,
+    kubeconfig_file,
+    parts,
+    summary,
+    utc_text,
+)
 from zoorik.cloud.fields import Listed, Record, decimal, listed, records_of
 from zoorik.cloud.gpus import Gpus
 from zoorik.cloud.started import StartedCommands
@@ -23,7 +34,7 @@ from zoorik.errors import (
     Throttled,
     UnexpectedResponse,
 )
-from zoorik.format import GIB, count
+from zoorik.format import GIB, SECONDS_PER_MINUTE, count
 from zoorik.system.memo import Memo
 
 # A subscription that never turned any plan of Defender for Cloud on.
@@ -78,8 +89,15 @@ AZURE = Tool(
 CLUSTERS_TIMEOUT = 180.0
 RUN_COMMAND_TIMEOUT = 300.0
 SKUS_TIMEOUT = 300.0
+COMMAND_START_TIMEOUT = 180.0
 # How often the result of a command invoke is read while the command runs.
 COMMAND_POLL_SECONDS = 10.0
+# How long the pod of a command invoke may wait for room: an autoscaler adds a machine in 2 to 4 minutes.
+ROOM_MINUTES = 5
+# What az says of a command it doesn't wait for, and what Azure says of one whose pod no machine has room for yet.
+COMMAND_ID = re.compile(r"command id: (\w+)")
+UNSCHEDULABLE = re.compile(r"Unschedulable(?: - )?(?P<why>.*?)(?:\. |$)", re.DOTALL)
+NO_ROOM = "no machine had room for the pod that reads it (200m of CPU and 500 MiB) in {} minutes: {}"
 # The states that a command and a change of a resource end in.
 ENDED = ("Succeeded", "Failed", "Canceled")
 COMMAND_RESULTS_API = "2025-07-01"
@@ -889,6 +907,15 @@ class AzureCost:
     paid: float
 
 
+@dataclass(frozen=True)
+class Invoked:
+    """A command that ran inside a cluster: its id, what it printed, and how long its pod had no room, in seconds."""
+
+    command: str
+    logs: str
+    waited: float
+
+
 class AzureCli:
     """Azure, read through az."""
 
@@ -956,10 +983,11 @@ class AzureCli:
         )
         return path
 
-    def invoke(self, cluster: AksCluster, script: str, timeout: float) -> str:
+    def invoke(self, cluster: AksCluster, script: str, timeout: float) -> Invoked:
         """Run script inside the cluster through az aks command invoke, and give what it printed.
 
-        az stops waiting for the command after 5 minutes, so its result is then read until the command has ended.
+        az doesn't wait for it: it would stop after 5 minutes, and at once where the pod has no room yet. The result is
+        read until the command has ended. It has timeout from when the pod has room.
         """
         self._started.invoke(f"{cluster.subscription}/{cluster.resource_group}/{cluster.name}")
         argv = [
@@ -974,11 +1002,13 @@ class AzureCli:
             cluster.name,
             "--command",
             script,
+            "--no-wait",
         ]
-        deadline = self._clock.monotonic() + timeout
-        answer = Record(self._cli.read(argv, timeout), "az aks command invoke")
-        if answer.optional_text("provisioningState") not in ENDED:
-            answer = self._command_result(cluster, answer.text("id"), deadline)
+        begun = self._clock.monotonic()
+        named = COMMAND_ID.search(self._cli.text(argv, COMMAND_START_TIMEOUT))
+        if named is None:
+            raise UnexpectedResponse("unexpected answer: az aks command invoke named no command")
+        answer, waited = self._command_result(cluster, named.group(1), begun, timeout)
         state = answer.text("provisioningState")
         if state != "Succeeded":
             reason = answer.optional_text("reason")
@@ -986,21 +1016,31 @@ class AzureCli:
                 raise CommandFailed(f"command invoke ended as {state}")
             raise self._cli.failure(reason)
         logs = answer.optional_text("logs")
-        return "" if logs is None else logs
+        return Invoked(named.group(1), "" if logs is None else logs, waited)
 
-    def _command_result(self, cluster: AksCluster, command: str, deadline: float) -> Record:
-        """Read the result of a command invoke, named by its id, until the command has ended; fail at deadline."""
-        group, name, run = (urllib.parse.quote(part) for part in (cluster.resource_group, cluster.name, command))
+    def _command_result(self, cluster: AksCluster, command: str, begun: float, timeout: float) -> Tuple[Record, float]:
+        """Read the result of a command invoke, named by its id, until it has ended, and how long its pod had no room.
+
+        Azure says that a command failed while its pod has no room, though the pod runs once it has some.
+        """
+        group, name = urllib.parse.quote(cluster.resource_group), urllib.parse.quote(cluster.name)
         url = (
             f"/subscriptions/{cluster.subscription}/resourceGroups/{group}/providers/Microsoft.ContainerService"
-            f"/managedClusters/{name}/commandResults/{run}?api-version={COMMAND_RESULTS_API}"
+            f"/managedClusters/{name}/commandResults/{command}?api-version={COMMAND_RESULTS_API}"
         )
-        while self._clock.monotonic() < deadline:
+        waited = 0.0
+        while self._clock.monotonic() < begun + waited + timeout:
             self._clock.sleep(COMMAND_POLL_SECONDS)
             answer = Record(self._rest("get", url), "az aks command invoke's result")
             result = answer.optional_record("properties")
-            if result is not None and result.optional_text("provisioningState") in ENDED:
-                return result
+            if result is None or result.optional_text("provisioningState") not in ENDED:
+                continue
+            no_room = UNSCHEDULABLE.match(result.optional_text("reason") or "")
+            if no_room is None:
+                return result, waited
+            waited = self._clock.monotonic() - begun
+            if waited >= ROOM_MINUTES * SECONDS_PER_MINUTE:
+                raise CommandFailed(NO_ROOM.format(ROOM_MINUTES, summary(no_room.group("why"))))
         raise CommandTimedOut("no answer in time")
 
     def readable_subscriptions(self, subscriptions: Tuple[str, ...]) -> Tuple[str, ...]:
