@@ -942,6 +942,12 @@ class SystemTest(unittest.TestCase):
         after = moved_to(before, offer("Standard_D4as_v5", 0.1, 4, zones=("zone-2",)))
         self.assertEqual([(each.zone, each.system) for each in after.machines], [("zone-2", True)])
 
+    def test_a_type_offered_only_where_the_part_has_no_priced_machine_is_not_searched(self) -> None:
+        """Zone 2 has one machine, with no price; an empty System machine in zone 1 stays, at $146."""
+        before = state([pool()], [machine("m1", system=True), machine("m2", "zone-2", hourly=None)], [])
+        after = moved_to(before, offer("Standard_D4as_v5", 0.1, 4, zones=("zone-2",)))
+        self.assertEqual((month(after), types_of(after)), (146, [TYPE, TYPE]))
+
     def test_a_kept_system_machine_is_enough(self) -> None:
         """M0, System, keeps its pod that stays and takes the other: $146 and no machine is added."""
         stays = placed(api_pod("stays", 500, controller=None), "m0", stays=NO_CONTROLLER)

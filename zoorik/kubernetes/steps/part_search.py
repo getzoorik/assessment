@@ -143,10 +143,11 @@ class Try:
 
 
 def search_of(today: ClusterState, part: Part, offers: Sequence[Offer]) -> Search:
-    """Give what a part may move to: its offers, in the zones its machines are in, with the taints they all carry."""
+    """Give what a part may move to: the offers of the zones its machines are in, with the taints they all carry."""
     machines = [machine for machine in today.machines if part.has(machine)]
-    reads = frozenset(key for pod in today.pods for key in pod.reads)
-    return Search(tuple(offers), zones_of(machines, reads), shared_taints(machines))
+    zones = zones_of(machines, frozenset(key for pod in today.pods for key in pod.reads))
+    offered = tuple(offer for offer in offers if any(zone.name in offer.zones for zone in zones))
+    return Search(offered, zones, shared_taints(machines))
 
 
 def shared_taints(machines: Sequence[Machine]) -> Tuple[Taint, ...]:
