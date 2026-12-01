@@ -1,10 +1,11 @@
 """The report's blocks, and the report that flows them onto A4 pages.
 
 A block has a height and draws itself from its top-left corner. A card that holds a table also splits between its
-rows, so a long table goes on over pages, each part repeating the column titles.
+rows, so a long table goes on over pages, each part repeating the card's title or name and the column titles.
 """
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import List, Optional, Protocol, Sequence, Tuple, Union
 
 from zoorik.report.pdf import (
@@ -50,6 +51,8 @@ TOP, BOTTOM = 24 * MM, PAGE_HEIGHT - 16 * MM
 BANNER = 25.5 * MM + 57.75
 # The room for blocks on a page.
 _ROOM = BOTTOM - TOP
+# What a card's later parts say beside its title or its name.
+CONTINUED = "continued"
 
 # Column titles, the muted line under a cell's text, and a legend's labels.
 _SMALL = Style(7.125, MUTED)
@@ -257,6 +260,10 @@ class Heading(Protocol):
     def padding(self) -> Padding:
         """Give the padding of a card that opens with it."""
 
+    @property
+    def again(self) -> "Heading":
+        """Give what opens the card's later parts."""
+
     def lay_out(self, inner: float) -> Opening:
         """Lay it out at the card's inner width."""
 
@@ -272,6 +279,11 @@ class Title:
     def padding(self) -> Padding:
         """Give the padding of a card that opens with a title."""
         return _PADDING
+
+    @property
+    def again(self) -> "Title":
+        """Give the title of the card's later parts."""
+        return Title(self.title, CONTINUED)
 
     @property
     def height(self) -> float:
@@ -300,6 +312,11 @@ class Name:
     def padding(self) -> Padding:
         """Give the padding of a card that opens with a name."""
         return _NAME_PADDING
+
+    @property
+    def again(self) -> "Name":
+        """Give the name of the card's later parts."""
+        return Name(self.name, CONTINUED)
 
     def lay_out(self, inner: float) -> "_NameOpening":
         """Set the name and the meta on one line beside the pill, or each wrapped in the room the pill leaves."""
@@ -388,7 +405,7 @@ class _LaidRow:
     cells: Tuple[_LaidCell, ...]
     total: bool
 
-    @property
+    @cached_property
     def height(self) -> float:
         """Give the row's height: its tallest cell, with 6 points above and below."""
         return 12 + max(cell.height for cell in self.cells)
@@ -396,12 +413,16 @@ class _LaidRow:
 
 @dataclass(frozen=True)
 class _Frame:
-    """What each part of a card shares: its padding, its columns and their titles, and what opens its first part."""
+    """What each part of a card shares: its padding, its columns and their titles, and what opens its first part.
+
+    Its later parts open with its title or its name again.
+    """
 
     padding: Padding
     slots: Tuple[_Slot, ...]
     head: Tuple[Paragraph, ...]
     opening: Optional[Opening]
+    again: Optional[Opening]
     legend: Optional[Legend]
 
     @property
@@ -414,11 +435,11 @@ class _Frame:
         """Give the height of the column titles' row, with its padding."""
         return 8.25 * self.head_lines + 8.25
 
-    @property
-    def top_height(self) -> float:
-        """Give the height of what opens the first part: the heading, then the legend."""
-        heading = 0.0 if self.opening is None else self.opening.height
-        return heading + (0.0 if self.legend is None else 16.75)
+    def top_height(self, *, first: bool) -> float:
+        """Give the height of what opens a part: the heading, then on the first part the legend."""
+        opening = self.opening if first else self.again
+        heading = 0.0 if opening is None else opening.height
+        return heading + (16.75 if first and self.legend is not None else 0.0)
 
     def lay_out_row(self, cells: Row, total: bool) -> _LaidRow:
         """Lay out a row's cells in their columns; the total row's text is larger, and bold."""
@@ -432,12 +453,13 @@ class _Frame:
             laid.append(_LaidCell(main, sub, cell.art, slot.width - 9))
         return _LaidRow(tuple(laid), total)
 
-    def draw_top(self, pdf: Pdf, left: float, right: float, y: float) -> float:
-        """Draw what opens the first part between left and right from y, and give the y under it."""
-        if self.opening is not None:
-            self.opening.draw(pdf, left, right, y)
-            y += self.opening.height
-        if self.legend is not None:
+    def draw_top(self, pdf: Pdf, left: float, right: float, y: float, *, first: bool) -> float:
+        """Draw what opens a part between left and right from y, and give the y under it."""
+        opening = self.opening if first else self.again
+        if opening is not None:
+            opening.draw(pdf, left, right, y)
+            y += opening.height
+        if first and self.legend is not None:
             self.legend.draw(pdf, left, y)
             y += 16.75
         return y
@@ -455,7 +477,8 @@ class _Frame:
 class Card:
     """A bordered card that holds a table, under a heading and a legend.
 
-    A card taller than the room left on a page splits between its rows, and each part repeats the column titles.
+    A card taller than the room left on a page splits between its rows, and each part repeats the card's title or name
+    and the column titles.
     """
 
     frame: _Frame
@@ -476,7 +499,8 @@ class Card:
             paragraph(title, _SMALL, slot.width - 9, _SMALL_LINES, slot.align) for title, slot in zip(table.head, slots)
         )
         opening = None if heading is None else heading.lay_out(inner)
-        frame = _Frame(padding, slots, head, opening, Legend(legend) if legend else None)
+        again = None if heading is None else heading.again.lay_out(inner)
+        frame = _Frame(padding, slots, head, opening, again, Legend(legend) if legend else None)
         rows = [frame.lay_out_row(cells, total=False) for cells in table.rows]
         if table.total:
             rows.append(frame.lay_out_row(table.total, total=True))
@@ -484,13 +508,13 @@ class Card:
 
     @property
     def height(self) -> float:
-        """Give the card's height: its edge and padding, its opening on the first part, the titles and the rows."""
+        """Give the card's height: its edge and padding, its opening, the titles and the rows."""
         padding = self.frame.padding
         return (
             2 * PX
             + padding.top
             + padding.bottom
-            + (self.frame.top_height if self.first else 0.0)
+            + self.frame.top_height(first=self.first)
             + self.frame.head_height
             + sum(row.height for row in self.rows)
             + PX * (len(self.rows) - 1)
@@ -523,8 +547,7 @@ class Card:
         left = x + PX + frame.padding.side
         right = x + WIDTH - PX - frame.padding.side
         top = y + PX + frame.padding.top
-        if self.first:
-            top = frame.draw_top(pdf, left, right, top)
+        top = frame.draw_top(pdf, left, right, top, first=self.first)
         top = frame.draw_head(pdf, left, right, top)
         for index, row in enumerate(self.rows):
             for cell, slot in zip(row.cells, frame.slots):

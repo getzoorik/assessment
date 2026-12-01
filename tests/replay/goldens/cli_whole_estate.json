@@ -26,7 +26,7 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 5,
-   "sha256": "ecb4ce8a97921183c19d83763379ccef7c408c808ed330b1284fa9fe832e0843",
+   "sha256": "2b78f25451f9fecdb45626fbc92286d9c7357e7ee74c4478e7c180157c01bebc",
    "text": [
     [
      "Cloud cost assessment",
@@ -867,6 +867,8 @@
      "Cloud cost assessment",
      "·",
      "5 January 2026",
+     "cluster-eks",
+     "continued",
      "Step",
      "Before",
      "After",
@@ -1046,6 +1048,13 @@
      "$200",
      "$24",
      "−$176",
+     "Zoorik cloud cost assessment · 5 January 2026",
+     "4 / 5"
+    ],
+    [
+     "Cloud cost assessment",
+     "·",
+     "5 January 2026",
      "−$41 a month · 82%",
      "123456789012",
      "AWS · eu-west-1 · 1 VM · 500 GB → 116 GB",
@@ -1079,13 +1088,6 @@
      "$50",
      "$9",
      "−$41",
-     "Zoorik cloud cost assessment · 5 January 2026",
-     "4 / 5"
-    ],
-    [
-     "Cloud cost assessment",
-     "·",
-     "5 January 2026",
      "3",
      "Not in the saving yet",
      "Name",
