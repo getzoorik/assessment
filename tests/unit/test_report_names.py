@@ -84,6 +84,14 @@ class ItemNamesTest(unittest.TestCase):
         namespace = names.place(item(Kind.NAMESPACE, "shop"), SUBSCRIPTIONS)
         self.assertEqual(namespace, "subscription-one \xb7 westeurope \xb7 cluster-one")
 
+    def test_machines_of_any_account_are_in_a_region(self) -> None:
+        """They have no account to show, and none to hide."""
+        for anonymize in (False, True):
+            names = Names("0123456789abcdef", anonymize=anonymize)
+            for cloud in (AWS, AZURE):
+                machines = item(Kind.TYPE, "5 x m5.large", Place(cloud, "", "eu-west-1"))
+                self.assertEqual(names.place(machines, SUBSCRIPTIONS), "eu-west-1")
+
     def test_an_item_hashes_as_it_does_on_the_other_pages(self) -> None:
         """A node pool is hashed in its cluster, a workload in its namespace, and a VM alone, as on their own pages."""
         names = Names("0123456789abcdef", anonymize=True)

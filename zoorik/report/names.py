@@ -54,7 +54,8 @@ class Names:
         inside = ((Kind.CLUSTER, place.cluster), (Kind.NAMESPACE, place.namespace))
         # A cluster or a namespace isn't said to be in itself.
         names = [self.name(kind, value) for kind, value in inside if value and kind is not item.kind]
-        account = self.account(place.cloud, place.account, subscriptions)
+        # A commitment is in no account: it is for machines of any of them.
+        account = self.account(place.cloud, place.account, subscriptions) if place.account else ""
         return DOT.join(filter(None, [account, place.region, *names]))
 
     def text(self, text: str) -> str:
