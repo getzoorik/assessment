@@ -1,15 +1,16 @@
-"""What an AKS machine costs besides its price: its own disk, at West Europe's list prices worked out by hand."""
+"""What an AKS machine costs besides its price, at West Europe's list prices worked out by hand."""
 
 import unittest
 from dataclasses import replace
-from typing import Dict, Mapping, Optional, Sequence, Union
+from typing import Dict, Mapping, Optional, Sequence, Tuple, Union
 from unittest import mock
 
-from tests.unit.clis import PriceServer
+from tests.unit.clis import Page, PriceServer
 from tests.unit.fleet import TYPE
 from tests.unit.test_azure_disks import URL, item
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
+from tests.unit.test_fees import DEFENDER_URL, vcpu
 from zoorik.cloud.azure import AzureCli, OsDisk
 from zoorik.cloud.keys import AZURE
 from zoorik.errors import AccessDenied, AssessmentError, PriceListUnreachable
@@ -20,6 +21,7 @@ from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
 from zoorik.kubernetes.model import ClusterId
 from zoorik.pricing.azure_disks import AzureDiskPrices
+from zoorik.pricing.fees import AzureFees
 
 CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
 APPS = "node pool apps"
@@ -28,6 +30,8 @@ ITEMS = [
     *(item("Premium SSD Managed Disks", f"{tier} LRS Disk", "1/Month", price) for tier, price in TIERS.items()),
     item("Standard SSD Managed Disks", "E10 LRS Disk", "1/Month", 9.6),
 ]
+# A price list no fee is read from.
+NO_FEES = AzureFees(PriceServer({}))
 PREMIUM = OsDisk("Premium_LRS", 128, False, True)
 D8S, D16S, D4DS, D8DS = "Standard_D8s_v5", "Standard_D16s_v5", "Standard_D4ds_v5", "Standard_D8ds_v5"
 D4AS, D4ADS, D4 = "Standard_D4as_v4", "Standard_D4ads_v5", "Standard_D4_v5"
@@ -56,6 +60,16 @@ def aks_node(name: str, machine_type: str = TYPE, vcpus: int = 4, pool: str = "a
     return replace(made, capacity={**made.capacity, "cpu": vcpus * 1000})
 
 
+def made_cli(covered: Union[bool, AssessmentError]) -> mock.Mock:
+    """Make an AzureCli of a subscription whose containers Defender covers or not, or why that can't be read."""
+    cli: mock.Mock = mock.create_autospec(AzureCli, instance=True)
+    if isinstance(covered, AssessmentError):
+        cli.containers_plan.side_effect = covered
+    else:
+        cli.containers_plan.return_value = covered
+    return cli
+
+
 def read(
     nodes: Sequence[Node],
     disks: Union[Mapping[str, OsDisk], AssessmentError],
@@ -63,7 +77,7 @@ def read(
     types: Mapping[str, MachineType] = TYPES,
 ) -> AksExtras:
     """Read what a cluster's machines cost besides their price: their disks by node name, or why they aren't read."""
-    cli = mock.create_autospec(AzureCli, instance=True)
+    cli = made_cli(covered=False)
     if isinstance(disks, AssessmentError):
         cli.os_disks.side_effect = disks
     else:
@@ -71,7 +85,7 @@ def read(
         cli.os_disks.return_value = {f"{prefix}{name}": disk for name, disk in disks.items()}
     source = aks_read(nodes, [])
     served = AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}}))
-    reader = AzureExtras(cli, ["sub-one", "sub-two"], served if prices is None else prices)
+    reader = AzureExtras(cli, ["sub-one", "sub-two"], served if prices is None else prices, NO_FEES)
     found = reader.read(CLUSTER, source, collect(CLUSTER, source).state, types)
     cli.os_disks.assert_called_once_with(("sub-one", "sub-two"))
     return found
@@ -171,8 +185,8 @@ class NewDiskTest(unittest.TestCase):
     def test_a_pool_with_no_known_disk_has_akss_default_and_it_is_uncounted(self) -> None:
         """4 vCPUs 128 GB, P10, and 8 vCPUs 256 GB, P15: one disk more than the run can price today's at."""
         found = read([aks_node("aks-0")], {})
-        self.assertEqual(found.new(APPS, TYPES[TYPE.lower()]), Extra(21.68, UNKNOWN_DISK))
-        self.assertEqual(found.new(APPS, TYPES[D8DS.lower()]), Extra(41.81, UNKNOWN_DISK))
+        self.assertEqual(found.new(APPS, TYPES[TYPE.lower()]), Extra(21.68, uncounted=UNKNOWN_DISK))
+        self.assertEqual(found.new(APPS, TYPES[D8DS.lower()]), Extra(41.81, uncounted=UNKNOWN_DISK))
 
     def test_akss_default_sizes(self) -> None:
         """1 to 7 vCPUs 128 GB, 8 to 15 256, 16 to 63 512, 64 and more 1,024."""
@@ -229,12 +243,72 @@ class TodayTest(unittest.TestCase):
         self.assertEqual(self.extras(found, nodes), {"aks-0": Extra(uncounted=UNKNOWN_DISK)})
 
     def test_a_cluster_with_no_machine_that_may_have_a_price_reads_nothing(self) -> None:
-        """A Windows machine has no price, so its disk isn't read."""
+        """A Windows machine has no price, so neither its disk nor its subscription's plan is read."""
         windows = aks_node("win-0")
         nodes = [replace(windows, labels={**windows.labels, "kubernetes.io/os": "windows"})]
-        cli = mock.create_autospec(AzureCli, instance=True)
-        source = aks_read(nodes, [])
-        reader = AzureExtras(cli, ["sub-one"], AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}})))
+        cli = made_cli(covered=False)
+        source = replace(aks_read(nodes, []), vcpu_fee=True)
+        reader = AzureExtras(cli, ["sub-one"], AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}})), NO_FEES)
         found = reader.read(CLUSTER, source, collect(CLUSTER, source).state, TYPES)
         cli.os_disks.assert_not_called()
+        cli.containers_plan.assert_not_called()
         self.assertEqual(found.notes, ())
+
+
+class FeesTest(unittest.TestCase):
+    """The fees on each vCPU: Defender for Containers at West Europe's $0.00941 an hour, and AKS Automatic's."""
+
+    def fees(
+        self, covered: Union[bool, AssessmentError], page: Page, automatic: bool = False
+    ) -> Tuple[Extra, Optional[Extra], Tuple[str, ...]]:
+        """Give what a machine of 4 vCPUs with a P10 costs besides its price, what one of 8 would, and the notes."""
+        cli = made_cli(covered)
+        cli.os_disks.return_value = {"/subscriptions/sub-one/resourcegroups/group-one/machines/aks-0": PREMIUM}
+        source = replace(aks_read([aks_node("aks-0")], []), vcpu_fee=automatic)
+        (machine,) = collect(CLUSTER, source).state.machines
+        disks = AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}}))
+        reader = AzureExtras(cli, ["sub-one"], disks, AzureFees(PriceServer({DEFENDER_URL: page})))
+        found = reader.read(CLUSTER, source, collect(CLUSTER, source).state, TYPES)
+        cli.containers_plan.assert_called_once_with("sub-one")
+        return found.machine(machine), found.new(APPS, TYPES[D8S.lower()]), found.notes
+
+    def test_defender_charges_for_each_vcpu_of_a_covered_subscription(self) -> None:
+        """4 x 0.00941 = $0.03764 an hour goes with a D4s v5, and 8 x 0.00941 = $0.07528 comes with a D8s v5."""
+        found = self.fees(True, {"Items": [vcpu(0.00941)]})
+        self.assertEqual(found, (Extra(21.68, 0.03764), Extra(41.81, 0.07528), ()))
+
+    def test_it_charges_nothing_where_its_plan_is_off(self) -> None:
+        """No price is asked for either."""
+        self.assertEqual(self.fees(False, AssessmentError("not asked")), (Extra(21.68), Extra(41.81), ()))
+
+    def test_vcpus_whose_plan_can_not_be_read_are_uncounted(self) -> None:
+        """4 of today's machine and 8 of the new one, so no step may leave more; the reason is named."""
+        found = self.fees(AccessDenied("access denied"), AssessmentError("not asked"))
+        uncounted = (Extra(21.68, uncounted=(0, 4)), Extra(41.81, uncounted=(0, 8)))
+        self.assertEqual(found, (*uncounted, ("Defender for Containers fee not known: access denied",)))
+
+    def test_vcpus_with_no_list_price_are_uncounted(self) -> None:
+        """The region's list has no price, or can't be reached."""
+        unreachable = "the price list could not be reached"
+        pages: Dict[str, Page] = {
+            "no list price in westeurope": {"Items": []},
+            unreachable: PriceListUnreachable(unreachable),
+        }
+        for reason, page in pages.items():
+            with self.subTest(reason):
+                machine, made, notes = self.fees(True, page)
+                self.assertEqual((machine.uncounted, machine.fee), ((0, 4), 0.0))
+                self.assertEqual(made, Extra(41.81, uncounted=(0, 8)))
+                self.assertEqual(notes, (f"Defender for Containers fee not known: {reason}",))
+
+    def test_aks_automatics_fee_is_uncounted_and_named(self) -> None:
+        """Beside what Defender charges, and once where that isn't known either."""
+        page = {"Items": [vcpu(0.00941)]}
+        note = "AKS Automatic's fee isn't counted"
+        both = (Extra(21.68, 0.03764, (0, 4)), Extra(41.81, 0.07528, (0, 8)), (note,))
+        self.assertEqual(self.fees(True, page, automatic=True), both)
+        machine, _, notes = self.fees(AccessDenied("access denied"), page, automatic=True)
+        self.assertEqual(machine, Extra(21.68, uncounted=(0, 4)))
+        self.assertEqual(notes, (note, "Defender for Containers fee not known: access denied"))
+        _, _, notes = self.fees(False, page, automatic=True)
+        self.assertEqual(notes, (note,))

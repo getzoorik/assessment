@@ -1,15 +1,17 @@
-"""What a machine costs besides its price: its own disk, which goes when the machine goes.
+"""What a machine costs besides its price: its own disk and its fees, which go when the machine goes.
 
 Each cloud reads it its own way. A removal counts what is known to go, and a new machine the most it can cost, so both
 can only understate. What exists and has no price here is uncounted, and no step leaves a cluster with more of it.
 """
 
-from dataclasses import dataclass, replace
-from typing import Mapping, Optional, Protocol, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Dict, Mapping, Optional, Protocol, Sequence, Tuple
 
 from zoorik.errors import AssessmentError
 from zoorik.format import count
+from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.catalogue import MachineType
+from zoorik.kubernetes.kubelet import MILLICORES
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
 
 # What a machine has uncounted when the run doesn't know its disk.
@@ -18,9 +20,10 @@ UNKNOWN_DISK = (1, 0)
 
 @dataclass(frozen=True)
 class Extra:
-    """What one machine costs besides its price: its own disk a month, and what of its costs has no price here."""
+    """What one machine costs besides its price: its own disk a month, its fees an hour, and what has no price here."""
 
     disk: float = 0.0
+    fee: float = 0.0
     uncounted: Tuple[int, int] = (0, 0)
 
 
@@ -62,6 +65,17 @@ def not_priced(error: AssessmentError) -> str:
     return f"machine disks not priced: {error}"
 
 
+def vcpus_of(source: ClusterRead) -> Dict[str, int]:
+    """Give how many vCPUs each of a cluster's nodes has."""
+    return {node.name: node.capacity.get(CPU, 0) // MILLICORES for node in source.snapshot.nodes}
+
+
+def together(disk: Extra, fee: Extra) -> Extra:
+    """Give what a machine costs with a disk and a fee."""
+    (disks, _), (_, vcpus) = disk.uncounted, fee.uncounted
+    return Extra(disk.disk, fee.fee, (disks, vcpus))
+
+
 def dearest(each: Sequence[Optional[Extra]]) -> Optional[Extra]:
     """Give the most a new machine costs in any of a part's pools; None when one of them doesn't tell.
 
@@ -71,4 +85,5 @@ def dearest(each: Sequence[Optional[Extra]]) -> Optional[Extra]:
     if not known or len(known) < len(each):
         return None
     disks, vcpus = zip(*(extra.uncounted for extra in known))
-    return replace(max(known, key=lambda extra: extra.disk), uncounted=(min(disks), min(vcpus)))
+    disk, fee = max(extra.disk for extra in known), max(extra.fee for extra in known)
+    return Extra(disk, fee, (min(disks), min(vcpus)))

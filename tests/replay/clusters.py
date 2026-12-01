@@ -32,6 +32,7 @@ AKS = AksCluster(
     power="Running",
     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=None),
     entra_id=False,
+    automatic=False,
 )
 # The API server adds these to every pod that doesn't tolerate the two taints itself.
 DEFAULT_TOLERATIONS = [

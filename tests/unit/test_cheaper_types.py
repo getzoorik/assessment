@@ -410,10 +410,11 @@ class OfferCostTest(unittest.TestCase):
 
     def test_the_dearest_pool_of_the_part_counts(self) -> None:
         """$21.68 in apps and $41.81 in batch: $41.81. The spot pool's $80.54 is another part's."""
-        found = self.offered(apps=Extra(21.68), batch=Extra(41.81, (1, 0)), spot=Extra(80.54))
+        found = self.offered(apps=Extra(21.68), batch=Extra(41.81, uncounted=(1, 0)), spot=Extra(80.54))
         self.assertEqual(found, [Rate(0.2, disk=41.81, spot=0.2)])
-        found = self.offered(apps=Extra(21.68, (1, 4)), batch=Extra(9.6, (1, 4)), spot=None)
-        self.assertEqual(found, [Rate(0.2, disk=21.68, spot=0.2, uncounted=(1, 4))])
+        apps, batch = Extra(21.68, uncounted=(1, 4)), Extra(9.6, 0.03764, (1, 4))
+        found = self.offered(apps=apps, batch=batch, spot=None)
+        self.assertEqual(found, [Rate(0.2, 0.03764, 21.68, 0.2, (1, 4))])
 
     def test_a_type_that_one_of_the_pools_can_not_price_is_not_offered(self) -> None:
         """Its disk has no list price there."""

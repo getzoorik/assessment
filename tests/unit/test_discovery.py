@@ -1,9 +1,11 @@
 """The clusters each cloud lists, and how each is read, decided from its settings."""
 
 import unittest
+from dataclasses import replace
 from typing import Dict, Mapping, Optional, Sequence
 from unittest import mock
 
+from tests.replay.clusters import AKS
 from tests.replay.scenarios import ACCOUNT, AWS_SCOPE, AZURE_SCOPE, EU, SUB
 from tests.unit.clis import CloudTestCase, answer, az
 from tests.unit.test_collect import INSTANCES, karpenter, managed, node, provider, snapshot
@@ -22,6 +24,7 @@ from zoorik.kubernetes.discovery import (
     PRIVATE_ENDPOINT,
     STOPPED_REASON,
     AksDirect,
+    AksInvoke,
     AksSource,
     EksDirect,
     EksSource,
@@ -74,6 +77,19 @@ class AksSourceTest(CloudTestCase):
         self.assertEqual(
             found.not_assessed, (NotAssessed(AZURE, SUB, "westeurope", "cluster-stopped", STOPPED_REASON),)
         )
+
+    def test_each_vcpu_of_a_cluster_of_aks_automatic_has_a_fee(self) -> None:
+        """Whether kubectl reads the cluster or command invoke does; those of another cluster have none."""
+        api = mock.create_autospec(DirectKubeApi, instance=True)
+        api.read.return_value = snapshot([])
+        readers = Readers(direct=lambda config: api, invoke=lambda cluster: api)
+        cli = mock.create_autospec(AzureCli, instance=True)
+        cli.write_kubeconfig.return_value = "kubeconfig"
+        for automatic in (True, False):
+            aks = replace(AKS, automatic=automatic)
+            for target in (AksDirect(cli, aks, readers), AksInvoke(aks, readers)):
+                with self.subTest(automatic, target=type(target)):
+                    self.assertEqual(target.read(SampleWindow(0)).vcpu_fee, automatic)
 
     def test_a_record_that_cant_be_read_names_only_its_cluster(self) -> None:
         """The other cluster is read; each unreadable one is named by the region and name its record gives."""

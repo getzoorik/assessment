@@ -1,8 +1,11 @@
-"""What an AKS machine costs besides its price: its own disk, from Azure Resource Graph.
+"""What an AKS machine costs besides its price: its own disk, from Azure Resource Graph, and Defender for Containers.
 
 A new machine of a pool has the pool's kind of disk, at the size of the pool's largest, or AKS's default size for more
 vCPUs than the pool's machines have. Where all the pool's disks are local storage, it has one too when its type has room
 for it, and that costs nothing. Where the pool's disks aren't known, it has AKS's default disk.
+
+Defender for Containers charges for each vCPU of a subscription whose plan is on. AKS Automatic charges for each vCPU
+too, by a price that no read tells for a machine, so that fee is uncounted.
 """
 
 from dataclasses import dataclass
@@ -10,12 +13,11 @@ from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence,
 
 from zoorik.cloud.azure import AzureCli, OsDisk
 from zoorik.errors import AssessmentError
-from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable
-from zoorik.kubernetes.kubelet import MILLICORES
+from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable, together, vcpus_of
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
 from zoorik.pricing.disks import DiskPrices, DiskSpec
+from zoorik.pricing.fees import AzureFees
 
 PREMIUM_LRS = "Premium_LRS"
 # The size in GB that AKS makes a disk nobody sized, by the vCPUs its machine has fewer of, and for more than these.
@@ -23,6 +25,7 @@ DEFAULT_SIZES = ((8, 128), (16, 256), (64, 512))
 LARGEST_DEFAULT = 1024
 # What a node's providerID has before its machine's id.
 PROVIDER = "azure://"
+AUTOMATIC_NOTE = "AKS Automatic's fee isn't counted"
 
 
 @dataclass(frozen=True)
@@ -92,10 +95,26 @@ def spec(sku: str, size_gb: int) -> DiskSpec:
 
 
 @dataclass(frozen=True)
+class VcpuFees:
+    """What an AKS cluster pays for each vCPU of its machines."""
+
+    hourly: float
+    # One of the fees has no price here.
+    uncounted: bool
+
+    def on(self, vcpus: int) -> Extra:
+        """Give the fees of a machine with vcpus."""
+        return Extra(fee=vcpus * self.hourly, uncounted=(0, vcpus if self.uncounted else 0))
+
+
+@dataclass(frozen=True)
 class AksExtras:
     """What the machines of one AKS cluster cost besides their price."""
 
     notes: Tuple[str, ...]
+    fees: VcpuFees
+    # By machine.
+    vcpus: Mapping[str, int]
     # By pool, those with a known disk.
     pools: Mapping[str, OwnDisks]
     # By machine, the disks that are known to go with it and cost something.
@@ -105,10 +124,7 @@ class AksExtras:
 
     def machine(self, machine: Machine) -> Extra:
         """Give what goes when a machine goes, as far as the run knows it."""
-        if machine.pool not in self.pools:
-            return Extra(uncounted=UNKNOWN_DISK)
-        disk = self.goes.get(machine.name)
-        return Extra() if disk is None else Extra(disk=self.prices.get(disk, 0.0))
+        return together(self._disk(machine), self.fees.on(self.vcpus[machine.name]))
 
     def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
         """Give what a new machine of a type would cost in a pool at most; None when a disk of it has no price."""
@@ -116,36 +132,47 @@ class AksExtras:
         known = [each for each in months if each is not None]
         if len(known) < len(months):
             return None
-        return Extra(disk=max(known, default=0.0), uncounted=(0, 0) if pool in self.pools else UNKNOWN_DISK)
+        disk = Extra(disk=max(known, default=0.0), uncounted=(0, 0) if pool in self.pools else UNKNOWN_DISK)
+        return together(disk, self.fees.on(kind.vcpus))
+
+    def _disk(self, machine: Machine) -> Extra:
+        """Give what goes with a machine's own disk."""
+        if machine.pool not in self.pools:
+            return Extra(uncounted=UNKNOWN_DISK)
+        disk = self.goes.get(machine.name)
+        return Extra() if disk is None else Extra(disk=self.prices.get(disk, 0.0))
 
 
 class AzureExtras:
     """Reads what AKS machines cost besides their price."""
 
-    def __init__(self, cli: AzureCli, subscriptions: Sequence[str], prices: DiskPrices) -> None:
-        """Read the machines of subscriptions through cli, their disks priced with prices."""
+    def __init__(self, cli: AzureCli, subscriptions: Sequence[str], prices: DiskPrices, fees: AzureFees) -> None:
+        """Read the machines of subscriptions through cli, their disks and fees priced with prices and fees."""
         self._cli = cli
         self._subscriptions = tuple(subscriptions)
         self._prices = prices
+        self._fees = fees
 
     def read(
         self, cluster: ClusterId, source: ClusterRead, state: ClusterState, types: Mapping[str, MachineType]
     ) -> AksExtras:
         """Read it for one cluster, from each machine that may have a price."""
         machines = [machine for machine in state.machines if not machine.note]
+        if not machines:
+            return AksExtras((), VcpuFees(0.0, False), {}, {}, {}, {})
         disks, notes = self._disks(source, machines)
-        pools = own_by_pool(source, machines, disks, types)
+        vcpus = vcpus_of(source)
+        pools = own_by_pool(machines, vcpus, disks, types)
         goes = {name: spec(disk.sku, disk.size_gb) for name, disk in disks.items() if disk.goes and not disk.local}
         wanted = {
             each for own in (*pools.values(), NO_DISKS) for kind in types.values() for each in new_disks(own, kind)
         }
         prices, unpriced = self._priced(cluster.region, {*goes.values(), *wanted})
-        return AksExtras((*notes, *unpriced), pools, goes, prices)
+        fees, unpaid = self._vcpu_fees(cluster, source.vcpu_fee)
+        return AksExtras((*notes, *unpriced, *unpaid), fees, vcpus, pools, goes, prices)
 
     def _disks(self, source: ClusterRead, machines: Sequence[Machine]) -> Tuple[Dict[str, OsDisk], List[str]]:
         """Read the known disks of machines by name, and say why others aren't known."""
-        if not machines:
-            return {}, []
         try:
             read = self._cli.os_disks(self._subscriptions)
         except AssessmentError as error:
@@ -168,12 +195,21 @@ class AzureExtras:
                 reasons.add(not_priced(error))
         return prices, tuple(sorted(reasons))
 
+    def _vcpu_fees(self, cluster: ClusterId, automatic: bool) -> Tuple[VcpuFees, List[str]]:
+        """Give what a cluster pays for each vCPU, and say which fees aren't counted, and why."""
+        notes = [AUTOMATIC_NOTE] if automatic else []
+        try:
+            covered = self._cli.containers_plan(cluster.account)
+            hourly = self._fees.defender(cluster.region) if covered else 0.0
+        except AssessmentError as error:
+            return VcpuFees(0.0, True), [*notes, f"Defender for Containers fee not known: {error}"]
+        return VcpuFees(hourly, automatic), notes
+
 
 def own_by_pool(
-    source: ClusterRead, machines: Sequence[Machine], disks: Mapping[str, OsDisk], types: Mapping[str, MachineType]
+    machines: Sequence[Machine], vcpus: Mapping[str, int], disks: Mapping[str, OsDisk], types: Mapping[str, MachineType]
 ) -> Dict[str, OwnDisks]:
     """Give the own disks of each pool with one that is known."""
-    vcpus = {node.name: node.capacity.get(CPU, 0) // MILLICORES for node in source.snapshot.nodes}
     pools: Dict[str, List[Own]] = {}
     for machine in machines:
         if machine.name in disks:

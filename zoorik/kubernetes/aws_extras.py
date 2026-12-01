@@ -1,20 +1,24 @@
-"""What an EKS machine costs besides its price: its own volumes, from EC2.
+"""What an EKS machine costs besides its price: its own volumes, from EC2, and EKS Auto Mode's fee.
 
 A machine's own volumes are those attached to it that aren't a PersistentVolume's. A new machine of a pool has as much
 as the machine of the pool whose own volumes cost most, since EKS makes a pool's machines from one template. EC2's lists
 leave out the machines that a service of AWS's manages, such as EKS Auto Mode's, so those are read by their ids.
+
+EKS Auto Mode charges for each machine it runs, by its type, on spot too. A pool with one such machine is run by it, and
+so would a new machine of the pool be.
 """
 
 from dataclasses import dataclass
-from typing import AbstractSet, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
+from typing import AbstractSet, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar
 
 from zoorik.cloud.aws import AwsCli, EbsVolume, Ec2Instance
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.collect import instance_id
-from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable
+from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, instance_id
+from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable, together, vcpus_of
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
 from zoorik.pricing.disks import DiskPrices, DiskSpec
+from zoorik.pricing.fees import AwsFees
 
 # A magnetic volume also costs something for each request, which no read gives, so what it costs isn't known.
 MAGNETIC = "standard"
@@ -31,10 +35,36 @@ class OwnVolumes:
 
 
 @dataclass(frozen=True)
+class AutoMode:
+    """What EKS Auto Mode charges for the machines of one cluster."""
+
+    # The pools with a machine it runs.
+    pools: FrozenSet[str]
+    # By machine type, an hour; none when they couldn't be read.
+    fees: Mapping[str, float]
+    # By machine.
+    vcpus: Mapping[str, int]
+
+    def machine(self, machine: Machine) -> Extra:
+        """Give the fee that goes when a machine goes; one that has no price here is uncounted."""
+        if machine.labels.get(COMPUTE_TYPE_LABEL) != AUTO_MODE:
+            return Extra()
+        fee = self.fees.get(machine.machine_type or "")
+        return Extra(uncounted=(0, self.vcpus[machine.name])) if fee is None else Extra(fee=fee)
+
+    def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
+        """Give the fee of a new machine of a type in a pool; None for a type it has no fee for, so doesn't run."""
+        if pool not in self.pools:
+            return Extra()
+        return Extra(fee=self.fees[kind.name]) if kind.name in self.fees else None
+
+
+@dataclass(frozen=True)
 class EksExtras:
     """What the machines of one EKS cluster cost besides their price."""
 
     notes: Tuple[str, ...]
+    auto_mode: AutoMode
     # By machine, those whose own volumes are known.
     own: Mapping[str, OwnVolumes]
     # By pool, those with such a machine: the most that one's cost.
@@ -42,23 +72,30 @@ class EksExtras:
 
     def machine(self, machine: Machine) -> Extra:
         """Give what goes when a machine goes, as far as the run knows it."""
+        return together(self._volumes(machine), self.auto_mode.machine(machine))
+
+    def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
+        """Give what a new machine of a type would cost in a pool at most; None for one the pool doesn't run."""
+        volumes = Extra(disk=self.pools[pool]) if pool in self.pools else Extra(uncounted=UNKNOWN_DISK)
+        fee = self.auto_mode.new(pool, kind)
+        return None if fee is None else together(volumes, fee)
+
+    def _volumes(self, machine: Machine) -> Extra:
+        """Give what goes with a machine's own volumes."""
         if machine.pool not in self.pools:
             return Extra(uncounted=UNKNOWN_DISK)
         own = self.own.get(machine.name)
         return Extra() if own is None else Extra(disk=own.goes)
 
-    def new(self, pool: str, kind: MachineType) -> Extra:
-        """Give what a new machine of a type would cost in a pool at most."""
-        return Extra(disk=self.pools[pool]) if pool in self.pools else Extra(uncounted=UNKNOWN_DISK)
-
 
 class AwsExtras:
     """Reads what EKS machines cost besides their price."""
 
-    def __init__(self, cli: AwsCli, prices: DiskPrices) -> None:
-        """Read the machines through cli, their volumes priced with prices."""
+    def __init__(self, cli: AwsCli, prices: DiskPrices, fees: AwsFees) -> None:
+        """Read the machines through cli, their volumes and fees priced with prices and fees."""
         self._cli = cli
         self._prices = prices
+        self._fees = fees
 
     def read(
         self, cluster: ClusterId, source: ClusterRead, state: ClusterState, types: Mapping[str, MachineType]
@@ -71,7 +108,8 @@ class AwsExtras:
         for machine in machines:
             if machine.name in own:
                 pools[machine.pool] = max(pools.get(machine.pool, 0.0), own[machine.name].cost)
-        return EksExtras((*notes, *unpriced), own, pools)
+        auto_mode, unpaid = self._auto_mode(cluster.region, source, machines)
+        return EksExtras((*notes, *unpriced, *unpaid), auto_mode, own, pools)
 
     def _volumes(
         self, region: str, source: ClusterRead, machines: Sequence[Machine]
@@ -115,6 +153,17 @@ class AwsExtras:
                 continue
             own[name] = OwnVolumes(sum(costs), sum(cost for cost, volume in zip(costs, found) if goes(volume)))
         return own, sorted(reasons)
+
+    def _auto_mode(self, region: str, source: ClusterRead, machines: Sequence[Machine]) -> Tuple[AutoMode, List[str]]:
+        """Give what EKS Auto Mode charges for machines, and say why its fees aren't known, when they aren't."""
+        pools = frozenset(each.pool for each in machines if each.labels.get(COMPUTE_TYPE_LABEL) == AUTO_MODE)
+        vcpus = vcpus_of(source)
+        if not pools:
+            return AutoMode(pools, {}, vcpus), []
+        try:
+            return AutoMode(pools, self._fees.auto_mode(region), vcpus), []
+        except AssessmentError as error:
+            return AutoMode(pools, {}, vcpus), [f"EKS Auto Mode fees not known: {error}"]
 
 
 def every(

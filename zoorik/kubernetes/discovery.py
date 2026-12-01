@@ -105,7 +105,7 @@ class AksDirect:
         """Write the cluster's kubeconfig, then read the cluster with kubectl."""
         path = self.cli.write_kubeconfig(self.record)
         snapshot = self.readers.direct(Kubeconfig(path, self.record.entra_id)).read(window)
-        return ClusterRead(snapshot, {})
+        return ClusterRead(snapshot, {}, self.record.automatic)
 
 
 @dataclass(frozen=True)
@@ -122,7 +122,7 @@ class AksInvoke:
 
     def read(self, window: SampleWindow) -> ClusterRead:
         """Read the cluster through command invoke."""
-        return ClusterRead(self.readers.invoke(self.record).read(window), {})
+        return ClusterRead(self.readers.invoke(self.record).read(window), {}, self.record.automatic)
 
 
 class AksSource:

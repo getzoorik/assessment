@@ -25,6 +25,9 @@ from zoorik.errors import (
 from zoorik.format import count
 from zoorik.system.memo import Memo
 
+# A subscription that never turned any plan of Defender for Cloud on.
+NOT_REGISTERED = Reason(r"subscription not registered", CommandFailed, "not registered")
+
 # Rows are tried in order and the first match wins, so the specific rows come before the general ones. Throttling
 # comes first: a throttled call is tried again whatever else its error says.
 AZURE_REASONS = (
@@ -36,6 +39,7 @@ AZURE_REASONS = (
         AccessDenied,
         "no permission to use Run Command (Microsoft.Compute/virtualMachines/runCommand/action)",
     ),
+    NOT_REGISTERED,
     Reason(r"failed to connect to msi", NotSignedIn, "Cloud Shell sign-in issue; run az login, then run this again"),
     Reason(r"aadsts", NotSignedIn, "Entra ID sign-in failed; run az login, then run this again"),
     Reason(r"please run 'az login'", NotSignedIn, "not signed in to Azure; run az login"),
@@ -77,6 +81,12 @@ GRAPH_URL = "/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01
 GRAPH_BATCH = 1000
 SKUS_API = "2021-07-01"
 METRICS_API = "2023-10-01"
+PLANS_API = "2024-01-01"
+# A plan of Defender for Cloud that is on, and the time its trial has left when there is none.
+PLAN_ON = "Standard"
+NO_TRIAL = "PT0S"
+# The SKU of a cluster of AKS Automatic.
+AUTOMATIC = "Automatic"
 # Run Command's answer marks where the script's output starts and where its errors start.
 STDOUT_MARK = "[stdout]"
 STDERR_MARK = "[stderr]"
@@ -190,6 +200,8 @@ class AksCluster:
     access: Optional[AccessProfile]
     # aadProfile is set, so users sign in through Entra ID.
     entra_id: bool
+    # It is sold as AKS Automatic, which charges for each vCPU of its machines too.
+    automatic: bool
 
 
 @dataclass(frozen=True)
@@ -404,6 +416,7 @@ class AzureCli:
         self._started = started
         self._skus: Memo[Tuple[str, str], RegionSkus] = Memo(self._read_skus)
         self._os_disks: Memo[Tuple[str, ...], Mapping[str, OsDisk]] = Memo(self._read_os_disks)
+        self._containers_plans: Memo[str, bool] = Memo(self._read_containers_plan)
 
     def scope(self) -> AzureScope:
         """Read the signed-in directory and its subscriptions; those of other directories are named.
@@ -528,6 +541,19 @@ class AzureCli:
         rows = listed(self._graph(OS_DISK_QUERY, subscriptions), _os_disk).read
         return {machine: disk for machine, disk in rows if disk is not None}
 
+    def containers_plan(self, subscription: str) -> bool:
+        """Tell whether a subscription pays for Defender for Containers: its plan is on and its trial is over."""
+        return self._containers_plans.get(subscription)
+
+    def _read_containers_plan(self, subscription: str) -> bool:
+        """Read the subscription's plan, which one that never turned a plan on doesn't have."""
+        url = f"/subscriptions/{subscription}/providers/Microsoft.Security/pricings/Containers?api-version={PLANS_API}"
+        answer = self._cli.read_unless(["az", "rest", "--method", "get", "--url", url], NOT_REGISTERED)
+        if answer is None:
+            return False
+        plan = Record(answer, "Microsoft.Security/pricings").record("properties")
+        return plan.text("pricingTier") == PLAN_ON and plan.text("freeTrialRemainingTime") == NO_TRIAL
+
     def run_shell_script(self, vm: str, script: str) -> str:
         """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""
         self._started.run_command(vm)
@@ -646,6 +672,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
     """Read one record of az aks list."""
     access = record.optional_record("apiServerAccessProfile")
     state = record.optional_record("powerState")
+    sku = record.optional_record("sku")
     return AksCluster(
         subscription=subscription,
         name=record.text("name"),
@@ -654,6 +681,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         power=None if state is None else state.optional_text("code"),
         access=None if access is None else _access(access),
         entra_id=record.optional_record("aadProfile") is not None,
+        automatic=sku is not None and sku.optional_text("name") == AUTOMATIC,
     )
 
 

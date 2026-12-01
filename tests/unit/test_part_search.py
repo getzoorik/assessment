@@ -835,7 +835,7 @@ class CoverTest(unittest.TestCase):
 
 
 class CostTest(unittest.TestCase):
-    """A machine's own disk is in its cost, and a cost that has no price may not grow."""
+    """A machine's own disk and its fees are in its cost, and a cost that has no price may not grow."""
 
     def test_a_new_machines_disk_counts_against_it(self) -> None:
         """Two machines of 16 cores at $0.92 hold eight pods of 3.5: eight of 4 cores at $0.208 cost 1,214.72.
@@ -852,6 +852,19 @@ class CostTest(unittest.TestCase):
                 before = state([pool()], machines, pods)
                 after = moved_to(before, offer("Standard_D4as_v5", 0.208, 4, rate=rates[1]))
                 self.assertEqual((month(before), month(after)), expected)
+
+    def test_a_new_machines_fee_counts_against_it(self) -> None:
+        """Two machines of 4 vCPUs at $0.23, each with a pod of 3 cores, and $0.00941 an hour on each vCPU.
+
+        Each is 730 x (0.23 + 4 x 0.00941) = $195.38, both $390.75. One of 8 vCPUs at $0.46 is 730 x 0.53528 = $390.75
+        too, so nothing moves; at $0.45, 730 x 0.52528 = $383.45. One of 16 at $0.45 is 730 x 0.60056 = $438.41.
+        """
+        machines = [machine(f"m{n}", rate=Rate(0.23, 4 * 0.00941)) for n in (0, 1)]
+        before = state([pool()], machines, one_each(2))
+        for hourly, vcpus, expected in ((0.46, 8, 391), (0.45, 8, 383), (0.45, 16, 391)):
+            with self.subTest(hourly, vcpus=vcpus):
+                after = moved_to(before, offer(D8S, hourly, vcpus, 64, rate=Rate(hourly, vcpus * 0.00941)))
+                self.assertEqual((month(before), month(after)), (391, expected))
 
     def test_a_cost_that_has_no_price_may_not_grow(self) -> None:
         """Two machines of 4 vCPUs at $0.30 ($438) with a fee on vCPUs that isn't counted, each with a pod of 3 cores.

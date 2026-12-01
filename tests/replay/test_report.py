@@ -192,12 +192,12 @@ class NotInTheSavingTest(unittest.TestCase):
     def test_unread_autoscalers_and_machines_with_no_spot_price_are_named_with_why(self) -> None:
         """Fewer copies weren't counted, as no autoscaler could be read, and apps' 3 machines have no spot price.
 
-        The machines' disks couldn't be read either, so the row gives three reasons.
+        Neither the machines' disks nor Defender for Containers' plan could be read, so the row gives four reasons.
         """
         cluster = clusters_of("aks-quiet-hours-not-counted").clusters[0]
         self.assertEqual(
             cluster_issues(cluster),
-            "machine disks not readable: access denied; "
+            "machine disks not readable: access denied; Defender for Containers fee not known: access denied; "
             "fewer copies at quiet times not counted: cannot list horizontalpodautoscalers.autoscaling: "
             f"{ACCESS_DENIED}; 3 machines not on spot at quiet times: no spot price for Standard_D4s_v5 in westeurope",
         )

@@ -47,6 +47,8 @@ class ClusterRead:
     # The region's EC2 instances by id, or why they couldn't be read; read only when an EKS node's labels leave out its
     # pool or how it is bought.
     instances: Union[Mapping[str, Ec2Instance], str]
+    # Each vCPU of its machines has a fee that has no price here.
+    vcpu_fee: bool = False
 
 
 @dataclass(frozen=True)

@@ -15,7 +15,8 @@
      "region": "westeurope"
     },
     "cost_notes": [
-     "machine disks not readable: access denied"
+     "machine disks not readable: access denied",
+     "Defender for Containers fee not known: access denied"
     ],
     "fewer_copies": "cannot list horizontalpodautoscalers.autoscaling: access denied (it needs cluster-wide read access; see github.com/getzoorik/assessment#access-it-needs)",
     "gpu_machines": 0,

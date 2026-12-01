@@ -46,6 +46,7 @@ from zoorik.kubernetes.discovery import INVOKE_OFF, NO_INVOKE, NO_NAME, PRIVATE_
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
+from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
 from zoorik.system.process import Completed
 
@@ -76,11 +77,11 @@ def run(scenario: KubernetesScenario) -> Outcome:
         readers = Readers(lambda config: DirectKubeApi(host, config), lambda cluster: InvokeKubeApi(azure, cluster))
         clouds: List[ClusterCloud] = []
         if scenario.azure is not None:
-            prices = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http))
-            clouds.append(azure_clusters(azure, scenario.azure, prices, readers, scenario.no_invoke))
+            azure_prices = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http), AzureFees(http))
+            clouds.append(azure_clusters(azure, scenario.azure, azure_prices, readers, scenario.no_invoke))
         if scenario.aws is not None:
-            prices = PriceLists(AwsMachinePrices(aws, fake.clock), AwsEbsPrices(aws))
-            clouds.append(aws_clusters(aws, scenario.aws, prices, readers))
+            aws_prices = PriceLists(AwsMachinePrices(aws, fake.clock), AwsEbsPrices(aws), AwsFees(aws))
+            clouds.append(aws_clusters(aws, scenario.aws, aws_prices, readers))
         result = KubernetesAssessment(clouds, WINDOW, fake.console.part(PART)).run()
     document: Dict[str, object] = {
         "console": fake.console.lines.get(PART, []),
@@ -164,14 +165,17 @@ class WorkedFigureTest(unittest.TestCase):
         """node-one's two bare pods keep it, $166, until step 5 moves all its pods to an F4s v2, $144: $312 to $290.
 
         node-two keeps its D4s v5, $146 as its disk isn't known, for db-0, whose required affinity no pod in its
-        namespace meets. Each pod of node-one asks little, so the F4s v2 holds them.
+        namespace meets. Each pod of node-one asks little, so the F4s v2 holds them. It has 4 vCPUs as the D4s v5 does,
+        so a cluster of AKS Automatic, whose fee on each has no price here, may move to it too.
         """
-        for name in ("aks-private", "aks-authorized-ranges"):
+        disks = "machine disks not known for 1 machine"
+        notes = {"aks-private": (disks,), "aks-authorized-ranges": (disks, "AKS Automatic's fee isn't counted")}
+        for name, named in notes.items():
             with self.subTest(name):
                 cluster = only_cluster(name)
                 figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
                 self.assertEqual(figures, [("Pods that nothing recreates", 312, 290)])
-                self.assertEqual(cluster.cost_notes, ("machine disks not known for 1 machine",))
+                self.assertEqual(cluster.cost_notes, named)
                 lines = [(line.pool, line.machine_type, line.today, line.after) for line in cluster.lines]
                 self.assertEqual(
                     lines, [("system", "Standard_D4s_v5", 2, 1), ("one big pool", "Standard_F4s_v2", 0, 1)]
@@ -222,6 +226,8 @@ class QuietHoursTest(unittest.TestCase):
         self.assertEqual([(step.name, step.saving) for step in cluster.steps[6:]], [(FEWER, 0), ("Spot", 0)])
         self.assertEqual(cluster.fewer_copies, f"cannot list horizontalpodautoscalers.autoscaling: {ACCESS_DENIED}")
         self.assertEqual(cluster.apps, ())
+        refused = ("machine disks not readable: access denied", "Defender for Containers fee not known: access denied")
+        self.assertEqual(cluster.cost_notes, refused)
         apps = cluster.lines[0]
         self.assertEqual(
             (apps.pool, apps.quiet, apps.spot, apps.spot_note),
@@ -290,10 +296,13 @@ class VolumesNotReadTest(unittest.TestCase):
     """The cluster with disks, read with kubectl, with its volumes refused."""
 
     def test_the_pods_with_volume_claims_stay_and_the_others_join_them(self) -> None:
-        """The web pods join the db pods, so two of four machines at $166 go: $664 to $332, and the reason is named."""
+        """The web pods join the db pods, so two of four machines go, and the reason is named.
+
+        A machine is $202.50 with its disk and what Defender for Containers charges for its vCPUs: $810 to $405.
+        """
         cluster = only_cluster("aks-volumes-not-read")
         figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
-        self.assertEqual(figures, [("Spare machines", 664, 332)])
+        self.assertEqual(figures, [("Spare machines", 810, 405)])
         self.assertEqual(cluster.volumes, f"cannot list persistentvolumes: {ACCESS_DENIED}")
 
     def test_an_unbound_claim_on_one_machine_leaves_step_4_its_attach_limits(self) -> None:
@@ -398,6 +407,18 @@ class ReadMethodTest(unittest.TestCase):
             },
         )
         self.assertEqual([(scope.name, scope.reason) for scope in result.unread], [("us-east-1", "access denied")])
+
+
+class AutoModeTest(unittest.TestCase):
+    """A cluster whose machines EKS Auto Mode runs, which EC2's lists leave out."""
+
+    def test_its_machines_cost_its_fee_too_on_spot_too_and_go_from_331_to_166_to_85_to_63(self) -> None:
+        """An m6i.xlarge is $165.60 with its fee and its root volume, and an m6i.large $85.30, on spot $41.50."""
+        cluster = only_cluster("eks-auto-mode")
+        figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
+        expected = [("Spare machines", 331, 166), ("Cheaper machine types", 166, 85), ("Spot", 85, 63)]
+        self.assertEqual(figures, expected)
+        self.assertEqual(cluster.cost_notes, ())
 
 
 class NodeKindsTest(unittest.TestCase):

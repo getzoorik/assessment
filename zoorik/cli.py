@@ -36,6 +36,7 @@ from zoorik.kubernetes.model import ClusterResult, KubernetesResult, LineResult
 from zoorik.output import report_folder, write_report
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
+from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.http import UrllibHttpClient
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
 from zoorik.report.closing import CloudUnread
@@ -286,15 +287,15 @@ def run_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -> 
     cluster_clouds: List[ClusterCloud] = []
     disk_clouds: List[DiskCloud] = []
     if isinstance(clouds.azure_scope, AzureScope):
-        directory = clouds.azure_scope
-        prices = PriceLists(AzureMachinePrices(runtime.http), AzureDiskPrices(runtime.http))
-        cluster_clouds.append(azure_clusters(clouds.azure, directory, prices, readers, chosen.no_invoke))
-        disk_clouds.append(azure_disks(clouds.azure, directory, prices.disks))
+        directory, http = clouds.azure_scope, runtime.http
+        azure = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http), AzureFees(http))
+        cluster_clouds.append(azure_clusters(clouds.azure, directory, azure, readers, chosen.no_invoke))
+        disk_clouds.append(azure_disks(clouds.azure, directory, azure.disks))
     if isinstance(clouds.aws_scope, AwsScope):
-        account = clouds.aws_scope
-        prices = PriceLists(AwsMachinePrices(clouds.aws, runtime.clock), AwsEbsPrices(clouds.aws))
-        cluster_clouds.append(aws_clusters(clouds.aws, account, prices, readers))
-        disk_clouds.append(aws_disks(clouds.aws, account, prices.disks, runtime.clock))
+        account, cli = clouds.aws_scope, clouds.aws
+        aws = PriceLists(AwsMachinePrices(cli, runtime.clock), AwsEbsPrices(cli), AwsFees(cli))
+        cluster_clouds.append(aws_clusters(cli, account, aws, readers))
+        disk_clouds.append(aws_disks(cli, account, aws.disks, runtime.clock))
     console = runtime.console
     window = SampleWindow(chosen.sample_minutes)
     kubernetes = KubernetesAssessment(cluster_clouds, window, console.part(KUBERNETES))

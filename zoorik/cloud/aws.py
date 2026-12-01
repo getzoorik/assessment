@@ -68,6 +68,8 @@ ACCOUNT_REGION = "us-east-1"
 PRICE_LIST_REGION = "us-east-1"
 # The Price List's code for EC2, whose products are its machines and its volumes.
 EC2_PRICES = "AmazonEC2"
+# The Price List's code for EKS, whose products are what its clusters pay.
+EKS_PRICES = "AmazonEKS"
 # A region's whole price list, and its whole list of instance types, take minutes to page through.
 PRICE_LIST_TIMEOUT = 300.0
 INSTANCE_TYPES_TIMEOUT = 300.0

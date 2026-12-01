@@ -15,7 +15,8 @@
      "region": "westeurope"
     },
     "cost_notes": [
-     "machine disks not known for 1 machine"
+     "machine disks not known for 1 machine",
+     "AKS Automatic's fee isn't counted"
     ],
     "fewer_copies": null,
     "gpu_machines": 0,

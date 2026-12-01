@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from datetime import datetime, timezone
 from typing import Dict, FrozenSet, List, Optional, Tuple, Type
 
@@ -298,6 +299,7 @@ class ClusterTest(CloudTestCase):
                     power="Running",
                     access=AccessProfile(private_cluster=True, authorized_ip_ranges=None, run_command_disabled=False),
                     entra_id=True,
+                    automatic=False,
                 )
             ],
         )
@@ -319,6 +321,12 @@ class ClusterTest(CloudTestCase):
         """aadProfile, null without Entra ID integration, reads as no Entra ID."""
         self.assertFalse(self.read(cluster(aadProfile=None))[0].entra_id)
         self.assertFalse(self.read(without(cluster(), "aadProfile"))[0].entra_id)
+
+    def test_a_cluster_of_aks_automatic_is_known_by_its_sku(self) -> None:
+        """The SKU's name says so; a cluster is none when it is of the Base SKU, or Azure gives no SKU or no name."""
+        skus = [{"name": "Automatic", "tier": "Standard"}, {"name": "Base", "tier": "Free"}, {"name": None}, {}, None]
+        records = [*(cluster(sku=sku) for sku in skus), cluster()]
+        self.assertEqual([each.automatic for each in self.read(*records)], [True, False, False, False, False, False])
 
     def test_a_cluster_is_read_whatever_its_pools_hold(self) -> None:
         """Node auto-provisioning's pool has no size, count or max pods, a pool needs only a name, and none may be."""
@@ -605,6 +613,49 @@ class ResourceGraphTest(CloudTestCase):
             cli.managed_groups(["sub-one"]),
             [ManagedGroup("sub-one", "group-nodes", "/subscriptions/sub-one/clusters/one")],
         )
+
+
+class ContainersPlanTest(CloudTestCase):
+    """A subscription's plan of Defender for Containers."""
+
+    URL = "/subscriptions/sub-one/providers/Microsoft.Security/pricings/Containers?api-version=2024-01-01"
+    ARGV = az("rest", "--method", "get", "--url", URL)
+
+    def plan(self, call: Call) -> bool:
+        """Read the plan of sub-one twice, through one call."""
+        host, runner = self.host([call])
+        cli = AzureCli(host, StartedCommands())
+        found = [cli.containers_plan("sub-one") for _ in range(2)]
+        self.assertEqual((found[0], len(runner.runs)), (found[1], 1))
+        return found[0]
+
+    def test_only_a_plan_that_is_on_with_no_trial_left_is_paid(self) -> None:
+        """A trial has days left at first and PT0S from then on; a plan that is off has it whole."""
+        plans = {("Standard", "PT0S"): True, ("Standard", "P26DT17H24M"): False, ("Free", "PT0S"): False}
+        for (tier, trial), paid in plans.items():
+            with self.subTest(tier, trial=trial):
+                properties = {"pricingTier": tier, "subPlan": None, "freeTrialRemainingTime": trial}
+                self.assertEqual(self.plan(answer(self.ARGV, {"properties": properties})), paid)
+
+    def test_a_subscription_that_never_turned_a_plan_on_pays_none(self) -> None:
+        """Defender for Cloud answers that it isn't registered, as a failure."""
+        error = 'ERROR: Not Found({"error":{"code":"Subscription Not Registered","message":"Please register to it"}})'
+        self.assertFalse(self.plan(failing(self.ARGV, error)))
+
+    def test_a_plan_that_can_not_be_read_is_not_taken_as_off(self) -> None:
+        """A refused read, an answer with no tier, and a plan that is on and doesn't say what is left of its trial."""
+        answers = {
+            "access denied": failing(self.ARGV, "ERROR: Forbidden({})"),
+            "unexpected answer: Microsoft.Security/pricings.properties.pricingTier is missing": answer(
+                self.ARGV, {"properties": {}}
+            ),
+            "unexpected answer: Microsoft.Security/pricings.properties.freeTrialRemainingTime is missing": answer(
+                self.ARGV, {"properties": {"pricingTier": "Standard"}}
+            ),
+        }
+        for reason, each in answers.items():
+            with self.subTest(reason), self.assertRaisesRegex(AssessmentError, f"^{re.escape(reason)}$"):
+                self.plan(each)
 
 
 class RunCommandTest(CloudTestCase):

@@ -1,4 +1,4 @@
-"""What an EKS machine costs besides its price: its own volumes, at US East's list prices worked out by hand."""
+"""What an EKS machine costs besides its price, at list prices worked out by hand."""
 
 import unittest
 from dataclasses import replace
@@ -15,13 +15,14 @@ from zoorik.errors import AccessDenied, AssessmentError, CommandFailed, PriceNot
 from zoorik.kubectl.api import Storage
 from zoorik.kubectl.objects import Node, PersistentVolume
 from zoorik.kubernetes.assessment import rated
-from zoorik.kubernetes.aws_extras import AwsExtras, EksExtras
+from zoorik.kubernetes.aws_extras import AutoMode, AwsExtras, EksExtras
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
 from zoorik.kubernetes.model import ClusterId, ClusterRead, Machine
 from zoorik.kubernetes.steps import Pipeline
 from zoorik.kubernetes.steps.packed import SpareMachines
 from zoorik.pricing.disks import DiskSpec
+from zoorik.pricing.fees import AwsFees
 from zoorik.pricing.machines import Capacity
 
 REGION = "us-east-1"
@@ -31,6 +32,7 @@ TYPE = "m5.xlarge"
 NEW = kind("m6i.xlarge")
 GONE = CommandFailed("a machine or a volume no longer exists")
 DENIED = AccessDenied("access denied")
+AUTO_FEES = {TYPE: 0.02568, "m6i.xlarge": 0.02304}
 
 
 class Prices:
@@ -104,10 +106,20 @@ def source(machines: Sequence[Node], storage: Optional[Storage] = None) -> Clust
     return ClusterRead(snapshot(machines, pods, storage=storage or claimed()), {})
 
 
+def fees_of(found: Union[Mapping[str, float], AssessmentError]) -> mock.Mock:
+    """Make a price list of EKS Auto Mode's fees by machine type, or why it can't be read."""
+    fees: mock.Mock = mock.create_autospec(AwsFees, instance=True)
+    fees.auto_mode.side_effect = found if isinstance(found, AssessmentError) else [found]
+    return fees
+
+
 def read(cli: mock.Mock, machines: Sequence[Node], storage: Optional[Storage] = None) -> EksExtras:
     """Read what a cluster's machines cost besides their price, through cli."""
-    found = source(machines, storage)
-    return AwsExtras(cli, Prices()).read(CLUSTER, found, collect(CLUSTER, found).state, {})
+    found, fees = source(machines, storage), fees_of(DENIED)
+    extras = AwsExtras(cli, Prices(), fees).read(CLUSTER, found, collect(CLUSTER, found).state, {})
+    # Only a cluster with a machine that EKS Auto Mode runs has its fees read.
+    fees.auto_mode.assert_not_called()
+    return extras
 
 
 def machines_of(machines: Sequence[Node]) -> Sequence[Machine]:
@@ -243,9 +255,49 @@ class UnknownTest(unittest.TestCase):
         """A node that doesn't say how it is bought has no price, so its volumes don't count."""
         cli = made_cli()
         unpriced = [node("eks-1", karpenter("burst", None), provider(1))]
-        self.assertEqual(read(cli, unpriced), EksExtras((), {}, {}))
+        self.assertEqual(read(cli, unpriced), EksExtras((), AutoMode(frozenset(), {}, {"eks-1": 4}), {}, {}))
         cli.instances.assert_not_called()
         cli.volumes.assert_not_called()
+
+
+class AutoModeTest(unittest.TestCase):
+    """EKS Auto Mode's fee by machine type, with a root of 100 GiB gp2, $10, on each machine."""
+
+    def nodes(self) -> List[Node]:
+        """Make a machine of a managed node group, and one of NodePool burst that EKS Auto Mode runs."""
+        labels = {**karpenter("burst", "on-demand"), "eks.amazonaws.com/compute-type": "auto"}
+        return [nodes(1)[0], node("eks-2", labels, provider(2))]
+
+    def read(self, fees: Union[Mapping[str, float], AssessmentError]) -> EksExtras:
+        """Read what the two machines cost besides their price."""
+        found = source(self.nodes())
+        extras = AwsExtras(made_cli(), Prices(), fees_of(fees))
+        return extras.read(CLUSTER, found, collect(CLUSTER, found).state, {})
+
+    def test_a_machine_it_runs_has_its_types_fee_and_so_has_a_new_one_of_its_pool(self) -> None:
+        """$0.02568 an hour on the m5.xlarge it runs, $0.02304 on a new m6i.xlarge there, and none in the node group."""
+        found = self.read(AUTO_FEES)
+        self.assertEqual(today(found, self.nodes()), [Extra(10.0), Extra(10.0, 0.02568)])
+        self.assertEqual((found.new(APPS, NEW), found.new(BURST, NEW)), (Extra(10.0), Extra(10.0, 0.02304)))
+        self.assertEqual(found.notes, ())
+
+    def test_a_type_it_has_no_fee_for_is_not_one_it_runs(self) -> None:
+        """So none is made in its pool, and the node group may have one."""
+        found = self.read(AUTO_FEES)
+        other = kind("m5zn.xlarge")
+        self.assertEqual((found.new(APPS, other), found.new(BURST, other)), (Extra(10.0), None))
+
+    def test_a_machine_whose_type_has_no_fee_has_its_vcpus_uncounted(self) -> None:
+        """Its 4, so one that a step removed comes back only where others of its vCPUs went."""
+        found = self.read({"m6i.xlarge": 0.02304})
+        self.assertEqual(today(found, self.nodes()), [Extra(10.0), Extra(10.0, uncounted=(0, 4))])
+
+    def test_fees_that_can_not_be_read_keep_the_types_of_its_machines_and_are_named(self) -> None:
+        """Its machine's fee counts $0 and its 4 vCPUs are uncounted; its pool gets no type, and the node group may."""
+        found = self.read(DENIED)
+        self.assertEqual(today(found, self.nodes()), [Extra(10.0), Extra(10.0, uncounted=(0, 4))])
+        self.assertEqual((found.new(APPS, NEW), found.new(BURST, NEW)), (Extra(10.0), None))
+        self.assertEqual(found.notes, ("EKS Auto Mode fees not known: access denied",))
 
 
 class StepTest(unittest.TestCase):
@@ -256,7 +308,7 @@ class StepTest(unittest.TestCase):
         roots = [volume(f"vol-{n}", n, own=own) for n in (1, 2)]
         found = source(nodes())
         before = collect(CLUSTER, found).state
-        extras = AwsExtras(made_cli(volumes=roots), Prices()).read(CLUSTER, found, before, {})
+        extras = AwsExtras(made_cli(volumes=roots), Prices(), fees_of(DENIED)).read(CLUSTER, found, before, {})
         prices: Dict[str, float] = {"regular": 0.096, "spot": 0.04}
         keys = {(AWS, REGION, TYPE, Capacity(capacity)): price for capacity, price in prices.items()}
         _, (step,) = Pipeline([SpareMachines()]).run(rated(CLUSTER, before, keys, extras))

@@ -10,7 +10,7 @@ whose cheaper machine types or fewer copies can't be counted are named with the 
 
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope
@@ -51,6 +51,7 @@ from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot
 from zoorik.pricing.disks import DiskPrices
+from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import Capacity, MachinePrices
 from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.workers import parallel
@@ -67,13 +68,16 @@ RegionKey = Tuple[str, str, str]
 # Each region's machine types, or why they couldn't be read.
 TypeLists = Mapping[RegionKey, Union[Mapping[str, MachineType], AssessmentError]]
 
+Fees = TypeVar("Fees", AzureFees, AwsFees)
+
 
 @dataclass(frozen=True)
-class PriceLists:
-    """A cloud's list prices: its machines' and its disks'."""
+class PriceLists(Generic[Fees]):
+    """A cloud's list prices: its machines', its disks' and those of the fees a machine pays."""
 
     machines: MachinePrices
     disks: DiskPrices
+    fees: Fees
 
 
 @dataclass(frozen=True)
@@ -88,7 +92,7 @@ class ClusterCloud:
 
 
 def azure_clusters(
-    cli: AzureCli, scope: AzureScope, prices: PriceLists, readers: Readers, no_invoke: bool
+    cli: AzureCli, scope: AzureScope, prices: PriceLists[AzureFees], readers: Readers, no_invoke: bool
 ) -> ClusterCloud:
     """Read the AKS clusters of scope's subscriptions through cli and readers, priced with prices."""
     return ClusterCloud(
@@ -96,15 +100,14 @@ def azure_clusters(
         AksSource(cli, scope, readers, no_invoke),
         prices.machines,
         AzureCatalogue(cli),
-        AzureExtras(cli, [each.id for each in scope.subscriptions], prices.disks),
+        AzureExtras(cli, [each.id for each in scope.subscriptions], prices.disks, prices.fees),
     )
 
 
-def aws_clusters(cli: AwsCli, scope: AwsScope, prices: PriceLists, readers: Readers) -> ClusterCloud:
+def aws_clusters(cli: AwsCli, scope: AwsScope, prices: PriceLists[AwsFees], readers: Readers) -> ClusterCloud:
     """Read the EKS clusters of scope's regions through cli and readers, priced with prices."""
-    return ClusterCloud(
-        AWS, EksSource(cli, scope, readers), prices.machines, AwsCatalogue(cli), AwsExtras(cli, prices.disks)
-    )
+    extras = AwsExtras(cli, prices.disks, prices.fees)
+    return ClusterCloud(AWS, EksSource(cli, scope, readers), prices.machines, AwsCatalogue(cli), extras)
 
 
 @dataclass(frozen=True)
@@ -333,7 +336,7 @@ def rate(key: PriceKey, prices: Mapping[PriceKey, Price], extra: Extra) -> Union
         return price
     spot = prices[(cloud, region, machine_type, Capacity.SPOT)]
     at_spot = None if capacity is Capacity.SPOT or isinstance(spot, str) else spot
-    return Rate(price, disk=extra.disk, spot=at_spot, uncounted=extra.uncounted)
+    return Rate(price, extra.fee, extra.disk, at_spot, extra.uncounted)
 
 
 def offers_of(
