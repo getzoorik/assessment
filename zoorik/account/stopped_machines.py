@@ -14,7 +14,10 @@ from zoorik.pricing.machines import HOURS_PER_MONTH
 from zoorik.savings import Item, Kind, Saving, counted
 
 ROW = "Stopped VMs still billed"
-TODO = "Deallocate them (az vm deallocate, or Stop in the portal): shutting down from inside keeps the bill."
+TODO = (
+    "Deallocate them (Stop in the portal, az vm deallocate, or az vmss deallocate for a scale set's): shutting down "
+    "from inside keeps the bill."
+)
 WHAT = "stopped VM"
 
 
