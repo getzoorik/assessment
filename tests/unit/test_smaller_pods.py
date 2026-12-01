@@ -80,6 +80,15 @@ class HeldTest(unittest.TestCase):
         after = resized(pods, peaks(pods, 1500, 64 * MEBIBYTE))
         self.assertEqual(after.pods, tuple(replace(pod, held=True) for pod in pods))
 
+    def test_a_machine_that_is_over_full_today_holds_no_workload_that_takes_no_more_of_it(self) -> None:
+        """Web's two ask 4400m of 4000m. A peak of 1900m asks 2090m each, 4180m: still too much, but less than today.
+
+        Their memory goes up, from 16 MiB to 32, and m1 has room for it.
+        """
+        pods = [placed(api_pod(f"web-{n}", 2200, 16 * MEBIBYTE), "m1", workload=WEB) for n in (1, 2)]
+        after = resized(pods, peaks(pods, 1900, MEBIBYTE))
+        self.assertEqual([(each.request["cpu"], each.raised) for each in after.pods], [(2090, True)] * 2)
+
     def test_a_held_workload_can_leave_another_machine_short_which_holds_that_ones_workload(self) -> None:
         """a-1 and x-1 ask 3500m of m1's 4000m today, and a-2 and c-1 3500m of m2's.
 
@@ -142,6 +151,19 @@ class LimitRangeTest(unittest.TestCase):
         pods = [placed(api_pod("web-1", 1000), "m1", workload=WEB)]
         after = resized(pods, peak("web-1", "app", 100, 50 * MEBIBYTE), ranges)
         self.assertEqual(after.pods, tuple(pods))
+
+    def test_so_does_a_pod_the_max_or_the_ratio_would_refuse(self) -> None:
+        """Web-1 asks 1000m of at most 2000m. A peak of 1100m would ask 1210m, above a max of 1200m; of 1210m, it may.
+
+        A peak of 300m would ask 330m, and 2000m is more than 6 times that; at a ratio of 7 (2,310m) it may.
+        """
+        pod = with_containers("web-1", Container("app", {"cpu": 1000}, {"cpu": 2000}, ()))
+        cases = [(1100, 1200, 9, 1000), (1100, 1210, 9, 1210), (300, 2000, 6, 1000), (300, 2000, 7, 330)]
+        for use, most, ratio, expected in cases:
+            with self.subTest(use=use, most=most, ratio=ratio):
+                item = LimitItem("Pod", {}, {"cpu": most}, {"cpu": Fraction(ratio)})
+                after = resized([pod], peak("web-1", "app", use, MEBIBYTE), [LimitRange("shop", (item,))])
+                self.assertEqual(requests(after)["web-1"]["cpu"], expected)
 
 
 class PodShapesTest(unittest.TestCase):

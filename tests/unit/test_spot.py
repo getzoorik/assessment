@@ -149,6 +149,8 @@ class WorkedFigureTest(unittest.TestCase):
         before = state([pool()], machines, [])
         self.assertEqual(moved(before), ["m02"])
         self.assertEqual(moved(replace(before, phases=(Phase(108, (machines[0],), ()),))), ["m01"])
+        # 108 hours of the week at $0.35 are 37.80.
+        self.assertEqual(moved(replace(before, phases=(Phase(60, (machines[0],), ()),))), ["m02"])
 
     def test_a_machine_off_part_of_the_week_moves_with_what_it_costs_then(self) -> None:
         """Of five machines with a $10 disk, all off for 84 hours but for their disks: 5 x (73 + 10) = $415.

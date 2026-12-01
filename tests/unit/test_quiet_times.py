@@ -100,6 +100,10 @@ class FewerCopiesTest(unittest.TestCase):
         self.assertEqual((after.machines, after.pods), (today.machines, today.pods))
         self.assertEqual((quiet_copies(after), after.phases[0].hours), ((1, 2), 84))
         self.assertEqual(app_results(after), (AppResult("Deployment", NAMESPACE, "web", 4, 2),))
+        # An app that runs as many at all hours isn't one of them.
+        db = placed(api_pod("db-1", 100), "m1", workload=Workload("StatefulSet", NAMESPACE, "db"))
+        alike = FewerCopies(NOTHING).apply(replace(today, pods=(*today.pods, db)))
+        self.assertEqual(app_results(alike), app_results(after))
         (line,) = line_results(today, after)
         self.assertEqual((line.today, line.after, line.quiet, line.cost_today, line.cost_after), (2, 2, 1, 292, 219))
         self.assertEqual(COPIES_ROW, "fewer copies at quiet times")

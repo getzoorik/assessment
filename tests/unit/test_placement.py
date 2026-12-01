@@ -373,6 +373,25 @@ class SpreadTest(unittest.TestCase):
         made.place(placed(replace(other, name="web-2"), "m1"), machines[0])
         self.assertEqual(allowed(made, pod, machines), ["m1"])
 
+    def test_a_replica_on_a_machine_that_does_not_count_is_not_counted(self) -> None:
+        """Web-1 is on zone 1's m2, whose taint the next replica has to honor: both zones count 0, so either takes it.
+
+        Were web-1 counted, zone 1 would be at 1 + 1 - 0. It is placed before the counts are kept, and then another is.
+        """
+        zone = spread(ZONE_LABEL, node_taints_policy="Honor")
+        machines = [machine("m1", "zone-1"), machine("m2", "zone-1", taints=(taint("db"),)), machine("m3", "zone-2")]
+        made = board(machines, [web("web-1", "m2", zone)])
+        self.assertEqual(allowed(made, web("web-2", "m1", zone), machines), ["m1", "m3"])
+        made.place(web("web-3", "m2", zone), machines[1])
+        self.assertEqual(allowed(made, web("web-2", "m1", zone), machines), ["m1", "m3"])
+
+    def test_a_spread_that_is_only_wished_for_holds_no_pod(self) -> None:
+        """Web-1 is on m1 and none on m2: the next may join it where its spread is ScheduleAnyway."""
+        machines = [machine("m1"), machine("m2")]
+        soft = spread(HOSTNAME, when_unsatisfiable="ScheduleAnyway")
+        made = board(machines, [web("web-1", "m1", soft)])
+        self.assertEqual(allowed(made, web("web-2", "m1", soft), machines), ["m1", "m2"])
+
     def test_fewer_domains_than_min_domains_make_the_minimum_0(self) -> None:
         """Two zones hold a replica each; with minDomains 3 the global minimum is 0, so no zone takes a second."""
         machines = [machine("m1", "zone-1"), machine("m2", "zone-2")]
@@ -435,6 +454,8 @@ class PodAffinityTest(unittest.TestCase):
         self.assertEqual(allowed(board(machines), first, machines), ["m1", "m2"])
         stranger = placed(api_pod("app-1", affinity=(term(WEB),)), "m1")
         self.assertEqual(allowed(board(machines), stranger, machines), [])
+        # The next of the group goes where the first is.
+        self.assertEqual(allowed(board(machines, [replace(first, node="m2")]), first, machines), ["m2"])
 
     def test_a_pods_anti_affinity_keeps_it_from_the_pods_it_selects(self) -> None:
         """A pod that must not share a machine with web goes where web is not."""

@@ -194,6 +194,12 @@ class PodsTest(unittest.TestCase):
             self.assertIs(step_5(before), before)
         self.assertEqual(cpu(step_5(state([pool()], [machine("m1")], [pod]))), (110,))
 
+    def test_a_pod_that_keeps_its_machine_comes_down_when_something_recreates_it(self) -> None:
+        """Its local volume keeps it on m1, where its controller makes it again at 110m."""
+        (pod,) = step_1([started({"cpu": 400}, setup(500))], peak("app", 100)).pods
+        stays = state([pool()], [machine("m1")], [replace(pod, stays=LOCAL_VOLUME)])
+        self.assertEqual(cpu(step_5(stays)), (110,))
+
     def test_a_static_pod_and_one_the_platform_puts_back_stay(self) -> None:
         """The API refuses changes to a static pod's mirror, and the platform puts back a pod it reconciles."""
         static = started({"cpu": 100}, setup(500), controller=OwnerRef("Node", "m1"))
