@@ -7,17 +7,42 @@ parts.
 """
 
 from dataclasses import dataclass, replace
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
+from tests.replay.account import (
+    ACCOUNT_DISK_PRICES,
+    BATCH,
+    BATCH_VOLUME,
+    BUILD,
+    BUILD_DISK,
+    D4PS_ITEM,
+    D8AS_ITEM,
+    D8AS_SIZE,
+    D8S_ITEMS,
+    D8S_SIZE,
+    FREE_DISK,
+    FREE_VOLUME,
+    STOPPED,
+    aws_bill,
+    azure_account,
+    azure_bill,
+    ec2_list,
+    instance_use,
+    on_instance,
+    spot_group,
+    started,
+    vm_series,
+    vm_use,
+)
 from tests.replay.balancers import balancer_list, ingress_balancer, shared_reads
 from tests.replay.clusters import Cluster, direct_calls, top
 from tests.replay.disks import (
     AWS_KERNEL,
-    D8S,
+    AZURE_PRICES,
+    LINUX_DISKS,
     LINUX_VM,
     NITRO_TYPE,
     XEN_TYPE,
-    azure_inventory,
     cloudwatch,
     ebs_prices,
     graph_args,
@@ -28,12 +53,14 @@ from tests.replay.disks import (
     ssm_online,
     ssm_read,
     types_call,
-    vms_read,
     volume,
 )
 from tests.replay.kubernetes import (
     CLUSTER_FEES,
+    D4S_ITEMS,
     EC2_TYPES,
+    F4S_ITEMS,
+    MACHINE_PRICES,
     PRIVATE,
     VM_TYPES,
     aks_list,
@@ -42,11 +69,11 @@ from tests.replay.kubernetes import (
     aks_public,
     aks_record,
     aks_run_command_off,
-    containers,
     credentials,
     eks_node_kinds,
     instance_types,
     kubeconfig,
+    machine_prices,
     pool_vms,
     region_volumes,
 )
@@ -60,6 +87,7 @@ from tests.replay.scenarios import (
     SUB,
     TENANT,
     US,
+    Json,
     Scenario,
     aws_call,
     aws_failure,
@@ -86,10 +114,12 @@ REFUSED_GRAPH = (
 # The report name a run started at 09:30 on 5 January 2026 takes first.
 FIRST_NAME = "zoorik-assessment-20260105-0930.pdf"
 # An instance with a gp2 data volume of 500 GB, beside the EKS cluster's machines; it is in the disk part.
-DISK_INSTANCE = instance(7, "m6i.2xlarge", [("/dev/sdf", "vol-07")])
+DISK_INSTANCE = started(instance(7, "m6i.2xlarge", [("/dev/sdf", "vol-07")]))
 # The Ingresses of cluster-eks, with a load balancer each.
 INGRESSES = ("cart", "web")
-DISK_INSTANCE_VOLUMES = (root_volume(7), volume("vol-07", "gp2", 500, 1500))
+DISK_INSTANCE_VOLUMES = (on_instance(root_volume(7), 7, own=True), on_instance(volume("vol-07", "gp2", 500, 1500), 7))
+# What CloudWatch counts of a volume in its busiest minute.
+BUSY = (6000.0, 6000.0, 600e6, 300e6)
 
 
 @dataclass(frozen=True)
@@ -131,15 +161,15 @@ def disk_instance_reads() -> List[Call]:
     """Make the disk part's answers for DISK_INSTANCE after a yes: 100 GB used, so its pool goes on gp3.
 
     As the self-managed node's: two gp3 volumes of 58 GiB, 9.28 a month against the gp2's 50, a saving of 40.72.
-    The region's instances are answered with the EKS cluster's, since both parts take them from one read.
+    The region's instances are answered with the EKS cluster's, since every part takes them from one read.
     """
     printed = guest_output("V", [("vol-07", ["/data"])], {"/data": 100}, AWS_KERNEL)
+    roots: Dict[str, Sequence[float]] = {f"vol-root-{number:02}": () for number in range(1, 9)}
     return [
-        region_volumes(*DISK_INSTANCE_VOLUMES),
         types_call(),
         ssm_online(["i-07"]),
         *ssm_read("i-07", printed),
-        cloudwatch({"vol-07": (6000, 6000, 600e6, 300e6), **{f"vol-root-{number:02}": () for number in range(1, 9)}}),
+        cloudwatch({**roots, "vol-07": BUSY, "vol-root-09": BUSY}),
         *ebs_prices(),
     ]
 
@@ -161,22 +191,48 @@ def scenario(
     return Scenario(name, FACTS, frozenset(installed), tuple(calls), tuple(fetches), tuple(answers))
 
 
+def azure_reads(
+    calls: Sequence[Call], vms: Sequence[Json] = (), disks: Sequence[Json] = (), nodes: Sequence[str] = ()
+) -> List[Call]:
+    """Give the answers of a run signed in to Azure: calls, and those of the account part, each shared read once.
+
+    vms and disks are the subscription's, and nodes its clusters' machines. Its bill is empty.
+    """
+    shared = [*azure_account(vms, disks, nodes)]
+    return answered_once([*azure_signed_in(), *calls, azure_bill()], shared)
+
+
 def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> Estate:
-    """Make both clouds, read over the default window: two clusters and two VMs, a yes for each cloud's VMs.
+    """Make both clouds, read over the default window: two clusters, and VMs and disks; a yes for each cloud's VMs.
 
     Kubernetes: the public AKS cluster's $830 to $498, $432, $288, then $244, and the EKS cluster's $409 to $297, $34,
     then $33: $1,239 to $277, a saving of $707 from smaller pods, spare machines and one big pool, $66 from cheaper
     machine types, $144 from fewer copies at quiet times, $1 from machine disks on gp3 and $44 from spot. Disks: the
     Azure VM's $200 to $24 and the instance's $50 to $9, so $250 to $33, a saving of $217. Page 1: $1,489 to $310, a
-    saving of $1,179, 79% of the cost today. Manual steps: two machines never joined, 146 + 73 = $219, and the EKS
-    cluster's two Ingresses can share a load balancer, 730 x 0.0252 = 18.40 for the one that goes, $18: $237. Both parts
-    read the VMs, and the region's VM sizes, volumes, instance types and disk prices, once.
+    saving of $1,179, 79% of the cost today.
+
+    The manual steps:
+    - vm-build and i-09 aren't production and ran all of the window: vm-build, on the cheaper types below, 0.16 x (730 -
+      260.71) = 75.09, and i-09 0.20 x 469.29 = 93.86: $169.
+    - A 1-year commitment to vm-one saves (0.40 - 0.26) x 730 = 102.20, but today's reservation pays for half of it: 360
+      of 720 hours, so 51.10. To i-07 it saves (0.40 - 0.28) x 730 = 87.60: $139.
+    - The EKS cluster's two Ingresses can share a load balancer: 730 x 0.0252 = 18.40 for the one that goes, $18.
+    - Two machines never joined their clusters, 146 + 73 = $219.
+    - A P10 and a gp2 of 100 GB are attached to nothing, 20 + 10 = $30.
+    - vm-build's OS disk, a P15, does what a P10 does, 40 - 20 = 20, and i-09's root of 200 GB goes from gp2 to gp3,
+      200 x 0.02 = 4: $24. The OS disk on an E10 does 2 operations a second, 5.256 million a month at 0.002 for 10,000,
+      1.05: 40 - 10 - 1.05 is 28.95, 8.95 more than as a P10: $9.
+    - vm-stopped is shut down and still charged for, 0.20 x 730 = $146.
+    - vm-build needs 2 vCPUs x 30% more and 8 GiB x 30% more of its D8s v5's 8 and 32, which a D4s v5 has: 0.20 x 730 =
+      $146. Rebuilt for ARM on a D4ps v5 it saves 0.04 x 730 = $29 more.
     """
+    others = (BUILD, STOPPED)
     clusters_azure = aks_public(FIVE_MINUTES)
-    clusters_aws = eks_node_kinds(FIVE_MINUTES, [DISK_INSTANCE])
-    disks_azure = linux_vm()
+    clusters_aws = eks_node_kinds(FIVE_MINUTES, [DISK_INSTANCE, BATCH])
+    disks_azure = linux_vm(*(str(each["name"]) for each in others))
+    vms = {"vm-one": vm_series(90, 4), "vm-build": vm_series(20, 24), "vm-stopped": None}
+    quiet = {f"i-0{number}": None for number in (*range(1, 7), 8)}
     reads = [
-        *azure_signed_in(),
         *aws_signed_in(),
         *clusters_azure.calls,
         *clusters_aws.calls,
@@ -184,31 +240,58 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
         *shared_reads(INGRESSES),
         *disks_azure.calls,
         *disk_instance_reads(),
+        vm_use(vms),
+        *instance_use({**quiet, "i-07": 90.0, "i-09": 20.0}),
+        spot_group("workers-self"),
+        *aws_bill(
+            used=[(("EU-BoxUsage:m6i.2xlarge", "RunInstances"), "720", "Hrs", "259.2")],
+            disks=[(("EBS:VolumeUsage.gp2",), "1000", "GB-Month", "100")],
+        ),
     ]
-    types = [skus(*VM_TYPES, D8S), instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE)]
-    shared = [*types, *containers(), vms_read([LINUX_VM]), region_volumes(*DISK_INSTANCE_VOLUMES), *ebs_prices()]
-    calls = answered_once(reads, shared)
-    run = scenario(name, calls, clusters_azure.fetches, (True, True), ("az", "aws", "kubectl"))
+    bill = azure_bill(
+        (540.0, 1800.0, "OnDemand", "meter-d8s"),
+        (108.0, 360.0, "Reservation", "meter-d8s"),
+        (180.0, 10.0, "OnDemand", "meter-p10"),
+    )
+    shared = [
+        bill,
+        skus(*VM_TYPES, D8S_SIZE),
+        instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE),
+        region_volumes(*DISK_INSTANCE_VOLUMES, BATCH_VOLUME, FREE_VOLUME),
+        ec2_list(),
+        *ebs_prices(),
+    ]
+    nodes = [f"node-{number}" for number in range(1, 7)]
+    calls = azure_reads(reads, [LINUX_VM, *others], [*LINUX_DISKS, BUILD_DISK, FREE_DISK], nodes)
+    prices = [machine_prices(*D4S_ITEMS, *F4S_ITEMS, *D8S_ITEMS, D4PS_ITEM), ACCOUNT_DISK_PRICES]
+    run = scenario(name, answered_once(calls, shared), prices, (True, True), ("az", "aws", "kubectl"))
     return Estate(run, options)
 
 
 def clusters_only() -> Estate:
     """Make the public AKS cluster in Azure Cloud Shell, one sample: no VM with data disks, so no Disks pages."""
     clusters = aks_public()
-    calls = answered_once((*azure_signed_in(), *clusters.calls), azure_inventory([], []))
+    calls = azure_reads(clusters.calls, nodes=[f"node-{number}" for number in range(1, 7)])
     run = replace(scenario("clusters-only", calls, clusters.fetches, installed=("az", "kubectl")), facts=CLOUD_SHELL)
     return Estate(run, ONE_SAMPLE)
 
 
 def disks_only(name: str = "disks-only") -> Estate:
-    """Make the Azure VM with a P30 and a P20, read after a yes, in a subscription with no cluster."""
+    """Make the Azure VM with a P30 and a P20, read after a yes, in a subscription with no cluster.
+
+    A 1-year commitment to it saves (0.40 - 0.26) x 730 = $102 a month. As a D8as v5 it would cost 0.36 x 730, $29 less,
+    but that size has half the disk speed, and the pool that replaces the VM's disks may use all it has today.
+    """
     disks = linux_vm()
-    return Estate(scenario(name, [*azure_signed_in(), aks_list(), *disks.calls], disks.fetches, disks.answers))
+    reads = azure_reads([aks_list(), *disks.calls, vm_use({"vm-one": vm_series(90, 4)})], [LINUX_VM], LINUX_DISKS)
+    calls = answered_once(reads, [skus(D8S_SIZE, D8AS_SIZE)])
+    prices = machine_prices(*D8S_ITEMS, D8AS_ITEM)
+    return Estate(scenario(name, calls, (*disks.fetches, prices), disks.answers))
 
 
 def nothing_found() -> Estate:
     """Make a subscription with no cluster and no VM: nothing to report, and nothing failed."""
-    return Estate(scenario("nothing-found", [*azure_signed_in(), aks_list(), *azure_inventory([], [])]))
+    return Estate(scenario("nothing-found", answered_once([*azure_signed_in(), aks_list()], azure_account())))
 
 
 def nothing_readable() -> Estate:
@@ -220,8 +303,8 @@ def nothing_readable() -> Estate:
 def manual_only() -> Estate:
     """Make a subscription whose one cluster can't be read: no cost today, and $365 a month of long-term support."""
     clusters = aks_run_command_off()
-    calls = answered_once([*azure_signed_in(), *clusters.calls], azure_inventory([], []))
-    return Estate(scenario("manual-only", calls, clusters.fetches))
+    prices = (*clusters.fetches, MACHINE_PRICES, AZURE_PRICES)
+    return Estate(scenario("manual-only", azure_reads(clusters.calls), prices))
 
 
 def no_machines() -> Estate:
@@ -230,11 +313,9 @@ def no_machines() -> Estate:
     record = aks_record(name, sku={"name": "Base", "tier": "Premium"}, supportPlan="AKSLongTermSupport")
     cluster = Cluster({kind.name: [] for kind in (*KINDS, *OPTIONAL_KINDS)}, (top(),))
     reads = direct_calls(cluster, kubeconfig=kubeconfig("aks", SUB, GROUP, name))
-    calls = [*azure_signed_in(), aks_list(record), *containers(), credentials(name), *reads, pool_vms()]
-    run = scenario(
-        "no-machines", answered_once(calls, azure_inventory([], [])), [CLUSTER_FEES], installed=("az", "kubectl")
-    )
-    return Estate(run, ONE_SAMPLE)
+    calls = azure_reads([aks_list(record), credentials(name), *reads, pool_vms()])
+    prices = [CLUSTER_FEES, MACHINE_PRICES, AZURE_PRICES]
+    return Estate(scenario("no-machines", calls, prices, installed=("az", "kubectl")), ONE_SAMPLE)
 
 
 def signed_out() -> Estate:
@@ -249,7 +330,7 @@ def signed_out() -> Estate:
 def no_invoke() -> Estate:
     """Make the public AKS cluster beside a private one under --no-invoke: the private one is named, not read."""
     clusters = aks_public(others=[aks_record("cluster-private", apiServerAccessProfile=PRIVATE)])
-    calls = answered_once([*azure_signed_in(), *clusters.calls], azure_inventory([], []))
+    calls = azure_reads(clusters.calls, nodes=[f"node-{number}" for number in range(1, 7)])
     return Estate(
         scenario("no-invoke", calls, clusters.fetches, installed=("az", "kubectl")), ("--no-invoke", *ONE_SAMPLE)
     )
@@ -263,7 +344,7 @@ def existing_report() -> Estate:
 def invoked_cluster() -> Estate:
     """Make a private AKS cluster, read through command invoke over one sample, and no VM."""
     clusters = aks_private()
-    calls = answered_once([*azure_signed_in(), *clusters.calls], azure_inventory([], []))
+    calls = azure_reads(clusters.calls, nodes=["node-one"])
     return Estate(scenario("invoked-cluster", calls, clusters.fetches), ONE_SAMPLE)
 
 

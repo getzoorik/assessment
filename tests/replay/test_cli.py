@@ -24,15 +24,25 @@ from tests.replay.estates import (
     signed_out,
     whole_estate,
 )
-from tests.replay.fake_cloud import CapturingConsole, FakeCloud, FakeRun, Stopped
+from tests.replay.fake_cloud import CapturingConsole, FakeCloud, FakeRun, Stopped, VirtualClock
 from tests.replay.kubernetes import CLUSTER_FEES
 from tests.replay.recording import Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayPrompt
-from tests.replay.scenarios import ACCOUNT
+from tests.replay.scenarios import ACCOUNT, FACTS, SUB
+from tests.unit.account import disk, spec
 from tests.unit.rows import parts_of, saving
+from tests.unit.vms import machine
 from zoorik import CONTACT, __version__
-from zoorik.cli import ASSESS, KUBERNETES, NO_CLI, NOTHING, START, Options, figures, options, run
+from zoorik.account.assessment import AccountRead, AccountRows
+from zoorik.account.model import AccountEstate
+from zoorik.cli import ASSESS, KUBERNETES, NO_CLI, NOTHING, START, Options, billed, figures, manual_rows, options, run
+from zoorik.cloud.keys import AZURE
 from zoorik.console import RUN
+from zoorik.disks.model import DisksResult, Vm, VmResult
+from zoorik.kubernetes.balancers import Shared
+from zoorik.kubernetes.model import KubernetesResult, NotAssessed
+from zoorik.metrics.model import metric_window
+from zoorik.savings import Place
 from zoorik.system.process import Completed
 from zoorik.system.prompt import Prompt
 from zoorik.system.runtime import Runtime
@@ -345,7 +355,8 @@ class ExitCodeTest(unittest.TestCase):
         self.assertEqual(finished(no_machines()).lines[RUN][-3], "With a few manual steps: $438 a month")
         refused = Fetch(CLUSTER_FEES.url, Failure("PriceListUnreachable", "the public price list is not reachable"))
         estate = no_machines()
-        run_of = finished(replace(estate, scenario=replace(estate.scenario, fetches=(refused,))))
+        fetches = tuple(refused if each.url == refused.url else each for each in estate.scenario.fetches)
+        run_of = finished(replace(estate, scenario=replace(estate.scenario, fetches=fetches)))
         self.assertEqual(run_of.code, 1)
         row = "Machines that never joined, clusters with no apps: clusters with no apps"
         why = f"{row}: cluster fees not readable for westeurope: the public price list is not reachable"
@@ -410,6 +421,51 @@ class WholeEstateTest(unittest.TestCase):
         rows = ["\u2212$707", "\u2212$66", "\u2212$144", "\u2212$1", "20%", "\u2212$44", "\u2212$217", "\u2212$1,179"]
         self.assertEqual(figures[: len(expected) + len(rows)], [*expected, *rows])
 
+    def test_page_two_counts_each_manual_step(self) -> None:
+        """The rows of the second table, each with its dollars, and their total.
+
+        Nights and weekends 169, a commitment 139, load balancers 18, machines that never joined 219, disks attached to
+        nothing 30, cheaper disks 25 and 9, the stopped VM 146, a cheaper type 146 and ARM 29: $930 in all.
+        """
+        second = finished(whole_estate()).pages[1]
+        figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]
+        self.assertEqual(figures, ["169", "139", "18", "219", "30", "25", "9", "146", "146", "29", "930"])
+
+
+class BilledTest(unittest.TestCase):
+    """Where the machines and the disks are that the bills are read for."""
+
+    def test_every_cluster_vm_and_disk_is_on_a_bill(self) -> None:
+        """A cluster that wasn't read, a VM of the disk part and the account's VMs and disks, each in a region apart."""
+        left_out = NotAssessed(AZURE, SUB, "region-cluster", "cluster-one", "stopped")
+        clusters = KubernetesResult((), (left_out,), (), {})
+        vm = Vm("/vm", "vm", AZURE, SUB, "region-vm", None, False, "size", "Linux", "", (), None, None, None, "")
+        pools = DisksResult((VmResult(vm, (), (), None, None, "", None),), (), (), {}, 0)
+        estate = AccountEstate(
+            disks=(disk("disk", spec("P10", 128), Place(AZURE, SUB, "region-disk")),),
+            machines=(machine("other", place=Place(AZURE, SUB, "region-machine")),),
+            disks_unread=(),
+            machines_unread=(),
+        )
+        account = AccountRead(metric_window(VirtualClock(FACTS.started)), (estate,))
+        machines, disks = billed(clusters, pools, account)
+        self.assertEqual([each.region for each in machines], ["region-cluster", "region-vm", "region-machine"])
+        self.assertEqual([each.region for each in disks], ["region-cluster", "region-vm", "region-disk"])
+        self.assertEqual({(each.cloud, each.account) for each in (*machines, *disks)}, {(AZURE, SUB)})
+
+
+class ManualRowsTest(unittest.TestCase):
+    """The order of the rows that the customer can save with steps of their own."""
+
+    def test_clusters_come_first_then_disks_then_vms(self) -> None:
+        """The rows of both, nights and weekends and a commitment, stand where those of the clusters do."""
+        kubernetes = KubernetesResult((), (), (), {}, (saving("fees", 1), saving("support", 1)), (saving("idle", 1),))
+        account = AccountRows(saving("nights", 1), (saving("free disks", 1),), (saving("stopped VMs", 1),), ())
+        shared = [Shared((saving("balancers", 1),), frozenset())]
+        rows = manual_rows(kubernetes, shared, account, saving("commitment", 1))
+        order = ["nights", "commitment", "fees", "support", "balancers", "idle", "free disks", "stopped VMs"]
+        self.assertEqual([row.row for row in rows], order)
+
 
 class AnonymizeTest(unittest.TestCase):
     """--anonymize hides every name the estate gave, where the report without it shows them."""
@@ -431,6 +487,13 @@ class AnonymizeTest(unittest.TestCase):
             "cart",
             "vm-one",
             "i-07",
+            "vm-build",
+            "vm-build-os",
+            "vm-stopped",
+            "disk-free",
+            "vm-batch",
+            "vol-root-09",
+            "vol-free",
             "subscription-one",
             ACCOUNT,
         ]

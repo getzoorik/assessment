@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import AbstractSet, List, Sequence, cast
 
+from tests.replay.bills import DAYS
 from tests.replay.disks import instance_type, skus, vm_size
 from tests.replay.fake_cloud import CapturingConsole
 from tests.replay.scenarios import ACCOUNT, AZURE_SCOPE, EU, Json, aws_call
@@ -24,7 +25,6 @@ from tests.unit.account import (
     free,
     spec,
 )
-from tests.unit.bills import DAYS
 from tests.unit.clis import CloudTestCase
 from tests.unit.vms import Prices, Types, VmUses, machine, use, vm_type
 from zoorik.account.assessment import AccountAssessment, AccountCloud, aws_account, azure_account
@@ -85,9 +85,15 @@ class AccountAssessmentTest(CloudTestCase):
         all_day: Sequence[AllDay] = (),
         bills: Bills = NO_BILLS,
     ) -> List[Saving]:
-        """Read and count the accounts of clouds, without the disks in taken, which are on the VMs in pooled_vms."""
+        """Count the accounts of clouds, without the disks in taken, which are on the VMs in pooled_vms.
+
+        The rows are those of the disks, those of the VMs, the schedule and the commitment.
+        """
         part = AccountAssessment(clouds, self.clock, CapturingConsole().part("Account"))
-        return list(part.count(part.read(), taken, pooled_vms, all_day, bills))
+        read = part.read()
+        rows = part.count(read, taken, pooled_vms)
+        committed = part.commitment(read, [*all_day, *rows.all_day], bills)
+        return [*rows.disks, *rows.machines, rows.scheduled, committed]
 
     def test_both_clouds_disks_are_in_one_row(self) -> None:
         """19.71 + 8.00 = 27.71, $28. What couldn't be read comes first, then what isn't counted."""
@@ -127,7 +133,7 @@ class AccountAssessmentTest(CloudTestCase):
             ("Stopped VMs still billed", ("a VM not read",)),
             ("Cheaper VM types", ("a VM not read",)),
             ("ARM VM types", ("a VM not read",)),
-            ("Non-production VMs off at nights and weekends", ("a VM not read",)),
+            ("Non-production off at nights and weekends", ("a VM not read",)),
             ("A 1-year commitment", ("a VM not read",)),
         ]
         self.assertEqual(rows, expected)
@@ -145,7 +151,7 @@ class AccountAssessmentTest(CloudTestCase):
         uses = VmUses({"one": use(28.0, 22.5)})
         azure = estate(machines=(machine("one", "large", EASTUS, non_production=True),))
         row = self.assessed([azure_cloud(azure, uses)])[6]
-        self.assertEqual(row.row, "Non-production VMs off at nights and weekends")
+        self.assertEqual(row.row, "Non-production off at nights and weekends")
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("one", 80.72)])
 
     def test_a_vm_and_the_clusters_machines_are_committed_to_together(self) -> None:
@@ -193,7 +199,7 @@ class AccountAssessmentTest(CloudTestCase):
         )
         found = part.read()
         self.clock.sleep(3600)
-        part.count(found, frozenset(), frozenset(), (), NO_BILLS)
+        part.count(found, frozenset(), frozenset())
         self.assertEqual([asked[3] for asked in uses.asked], [found.window])
 
     def test_a_99_percent_promise_is_a_row_of_its_own(self) -> None:

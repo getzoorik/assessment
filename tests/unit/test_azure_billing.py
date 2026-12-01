@@ -3,8 +3,8 @@
 import urllib.parse
 from typing import Dict, List
 
+from tests.replay.bills import COSTS_URL, DAYS, Row, cost_page, cost_query
 from tests.replay.recording import Call
-from tests.unit.bills import COSTS_URL, DAYS, Row, cost_page, cost_query
 from tests.unit.clis import CloudTestCase, PriceServer, answer, failing
 from zoorik.account.azure_billing import AzureBills
 from zoorik.account.billing import Billing, BillRegions, Paid

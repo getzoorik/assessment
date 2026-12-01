@@ -1,31 +1,30 @@
-"""Made-up bills for the tests: the calls that read them, over 14 October to 12 November, and their answers."""
+"""Made-up bills for the tests: the calls that read them, over 30 days, and their answers."""
 
 import json
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Sequence, Tuple, Union
 
-from tests.unit.clis import aws, az
+from zoorik.cloud.aws import AWS
+from zoorik.cloud.azure import AZURE
 from zoorik.cloud.cli import Window
 
+# 14 October to 12 November.
 DAYS = Window(datetime(2026, 10, 14, tzinfo=timezone.utc), datetime(2026, 11, 13, tzinfo=timezone.utc))
 
-COST_QUERY: Dict[str, object] = {
-    "type": "AmortizedCost",
-    "timeframe": "Custom",
-    "timePeriod": {"from": "2026-10-14T00:00:00Z", "to": "2026-11-12T23:59:59Z"},
-    "dataset": {
-        "granularity": "None",
-        "aggregation": {
-            "CostUSD": {"name": "CostUSD", "function": "Sum"},
-            "UsageQuantity": {"name": "UsageQuantity", "function": "Sum"},
-        },
-        "grouping": [{"type": "Dimension", "name": "PricingModel"}, {"type": "Dimension", "name": "ResourceGuid"}],
-        "filter": {
-            "and": [
-                {"dimensions": {"name": "MeterCategory", "operator": "In", "values": ["Virtual Machines", "Storage"]}},
-                {"dimensions": {"name": "ChargeType", "operator": "In", "values": ["Usage"]}},
-            ]
-        },
+# What is asked of a subscription's bill.
+COST_DATASET: Dict[str, object] = {
+    "granularity": "None",
+    "aggregation": {
+        "CostUSD": {"name": "CostUSD", "function": "Sum"},
+        "UsageQuantity": {"name": "UsageQuantity", "function": "Sum"},
+    },
+    "grouping": [{"type": "Dimension", "name": "PricingModel"}, {"type": "Dimension", "name": "ResourceGuid"}],
+    "filter": {
+        "and": [
+            {"dimensions": {"name": "MeterCategory", "operator": "In", "values": ["Virtual Machines", "Storage"]}},
+            {"dimensions": {"name": "ChargeType", "operator": "In", "values": ["Usage"]}},
+        ]
     },
 }
 COSTS_URL = "/subscriptions/sub-one/providers/Microsoft.CostManagement/query?api-version=2023-11-01"
@@ -37,9 +36,23 @@ Row = Sequence[Union[float, str, None]]
 Group = Tuple[Sequence[str], str, str, str]
 
 
-def cost_query(url: str) -> List[str]:
+@dataclass(frozen=True)
+class AccountBill:
+    """An account's bill over some days."""
+
+    account: str
+    days: Window
+
+
+BILL = AccountBill("account-one", DAYS)
+
+
+def cost_query(url: str, days: Window = DAYS) -> List[str]:
     """Give the Cost Management call that reads a page of a subscription's bill."""
-    return az("rest", "--method", "post", "--url", url, "--body", json.dumps(COST_QUERY))
+    last = days.end - timedelta(seconds=1)
+    period = {"from": f"{days.start:%Y-%m-%dT%H:%M:%SZ}", "to": f"{last:%Y-%m-%dT%H:%M:%SZ}"}
+    asked = {"type": "AmortizedCost", "timeframe": "Custom", "timePeriod": period, "dataset": COST_DATASET}
+    return ["az", "rest", "--method", "post", "--url", url, "--body", json.dumps(asked), *AZURE.output]
 
 
 def cost_page(rows: Sequence[Row], following: str = "") -> Dict[str, object]:
@@ -55,14 +68,17 @@ def cost_page(rows: Sequence[Row], following: str = "") -> Dict[str, object]:
     return {"id": "page-one", "properties": {"nextLink": following or None, "columns": columns, "rows": full}}
 
 
-def cost_and_usage(service: str, record_types: Sequence[str], groups: Sequence[str], token: str = "") -> List[str]:
+def cost_and_usage(
+    service: str, record_types: Sequence[str], groups: Sequence[str], token: str = "", bill: AccountBill = BILL
+) -> List[str]:
     """Give the Cost Explorer call that reads a page of an account's lines of one service and kind."""
-    terms = (("LINKED_ACCOUNT", ["account-one"]), ("SERVICE", [service]), ("RECORD_TYPE", list(record_types)))
+    terms = (("LINKED_ACCOUNT", [bill.account]), ("SERVICE", [service]), ("RECORD_TYPE", list(record_types)))
     expression = {"And": [{"Dimensions": {"Key": key, "Values": values}} for key, values in terms]}
-    argv = ["ce", "get-cost-and-usage", "--time-period", "Start=2026-10-14,End=2026-11-13", "--granularity", "MONTHLY"]
+    period = f"Start={bill.days.start:%Y-%m-%d},End={bill.days.end:%Y-%m-%d}"
+    argv = ["aws", "ce", "get-cost-and-usage", "--time-period", period, "--granularity", "MONTHLY"]
     argv += ["--metrics", "NetAmortizedCost", "UsageQuantity", "--filter", json.dumps(expression)]
     argv += ["--group-by", *(f"Type=DIMENSION,Key={group}" for group in groups), "--region", "us-east-1"]
-    return aws(*argv, *(["--next-page-token", token] if token else []))
+    return [*argv, *(["--next-page-token", token] if token else []), *AWS.output]
 
 
 def cost_month(groups: Sequence[Group]) -> Dict[str, object]:

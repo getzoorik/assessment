@@ -7,8 +7,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Dict, FrozenSet, List, Optional, Tuple, Type
 
+from tests.replay.bills import COSTS_URL, DAYS, cost_page, cost_query
 from tests.replay.recording import Call
-from tests.unit.bills import COSTS_URL, DAYS, cost_page, cost_query
 from tests.unit.clis import CloudTestCase, answer, az, failing
 from zoorik.cloud.azure import (
     AUTOSCALE_QUERY,

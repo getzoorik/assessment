@@ -403,12 +403,18 @@ class UnusedTest(unittest.TestCase):
         self.assertEqual([row.items for row in result.fees], [(), ()])
 
     def test_the_clusters_with_apps_are_those_read_and_those_that_werent(self) -> None:
-        """The one with no apps isn't among them, nor another cloud's."""
-        self.assertEqual(result_of("aks-no-apps").with_apps(AZURE), ())
-        self.assertEqual(result_of("aks-public").with_apps(AZURE), (Place(AZURE, SUB, REGION, "cluster-public"),))
-        self.assertEqual(result_of("aks-public").with_apps(AWS), ())
-        named = [each.cluster for each in result_of("eks-named").with_apps(AWS)]
-        self.assertEqual(named, ["cluster-creating", "cluster-private", "cluster-public"])
+        """The one with no apps isn't among them, nor one whose region isn't known, which is in no place."""
+        idle, region = result_of("aks-no-apps"), Place(AZURE, SUB, REGION)
+        self.assertEqual(idle.with_apps, ())
+        self.assertEqual(idle.places, (dataclasses.replace(region, cluster="cluster-idle"),))
+        public = (dataclasses.replace(region, cluster="cluster-public"),)
+        self.assertEqual((result_of("aks-public").with_apps, result_of("aks-public").places), (public, public))
+        named = ["cluster-creating", "cluster-private", "cluster-public"]
+        for places in (result_of("eks-named").with_apps, result_of("eks-named").places):
+            self.assertEqual([(each.cloud, each.cluster) for each in places], [(AWS, name) for name in named])
+        odd = result_of("aks-odd-records")
+        self.assertEqual([each.name for each in odd.not_assessed], ["cluster-odd", NO_NAME])
+        self.assertEqual([each.cluster for each in odd.places], [NO_NAME])
 
     def test_machines_that_cant_be_read_are_named(self) -> None:
         """The region's instances are refused."""

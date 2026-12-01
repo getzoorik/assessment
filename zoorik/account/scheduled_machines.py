@@ -8,9 +8,9 @@ from zoorik.format import cents, half_up
 from zoorik.pricing.machines import HOURS_PER_MONTH
 from zoorik.savings import Item, Kind, Saving, counted
 
-ROW = "Non-production VMs off at nights and weekends"
+ROW = "Non-production off at nights and weekends"
 ASSUMPTION = "nobody uses them outside 12 hours on weekdays"
-TODO = "A start and stop schedule: 12 hours, Monday to Friday."
+TODO = "Set a start and stop schedule: 12 hours, Monday to Friday."
 # The hours of a month that a schedule of 12 hours on 5 days of a week leaves a VM on.
 ON_HOURS = HOURS_PER_MONTH * (12 * 5) / (24 * 7)
 

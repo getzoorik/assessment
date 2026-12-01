@@ -7,13 +7,13 @@ resource in whole units, and one pod slot under "pods".
 """
 
 from dataclasses import dataclass
-from typing import FrozenSet, Mapping, Optional, Tuple, Union
+from typing import FrozenSet, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.pricing.machines import HOURS_PER_MONTH, Capacity
+from zoorik.pricing.machines import HOURS_PER_MONTH, AllDay, Capacity
 from zoorik.savings import Place, Saving
 
 MEMORY = "memory"
@@ -347,6 +347,8 @@ class KubernetesResult:
     unused: Tuple[Saving, ...] = ()
     # The clusters with no apps, which count there whole.
     idle: Tuple[ClusterId, ...] = ()
+    # The machines that run all day at their regular price, whatever else is done.
+    all_day: Tuple[AllDay, ...] = ()
 
     @property
     def today(self) -> int:
@@ -363,8 +365,18 @@ class KubernetesResult:
         """Give the saving a month."""
         return self.today - self.after
 
-    def with_apps(self, cloud: str) -> Tuple[Place, ...]:
-        """Give a cloud's clusters, those that weren't read too, without those with no apps."""
-        read = [each.cluster for each in self.clusters if each.cluster not in self.idle]
-        listed: Tuple[Union[ClusterId, NotAssessed], ...] = (*read, *self.not_assessed)
-        return tuple(Place(cloud, each.account, each.region, each.name) for each in listed if each.cloud == cloud)
+    @property
+    def places(self) -> Tuple[Place, ...]:
+        """Give where each cluster is whose record gives it, those that weren't read too."""
+        return places_of((*(each.cluster for each in self.clusters), *self.not_assessed))
+
+    @property
+    def with_apps(self) -> Tuple[Place, ...]:
+        """Give where each cluster is, without those with no apps."""
+        read = (each.cluster for each in self.clusters if each.cluster not in self.idle)
+        return places_of((*read, *self.not_assessed))
+
+
+def places_of(clusters: Sequence[Union[ClusterId, NotAssessed]]) -> Tuple[Place, ...]:
+    """Give where each of the clusters is whose region is known."""
+    return tuple(Place(each.cloud, each.account, each.region, each.name) for each in clusters if each.region)

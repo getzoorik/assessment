@@ -230,7 +230,7 @@ def set_machine(name: str) -> Json:
     group = f"/subscriptions/{SUB}/resourceGroups/{NODE_GROUP}"
     own = {"diskSizeGB": 128, "managedDisk": {"storageAccountType": "Premium_LRS"}}
     sets = f"{group}/providers/Microsoft.Compute/virtualMachineScaleSets/pool-system"
-    return vm_row(name, [], id=f"{sets}/virtualMachines/{name}", osDisk=own)
+    return vm_row(name, [], id=f"{sets}/virtualMachines/{name}", resourceGroup=NODE_GROUP, osDisk=own)
 
 
 def containers(*others: Json) -> List[Call]:
@@ -320,15 +320,24 @@ def vm_type(
 
 
 def sized(vcpus: int, memory_gb: int, architecture: str = "x64") -> Dict[str, str]:
-    """Give a VM size's capabilities: vCPUs, memory, architecture, premium disks, host encryption, 8 data disks."""
+    """Give a VM size's capabilities: vCPUs, memory, architecture, what its disks and network may do, and its security.
+
+    An ARM vCPU is a whole core.
+    """
     return {
         "vCPUs": str(vcpus),
         "vCPUsAvailable": str(vcpus),
+        "vCPUsPerCore": "1" if architecture == "Arm64" else "2",
         "MemoryGB": str(memory_gb),
         "CpuArchitectureType": architecture,
         "PremiumIO": "True",
         "EncryptionAtHostSupported": "True",
         "MaxDataDiskCount": "8",
+        "UncachedDiskIOPS": str(1600 * vcpus),
+        "UncachedDiskBytesPerSecond": str(36_250_000 * vcpus),
+        "MaxNetworkInterfaces": "2",
+        "HyperVGenerations": "V1,V2",
+        "DiskControllerTypes": "SCSI",
     }
 
 

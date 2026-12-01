@@ -141,6 +141,13 @@ What may be charged for though nothing uses it.
 - **CloudWatch:** for each one that may be unused, 14 days of a metric or two, by the hour: ConsumedLCUs and NewConnectionCount or NewFlowCount of a load balancer, HealthyHostCount and UnHealthyHostCount of a Classic Load Balancer, TunnelState of a VPN connection, and AvailableInstanceCount of a capacity reservation. AWS charges $0.01 for each 1,000 metrics asked for.
 - **The AWS Price List API:** the list price of each, through `aws pricing get-products`.
 
+### What you pay today
+
+For each subscription and account with a cluster, a VM or a disk, what its machines and disks used and cost over the 30 whole days that end 3 days before the run, since the last days aren't all on a bill yet. It is read to leave out of the 1-year commitment what your commitments pay for already.
+
+- **Azure:** Cost Management gives, for each meter of your virtual machines and storage, the quantity, the cost in USD and whether a reservation or a savings plan pays for it.
+- **AWS:** Cost Explorer gives, for each usage type and operation of your EC2 instances and for each usage type of their disks and network, the quantity, the cost, and whether a Reserved Instance or a Savings Plan pays for it. AWS charges $0.01 for each request: three for an account, so $0.03, and one more for each further page.
+
 ## What it changes
 
 Apart from the two steps below, the assessment only reads, and it writes only the files under [What it writes](#what-it-writes).
@@ -212,8 +219,10 @@ Nothing. There is no upload and no telemetry, and you send the report yourself. 
 
 - your clusters;
 - your Azure and AWS APIs, through `az` and `aws`;
-- the public Azure price list, which receives a region, and whether the run looks up machines, managed disks or another service there;
+- the public Azure price list, which receives a region, and whether the run looks up machines, 1-year reservations, savings plans, managed disks or another service there;
 - the AWS Price List API, through `aws`, which receives a region code for each lookup.
+
+Cost Management and Cost Explorer, which are among your cloud's APIs, receive the days, the subscription or account and which lines of the bill the run asks for.
 
 ## What it writes
 
@@ -224,7 +233,7 @@ Nothing. There is no upload and no telemetry, and you send the report yourself. 
 - Page 1 shows the monthly cost today, the cost after, the saving and its share of the Kubernetes and disk cost, and one table with a line for each saving: which product makes it, whether it makes the change itself (direct) or the cost goes with a change it makes (indirect), and the assumption the figure rests on.
 - A second table has a line for each thing you can save yourself with a few manual steps: what to do for it, the assumption it rests on, and its dollars a month. It has a total of its own, which is not added to the saving. After the Kubernetes and Disks pages, every cluster and other thing it counts is listed, with its dollars.
 - The Kubernetes pages show each cluster's steps, node pools, workloads and the apps that run fewer copies at quiet times; the Disks pages show each account's VMs. Then Not in the saving yet lists everything the run couldn't read or count, with the reason. What couldn't be read for a saving is listed there once, with each saving that lacks it.
-- It names your subscriptions, AWS account ids, clusters, node pools, namespaces, workloads and VMs, and in some reasons a mount point. `--anonymize` hides them.
+- It names your subscriptions, AWS account ids, clusters, node pools, namespaces, workloads, VMs, disks and other resources, and in some reasons a mount point. `--anonymize` hides them.
 - When the run finds no cluster machine or VM data disk with a list price, and nothing you could save yourself, it writes no report, and it prints why.
 
 **Working files:** the temporary kubeconfigs, kubectl's cache, and on Windows any `az` argument that `cmd.exe` would change (`az` is a batch file there). They go in a temporary folder that is removed when the run ends, also when you stop it. Your own kubeconfig is left as it is.
@@ -240,7 +249,7 @@ npx zoorik assess --anonymize
 | `--out PATH` | Write the report in this folder, made if it is missing (default: the current folder). |
 | `--sample-minutes N` | Sample the clusters' usage for N minutes (default 5; 0 takes one sample). |
 | `--no-invoke` | Never use `az aks command invoke`. The AKS clusters only it can read are named as not assessed. |
-| `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs and mount points) behind short hashes, salted for this run. Machine types, disk types and regions stay. The terminal still shows the real names. |
+| `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs, disks, other resources such as load balancers and IP addresses, and mount points) behind short hashes, salted for this run. Machine types, disk types and regions stay. The terminal still shows the real names. |
 
 `zoorik assess --help` lists them, with the Kubernetes steps, and `zoorik --version` prints the version.
 
@@ -249,7 +258,7 @@ npx zoorik assess --anonymize
 When a cluster, a subscription, a region or a VM can't be read, the run goes on, and the report lists it under Not in the saving yet, with the reason.
 
 **Azure:**
-- Reader on the subscriptions. It also covers Azure Monitor's batch read. The plan of Microsoft Defender for Containers needs its `Microsoft.Security/pricings/read`.
+- Reader on the subscriptions. It also covers Azure Monitor's batch read, the plan of Microsoft Defender for Containers (`Microsoft.Security/pricings/read`) and the bill (Cost Management Reader covers that too). On an Enterprise Agreement the bill is read only where *view charges* is on.
 - The *Azure Kubernetes Service Cluster User Role* on each cluster read with kubectl.
 - For `command invoke`, also `Microsoft.ContainerService/managedClusters/runcommand/action` and `Microsoft.ContainerService/managedClusters/commandResults/read`.
 - For the read inside VMs, `Microsoft.Compute/virtualMachines/runCommand/action`. Virtual Machine Contributor has it.
@@ -263,6 +272,7 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 - for the machines of Auto Scaling groups that never joined their cluster, `autoscaling:DescribeAutoScalingGroups`;
 - for the load balancers of the clusters, `elasticloadbalancing:DescribeLoadBalancers`, `elasticloadbalancing:DescribeTags`, `elasticloadbalancing:DescribeAccountLimits`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth`, `elasticloadbalancing:DescribeListeners`, `elasticloadbalancing:DescribeListenerCertificates`, `elasticloadbalancing:DescribeRules`, `elasticloadbalancing:GetLoadBalancerWebACL`, `wafv2:GetWebACLForResource`, `wafv2:GetWebACL`, `ec2:DescribeSecurityGroups` and `cloudwatch:GetMetricData`;
 - for the unused resources, `ec2:DescribeAddresses`, `ec2:DescribeNatGateways`, `ec2:DescribeRouteTables`, `ec2:DescribeVpnConnections`, `ec2:DescribeCapacityReservations`, `elasticloadbalancing:DescribeLoadBalancers` and `cloudwatch:GetMetricData`;
+- for the bill, `ce:GetCostAndUsage` (ReadOnlyAccess has it, ViewOnlyAccess doesn't);
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
 - an EKS access entry for the identity on each cluster.
@@ -375,7 +385,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - **Azure:** for each machine type in its region, the cheapest Linux pay-as-you-go price above zero, and its Spot price, for a pool on Spot today and for step 10. A size whose record says that it has no Spot machines has no Spot price, though the price list has one for some. An item of the list that can't be read prices nothing;
 - **AWS:** Linux on-demand, with shared tenancy and no preinstalled software, from the Price List; for a pool on spot today and for step 10, the average over the region's zones of each zone's latest spot price. A type with a spot price that can't be read has none.
 
-Only Linux machines are priced. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
+Only Linux machines are priced in the clusters. A machine whose labels don't give its type, or that doesn't say whether it runs on spot, is not priced, with the reason; nor is one of an EC2 Capacity Block, of an interruptible capacity reservation or of a scheduled instance.
 
 **Usage:**
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
@@ -516,7 +526,7 @@ Each VM is restarted for the change. A scale set's or a group's machines are rep
 
 The same for a Linux VM that is rebuilt from an arm64 image, on an ARM type. The line is only what that saves beyond **Cheaper VM types**. The report states the assumption beside the figure: everything on the VM has an arm64 build. An ARM vCPU is a whole core, so a VM goes there only from a type whose vCPUs are threads of a core, and to a processor as new.
 
-### Non-production VMs off at nights and weekends
+### Non-production off at nights and weekends
 
 A VM that isn't production, with a start and stop schedule of 12 hours from Monday to Friday, runs 60 of a week's 168 hours: 261 of a month's 730. It saves its list price, as the rows above leave it, for the hours it runs beyond those. The report states the assumption beside the figure: nobody uses them outside 12 hours on weekdays.
 
@@ -526,7 +536,7 @@ Not counted: a VM that is charged for while it is off (a dedicated host, reserve
 
 ### A 1-year commitment
 
-The machines that run all day at their regular price, as every row above and every Kubernetes step leaves them, cost less with a 1-year commitment and nothing paid upfront. The report states the assumption beside the figure: these machines run all year.
+The machines that run all day at their regular price, as every row above and every Kubernetes step leaves them, cost less with a 1-year commitment and nothing paid upfront. The report states the assumption beside the figure: these machines run all year, and have no commitment where the bill of the last 30 days shows none. A commitment bought in those days is only partly on the bill.
 
 - **A VM** runs all day when it ran at least 333 of the last 336 hours. One that was made or resized in them isn't counted, nor is one on spot, on a dedicated host or on capacity with a price of its own, one that a schedule turns off, or one that another service of the cloud manages.
 - **The price** is, on Azure, the 1-year reservation's, or the 1-year savings plan's for a size that has none; neither pays for Windows. On AWS it is the 1-year standard Reserved Instance's with nothing upfront, which is also the EC2 Instance Savings Plan's, and it pays for Windows too.
@@ -560,7 +570,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
 ## What is not in the saving
 
 **Not counted:**
-- discounts, reservations, savings plans and credits;
+- credits, and discounts: every figure is at list prices, before any discount or commitment. Only the 1-year commitment leaves out what your commitments pay for;
 - Kubernetes clusters other than AKS and EKS;
 - in clusters: storage other than the machines' own disks, network, the load balancers and control-plane fees that stay, licences, AKS Automatic's fee on machines, and pods not yet placed on a machine;
 - for VMs: charges for software other than Windows, data transfer and requests;
@@ -584,7 +594,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
 - how many disks, attached and attached to nothing, have no list price, and how many a cluster or another service may manage;
 - how many attached disks have no metrics the run could read, host caching and no metrics, or no list price for a type they could become or for its operations;
 - how many stopped VMs have no list price;
-- how many machines have no price on a 1-year commitment;
+- how many machines have no price on a 1-year commitment, and how many bills couldn't be read or show nothing with a list price;
 - how many VMs that run have no CPU metrics, no list price or a type their cloud doesn't list, and how many keep today's memory, disk speed or all of today's figures, with the reason;
 - each kind of unused resource that couldn't be listed in a region;
 - how many unused resources of each kind have no list price, or have a record, metrics or something that may use them that can't be read; how many are in a resource group that another Azure service runs or an AKS cluster locks; and how many reservations of machines are in a group that a scale set uses, or in a capacity reservation fleet, whose reservations AWS lets nobody change one by one.
@@ -592,7 +602,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
 ## Where the figures come from
 
 Every figure in the report is one of these:
-- read from your clouds or your clusters;
+- read from your clouds, your clusters or your bill;
 - read from the public price lists;
 - computed from those by the method above.
 

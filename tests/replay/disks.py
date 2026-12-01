@@ -361,27 +361,26 @@ AZURE_PRICE_QUERY = (
 )
 # The region's disk prices: Premium SSD tiers a month, and Premium SSD v2 an hour, with 3,000 IOPS and 125 MB/s free.
 # Standard SSD has no price, so its disks are not priced.
-AZURE_PRICES = Fetch(
-    RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": AZURE_PRICE_QUERY}),
-    Body(
-        {
-            "Items": [
-                retail_item("Premium SSD Managed Disks", "P10 LRS Disk", "1/Month", 20.0),
-                retail_item("Premium SSD Managed Disks", "P15 LRS Disk", "1/Month", 40.0),
-                retail_item("Premium SSD Managed Disks", "P20 LRS Disk", "1/Month", 70.0),
-                retail_item("Premium SSD Managed Disks", "P30 LRS Disk", "1/Month", 130.0),
-                retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Capacity", "1 GiB/Hour", 0.0001),
-                retail_item("Azure Premium SSD v2", "Premium LRS Provisioned IOPS", "1/Hour", 0.0),
-                retail_item("Azure Premium SSD v2", "Premium LRS Provisioned IOPS", "1/Hour", 0.00001, 3000.0),
-                retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0.0),
-                retail_item(
-                    "Azure Premium SSD v2", "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0.0001, 125.0
-                ),
-            ],
-            "NextPageLink": None,
-        }
-    ),
+DISK_ITEMS = (
+    retail_item("Premium SSD Managed Disks", "P10 LRS Disk", "1/Month", 20.0),
+    retail_item("Premium SSD Managed Disks", "P15 LRS Disk", "1/Month", 40.0),
+    retail_item("Premium SSD Managed Disks", "P20 LRS Disk", "1/Month", 70.0),
+    retail_item("Premium SSD Managed Disks", "P30 LRS Disk", "1/Month", 130.0),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Capacity", "1 GiB/Hour", 0.0001),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned IOPS", "1/Hour", 0.0),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned IOPS", "1/Hour", 0.00001, 3000.0),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0.0),
+    retail_item("Azure Premium SSD v2", "Premium LRS Provisioned Throughput (MBps)", "1/Hour", 0.0001, 125.0),
 )
+
+
+def disk_prices(*items: Json) -> Fetch:
+    """Make the fetch of the region's disk prices, whose list holds items."""
+    url = RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": AZURE_PRICE_QUERY})
+    return Fetch(url, Body({"Items": list(items), "NextPageLink": None}))
+
+
+AZURE_PRICES = disk_prices(*DISK_ITEMS)
 
 
 def azure_scenario(name: str, calls: Sequence[Call], answers: Sequence[Optional[bool]] = ()) -> DiskScenario:
@@ -590,23 +589,26 @@ def aws_scenario(name: str, calls: Sequence[Call], answers: Sequence[Optional[bo
 LINUX_VM = vm_row("vm-one", [attached(0, "data-one", 1024), attached(1, "data-two", 512)])
 
 
-def linux_vm() -> DiskScenario:
+# The data disks of the Linux VM.
+LINUX_DISKS = (disk_row("data-one", 1024, "P30"), disk_row("data-two", 512, "P20"))
+
+
+def linux_vm(*others: str) -> DiskScenario:
     """Assess a Linux VM in zone 1 with a P30 and a P20 data disk, read after a yes: its pool goes on Premium SSD v2.
 
     Used: 200 + 50 = 250 GiB, so the pool holds 300 GiB: five 64 GiB members and the 8 GiB small one, 328 GB. The
     peak (600 IOPS, 34 MB/s) is below each member's free 3,000 IOPS and 125 MB/s, so each costs its GiB x 0.0001 x
     730 hours: 4.67 for 64 GiB and 0.58 for 8 GiB, 23.93 in all. The disks cost 130 + 70 = 200, so the saving is
-    176.07 a month.
+    176.07 a month. The region's other VMs, called others, have no data disks.
     """
-    disks = [disk_row("data-one", 1024, "P30"), disk_row("data-two", 512, "P20")]
     printed = guest_output("L", [("0", ["/data"]), ("1", ["/logs"])], {"/data": 200, "/logs": 50}, AZURE_KERNEL)
     one = [hour(HOUR_ONE, (300, 200), (20e6, 10e6)), hour(HOUR_TWO, (100, 100), (5e6, 5e6))]
     two = [hour(HOUR_ONE, (50, 50), (2e6, 2e6)), hour(HOUR_TWO, (20, 20), (1e6, 1e6))]
     calls = [
-        *azure_inventory([LINUX_VM], disks),
+        *azure_inventory([LINUX_VM], LINUX_DISKS),
         skus(),
         run_command("vm-one", printed),
-        *monitor({"vm-one": {0: one, 1: two}}),
+        *monitor({"vm-one": {0: one, 1: two}, **{other: {} for other in others}}),
     ]
     return azure_scenario("linux-vm", calls, (True,))
 

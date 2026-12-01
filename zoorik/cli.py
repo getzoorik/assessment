@@ -1,8 +1,9 @@
 """The zoorik command: zoorik assess reads every signed-in cloud and writes one report.
 
 run() is the whole command on a Runtime, which tests replace, and main() runs it on this computer. It reads what each
-cloud's CLI covers, runs the Kubernetes and Disks parts side by side, writes the report and says what it found. A stop
-signal ends the run at once, with a note of what had started in the user's cloud. Nothing imports this module.
+cloud's CLI covers, runs the Kubernetes, Disks and Account parts side by side, counts what can be saved on what they
+leave, writes the report and says what it found. A stop signal ends the run at once, with a note of what had started in
+the user's cloud. Nothing imports this module.
 """
 
 import argparse
@@ -12,19 +13,29 @@ import sys
 import textwrap
 import traceback
 from concurrent import futures
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Set, Tuple, TypeVar, Union
+from typing import Any, Callable, Dict, List, NoReturn, Optional, Sequence, Tuple, TypeVar, Union, overload
 
 from zoorik import CONTACT, __version__
+from zoorik.account.assessment import (
+    AccountAssessment,
+    AccountCloud,
+    AccountRead,
+    AccountRows,
+    aws_account,
+    azure_account,
+)
+from zoorik.account.aws_billing import AwsBills
+from zoorik.account.azure_billing import AzureBills
+from zoorik.account.billing import BillReader, bill_days, read_bills
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope, OtherDirectory
 from zoorik.cloud.cli import Host
-from zoorik.cloud.keys import AWS
 from zoorik.cloud.shell import CloudShell, cloud_shell
 from zoorik.cloud.started import StartedCommands
-from zoorik.console import Console
+from zoorik.console import Console, Progress
 from zoorik.disks.assessment import SCOPE_WORDS, DiskCloud, DisksAssessment, aws_disks, azure_disks
 from zoorik.disks.model import DisksResult
 from zoorik.errors import AssessmentError, ReportNotWritable, ToolNotInstalled
@@ -59,7 +70,7 @@ from zoorik.report.document import Run, report
 from zoorik.report.figures import titled
 from zoorik.report.names import Names
 from zoorik.report.parts import Parts, disks_saving, gather
-from zoorik.savings import Saving
+from zoorik.savings import Place, Saving
 from zoorik.system.clock import SystemClock
 from zoorik.system.runtime import Runtime, real_runtime
 
@@ -76,7 +87,7 @@ DESCRIPTION = (
     f"AWS account the az and aws CLIs are signed in to, and writes one PDF report for you to email to {CONTACT}."
 )
 ASSESS = "read every signed-in Azure and AWS account and write the report"
-# What the two parts count, below the options of assess --help.
+# What the parts count, below the options of assess --help.
 STEPS = (
     "The Kubernetes saving, step by step, each step on what the one before left:\n"
     "  1. smaller pods: each container's request becomes its peak use x 1.1\n"
@@ -93,10 +104,15 @@ STEPS = (
     " 10. spot: 20% of the machines, rounded up, all month\n"
     "\n"
     "What you can save yourself, counted apart from that:\n"
+    "  - non-production off at nights and weekends\n"
+    "  - a 1-year commitment for the machines that run all day\n"
     "  - cluster fees and support fees: a control plane on a cheaper tier, and a\n"
     "    Kubernetes version in standard support\n"
     "  - shared load balancers (EKS): one for the Ingresses that can share one\n"
-    "  - machines that never joined their cluster, and clusters with no apps"
+    "  - machines that never joined their cluster, and clusters with no apps\n"
+    "  - disks attached to nothing, and cheaper types for the others\n"
+    "  - stopped VMs that are still billed\n"
+    "  - cheaper VM types, and ARM ones"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78
@@ -123,6 +139,7 @@ DOWNLOAD: Dict[Optional[CloudShell], Tuple[str, ...]] = {
 Scope = TypeVar("Scope")
 First = TypeVar("First")
 Second = TypeVar("Second")
+Third = TypeVar("Third")
 
 
 @dataclass(frozen=True)
@@ -181,6 +198,27 @@ class Clouds:
             regions = count(len(self.aws_scope.regions), "enabled region")
             lines.append(f"{self.aws.cloud}: account {self.aws_scope.account}, {regions}")
         return lines + [f"{cloud.cloud}: {cloud.reason}" for cloud in self.unread]
+
+
+@dataclass(frozen=True)
+class CloudParts:
+    """One cloud as each part of the run reads it, and what reads its bills and its clusters' load balancers."""
+
+    clusters: ClusterCloud
+    disks: DiskCloud
+    account: AccountCloud
+    bills: BillReader
+    # None where Ingresses share a load balancer by themselves.
+    balancers: Tuple[AwsBalancers, ...]
+
+
+@dataclass(frozen=True)
+class Results:
+    """What the parts found: the clusters, the VMs' disks, and what the customer can save, row by row."""
+
+    kubernetes: KubernetesResult
+    disks: DisksResult
+    manual: Tuple[Saving, ...]
 
 
 def main() -> None:
@@ -271,9 +309,11 @@ def assess(chosen: Options, runtime: Runtime, started: StartedCommands) -> int:
     shell = cloud_shell(runtime.env)
     for line in start_lines(clouds, shell):
         console.line(line)
-    kubernetes, disks, manual = run_parts(clouds, chosen, runtime, host)
+    found = cloud_parts(clouds, chosen, runtime, host)
+    results = run_parts(found, SampleWindow(chosen.sample_minutes), runtime)
+    kubernetes, disks = results.kubernetes, results.disks
     console.clear_status()
-    parts = gather((kubernetes.today, disks.today), part_one(kubernetes), [disks_saving(disks)], manual, None)
+    parts = gather((kubernetes.today, disks.today), part_one(kubernetes), [disks_saving(disks)], results.manual, None)
     if parts.today == 0 and not parts.manual:
         return nothing_found(console, clouds, kubernetes, disks, parts)
     facts = Run(begun, chosen.sample_minutes, clouds.read, clouds.unread, clouds.elsewhere)
@@ -309,60 +349,124 @@ def start_lines(clouds: Clouds, shell: Optional[CloudShell]) -> List[str]:
     return [START.format(version=__version__), *idle, *clouds.lines()]
 
 
-def run_parts(
-    clouds: Clouds, chosen: Options, runtime: Runtime, host: Host
-) -> Tuple[KubernetesResult, DisksResult, List[Saving]]:
-    """Run the Kubernetes and Disks parts side by side on the clouds read; give their results and the manual rows."""
+def azure_parts(cli: AzureCli, scope: AzureScope, readers: Readers, runtime: Runtime) -> CloudParts:
+    """Make the parts of the subscriptions of scope, which keep each price list and each metric they read."""
+    machines, disks = AzureMachinePrices(runtime.http), AzureDiskPrices(runtime.http)
+    prices, use = PriceLists(machines, disks, AzureFees(runtime.http)), AzureUse(cli, scope)
+    return CloudParts(
+        clusters=azure_clusters(cli, scope, prices, readers, runtime.clock),
+        disks=azure_disks(cli, scope, disks, use),
+        account=azure_account(cli, scope, disks, machines, use),
+        bills=AzureBills(cli, machines, disks),
+        balancers=(),
+    )
+
+
+def aws_parts(cli: AwsCli, scope: AwsScope, readers: Readers, runtime: Runtime) -> CloudParts:
+    """Make the parts of the account of scope, which keep each price list and each metric they read."""
+    machines, disks, clock = AwsMachinePrices(cli, runtime.clock), AwsEbsPrices(cli), runtime.clock
+    prices, use = PriceLists(machines, disks, AwsFees(cli)), AwsUse(cli)
+    return CloudParts(
+        clusters=aws_clusters(cli, scope, prices, readers, clock),
+        disks=aws_disks(cli, scope, disks, use, clock),
+        account=aws_account(cli, scope, disks, machines, use),
+        bills=AwsBills(cli, machines, disks),
+        balancers=(AwsBalancers(cli, BalancerPrices(PriceList(cli)), clock.now()),),
+    )
+
+
+def cloud_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -> List[CloudParts]:
+    """Make the parts of each cloud whose CLI read what it covers."""
     invoke = None if chosen.no_invoke else partial(InvokeKubeApi, clouds.azure)
     readers = Readers(partial(DirectKubeApi, host), invoke)
-    cluster_clouds: List[ClusterCloud] = []
-    disk_clouds: List[DiskCloud] = []
-    balancers: List[AwsBalancers] = []
+    parts: List[CloudParts] = []
     if isinstance(clouds.azure_scope, AzureScope):
-        directory, http = clouds.azure_scope, runtime.http
-        azure = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http), AzureFees(http))
-        cluster_clouds.append(azure_clusters(clouds.azure, directory, azure, readers, runtime.clock))
-        disk_clouds.append(azure_disks(clouds.azure, directory, azure.disks, AzureUse(clouds.azure, directory)))
+        parts.append(azure_parts(clouds.azure, clouds.azure_scope, readers, runtime))
     if isinstance(clouds.aws_scope, AwsScope):
-        account, cli = clouds.aws_scope, clouds.aws
-        aws = PriceLists(AwsMachinePrices(cli, runtime.clock), AwsEbsPrices(cli), AwsFees(cli))
-        cluster_clouds.append(aws_clusters(cli, account, aws, readers, runtime.clock))
-        disk_clouds.append(aws_disks(cli, account, aws.disks, AwsUse(cli), runtime.clock))
-        balancers.append(AwsBalancers(cli, BalancerPrices(PriceList(cli)), runtime.clock.now()))
-    console = runtime.console
-    window = SampleWindow(chosen.sample_minutes)
-    kubernetes = KubernetesAssessment(cluster_clouds, window, console.part(KUBERNETES))
-    disks = DisksAssessment(disk_clouds, runtime.clock, runtime.prompt, console.part(DISKS))
-    progress = console.part(ACCOUNT).progress("load balancers")
-    clusters, pools = side_by_side(kubernetes.run, disks.run)
-    shared = [each.shared(clusters.with_apps(AWS), progress) for each in balancers]
-    return clusters, pools, manual_rows(clusters, shared)
+        parts.append(aws_parts(clouds.aws, clouds.aws_scope, readers, runtime))
+    return parts
 
 
-def side_by_side(first: Callable[[], First], second: Callable[[], Second]) -> Tuple[First, Second]:
-    """Run first and second in two threads and give their results; a failure in either is raised at once.
+def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runtime) -> Results:
+    """Read every part side by side, then count what the customer can save on what the first two leave."""
+    console, clock = runtime.console, runtime.clock
+    kubernetes = KubernetesAssessment([cloud.clusters for cloud in clouds], window, console.part(KUBERNETES))
+    disks = DisksAssessment([cloud.disks for cloud in clouds], clock, runtime.prompt, console.part(DISKS))
+    part = console.part(ACCOUNT)
+    account = AccountAssessment([cloud.account for cloud in clouds], clock, part)
+    clusters, pools, estate = side_by_side(kubernetes.run, disks.run, account.read)
+    readers = {cloud.account.key: cloud.bills for cloud in clouds}
+    rows, bills, shared = side_by_side(
+        lambda: account.count(estate, pools.taken, pools.pooled_vms),
+        lambda: read_bills(readers, *billed(clusters, pools, estate), bill_days(clock.now())),
+        lambda: shared_balancers(clouds, clusters, part.progress("load balancers")),
+    )
+    commitment = account.commitment(estate, (*clusters.all_day, *rows.all_day), bills)
+    return Results(clusters, pools, manual_rows(clusters, shared, rows, commitment))
+
+
+def billed(clusters: KubernetesResult, pools: DisksResult, estate: AccountRead) -> Tuple[List[Place], List[Place]]:
+    """Give where every machine and every disk is whose bill says what is paid for it."""
+    vms = [Place(result.vm.cloud, result.vm.account, result.vm.region) for result in pools.vms]
+    machines = [machine.place for each in estate.estates for machine in each.machines]
+    disks = [disk.place for each in estate.estates for disk in each.disks]
+    return [*clusters.places, *vms, *machines], [*clusters.places, *vms, *disks]
+
+
+def shared_balancers(clouds: Sequence[CloudParts], clusters: KubernetesResult, progress: Progress) -> List[Shared]:
+    """Count the load balancers that the Ingresses of each cluster with apps can share."""
+    found = [
+        (reader, [place for place in clusters.with_apps if place.cloud == cloud.account.key])
+        for cloud in clouds
+        for reader in cloud.balancers
+    ]
+    return [reader.shared(places, progress) for reader, places in found]
+
+
+@overload
+def side_by_side(first: Callable[[], First], second: Callable[[], Second], /) -> Tuple[First, Second]: ...
+
+
+@overload
+def side_by_side(
+    first: Callable[[], First], second: Callable[[], Second], third: Callable[[], Third], /
+) -> Tuple[First, Second, Third]: ...
+
+
+def side_by_side(*calls: Callable[[], Any]) -> Tuple[Any, ...]:
+    """Run calls in a thread each and give their results; a failure in any is raised at once.
 
     The main thread only waits, waking every WAIT_SECONDS. A stop signal's handler runs in it, so it must hold no lock
     the handler takes, and the short waits let the handler run at once on Windows too.
     """
-    executor = ThreadPoolExecutor(2)
+    executor = ThreadPoolExecutor(len(calls))
     try:
-        one, two = executor.submit(first), executor.submit(second)
-        waiting: Set[Future[Any]] = {one, two}
+        started = [executor.submit(call) for call in calls]
+        waiting = set(started)
         while waiting:
             done, waiting = futures.wait(waiting, WAIT_SECONDS, futures.FIRST_EXCEPTION)
             for future in done:
-                # A thread's failure is raised as soon as it is done, whether or not the other one is.
+                # A thread's failure is raised as soon as it is done, whether or not the others are.
                 future.result()
-        return one.result(), two.result()
+        return tuple(future.result() for future in started)
     finally:
-        # A thread still running when the other fails is not waited for: the run is ending.
+        # A thread still running when another fails is not waited for: the run is ending.
         executor.shutdown(wait=False)
 
 
-def manual_rows(kubernetes: KubernetesResult, shared: Sequence[Shared]) -> List[Saving]:
+def manual_rows(
+    kubernetes: KubernetesResult, shared: Sequence[Shared], account: AccountRows, commitment: Saving
+) -> Tuple[Saving, ...]:
     """Give what the customer can save with steps of their own, row by row, in the order the report gives them."""
-    return [*kubernetes.fees, *(row for each in shared for row in each.savings), *kubernetes.unused]
+    return (
+        account.scheduled,
+        commitment,
+        *kubernetes.fees,
+        *(row for each in shared for row in each.savings),
+        *kubernetes.unused,
+        *account.disks,
+        *account.machines,
+    )
 
 
 def nothing_found(

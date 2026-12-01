@@ -4,9 +4,9 @@ import unittest
 from dataclasses import replace
 from typing import Any, List, Mapping, Optional, Sequence
 
+from tests.replay.bills import DAYS
 from tests.replay.fake_cloud import CapturingConsole
 from tests.unit.account import VIRGINIA
-from tests.unit.bills import DAYS
 from tests.unit.vms import Prices, Types, VmUses, machine
 from zoorik.account.billing import Billing, Bills, Paid
 from zoorik.account.commitment import always_on, one_year
@@ -59,7 +59,7 @@ class OneYearTest(unittest.TestCase):
         items = (Item(Kind.TYPE, f"3 x {D4S}", Place(AZURE, "", "eastus"), "", 160.98),)
         expected = Saving(
             "A 1-year commitment",
-            "these machines run all year",
+            "these machines run all year, and have no commitment where the bill of the last 30 days shows none",
             "Buy 1-year reservations (Azure) or a 1-year EC2 Instance Savings Plan (AWS), nothing upfront.",
             items,
         )

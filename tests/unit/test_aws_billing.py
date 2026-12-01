@@ -3,8 +3,8 @@
 import json
 from typing import Dict, List, Sequence, Tuple
 
+from tests.replay.bills import COMPUTE, DAYS, cost_and_usage, cost_month
 from tests.replay.recording import Call
-from tests.unit.bills import COMPUTE, DAYS, cost_and_usage, cost_month
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.account.aws_billing import AwsBills
 from zoorik.account.billing import Billing, BillRegions, Paid

@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from typing import Dict, List, Sequence
 from unittest import mock
 
+from tests.replay.bills import COMPUTE, DAYS, cost_and_usage, cost_month
 from tests.replay.recording import Call
-from tests.unit.bills import COMPUTE, DAYS, cost_and_usage, cost_month
 from tests.unit.clis import CloudTestCase, answer, aws, failing, get_metric_data
 from tests.unit.ec2 import NO_FACTS, NO_TYPE_FACTS
 from zoorik.cloud.aws import (

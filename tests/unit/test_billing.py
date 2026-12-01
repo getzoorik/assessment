@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timezone
 from typing import Dict, List, Mapping, Tuple, Union
 
-from tests.unit.bills import DAYS
+from tests.replay.bills import DAYS
 from zoorik.account.billing import (
     Billing,
     BillRegions,
