@@ -117,11 +117,11 @@ class AzureUnusedPrices:
         service, region = key
         kinds = f"(priceType eq '{REGULAR}' or priceType eq '{DEV_TEST}')"
         query = f"armRegionName eq '{region}' and serviceName eq '{service}' and {kinds}"
-        lowest: AzurePrices = {}
+        prices: AzurePrices = {}
         for item in hourly_items(self._http, query):
             meter = meter_of(item)
-            lowest[meter] = min(item.usd, lowest.get(meter, item.usd))
-        return lowest
+            prices[meter] = min(item.usd, prices.get(meter, item.usd))
+        return prices
 
 
 class AwsUnusedPrices:

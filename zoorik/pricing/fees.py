@@ -59,12 +59,12 @@ class AzureFees:
         """Read the price of each fee a cluster may pay in the region."""
         query = f"armRegionName eq '{region}' and serviceName eq 'Azure Kubernetes Service'"
         fees = {fee.value: fee for fee in AksFee}
-        lowest: Dict[AksFee, float] = {}
+        prices: Dict[AksFee, float] = {}
         for item in hourly_items(self._http, f"{query} and priceType eq 'Consumption'"):
             fee = fees.get((item.product, item.meter))
             if fee is not None:
-                lowest[fee] = min(item.usd, lowest.get(fee, item.usd))
-        return lowest
+                prices[fee] = min(item.usd, prices.get(fee, item.usd))
+        return prices
 
     def _read_defender(self, region: str) -> float:
         """Read the region's price of a vCPU."""

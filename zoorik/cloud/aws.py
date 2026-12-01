@@ -960,15 +960,15 @@ def _cluster_version(record: Record) -> Tuple[str, str]:
 
 def _query_parts(series: Sequence[CloudWatchSeries]) -> List[List[str]]:
     """Write each series' query, in parts of at most METRICS_A_CALL queries and QUERIES_LENGTH characters."""
-    parts: List[List[str]] = []
+    calls: List[List[str]] = []
     length = 0
     for one in series:
-        if not parts or len(parts[-1]) == METRICS_A_CALL or length > QUERIES_LENGTH:
-            parts.append([])
+        if not calls or len(calls[-1]) == METRICS_A_CALL or length > QUERIES_LENGTH:
+            calls.append([])
             length = 0
-        parts[-1].append(_query(len(parts[-1]), one))
-        length += len(parts[-1][-1])
-    return parts
+        calls[-1].append(_query(len(calls[-1]), one))
+        length += len(calls[-1][-1])
+    return calls
 
 
 def _query(index: int, series: CloudWatchSeries) -> str:
