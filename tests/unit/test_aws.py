@@ -17,6 +17,8 @@ from zoorik.cloud.aws import (
     INSTANCE_TYPES_TIMEOUT,
     METRIC_TOTALS,
     PRICE_LIST_TIMEOUT,
+    AppBalancer,
+    AppListener,
     AttachedVolume,
     AutoScalingGroup,
     AwsCli,
@@ -26,11 +28,16 @@ from zoorik.cloud.aws import (
     EbsVolume,
     Ec2Instance,
     EksCluster,
+    InboundRule,
     InstanceFacts,
     Invocation,
+    ListenerAction,
+    ListenerRule,
     Maxima,
     MetricTotals,
     PriceDimension,
+    RuleCondition,
+    SecurityGroup,
     SpotPrice,
     TypeFacts,
     VolumeHolder,
@@ -1276,3 +1283,223 @@ class MetricTotalsTest(CloudTestCase):
     def test_no_metric_asks_nothing(self) -> None:
         """A region with nothing to ask for makes no call."""
         self.assertEqual(self.totals([], 0), [])
+
+
+class LoadBalancersTest(CloudTestCase):
+    """Elastic Load Balancing, and what stands around a load balancer."""
+
+    def cli(self, *calls: Call) -> AwsCli:
+        """Make an AWS that answers from calls."""
+        host, _ = self.host(calls)
+        return AwsCli(host, StartedCommands())
+
+    def elb(self, *args: str) -> List[str]:
+        """Give an Elastic Load Balancing command of eu-west-1."""
+        return aws("elbv2", *args, "--region", "eu-west-1")
+
+    def test_application_load_balancers_are_read(self) -> None:
+        """The other kinds aren't asked about, and one that can't be read leaves out only itself."""
+        record: Dict[str, object] = {
+            "LoadBalancerArn": "arn-one",
+            "Type": "application",
+            "State": {"Code": "active"},
+            "Scheme": "internal",
+            "VpcId": "vpc-one",
+            "IpAddressType": "ipv4",
+            "AvailabilityZones": [{"ZoneName": "eu-west-1a"}, {"ZoneName": "eu-west-1b"}],
+            "SecurityGroups": ["sg-one", "sg-two"],
+            "CreatedTime": "2026-01-05T09:00:00.120000+00:00",
+        }
+        outpost = {"ZoneName": "eu-west-1a", "OutpostId": "op-one"}
+        placed = {**record, "LoadBalancerArn": "arn-two", "AvailabilityZones": [outpost]}
+        local = {**record, "LoadBalancerArn": "arn-three", "AvailabilityZones": [{"ZoneName": "eu-west-1-abc-1a"}]}
+        odd = {key: value for key, value in record.items() if key != "VpcId"}
+        others = [{"LoadBalancerArn": f"arn-{kind}", "Type": kind} for kind in ("network", "gateway")]
+        listing = answer(self.elb("describe-load-balancers"), {"LoadBalancers": [record, *others, odd, placed, local]})
+        found = self.cli(listing).app_balancers("eu-west-1")
+        one = AppBalancer(
+            arn="arn-one",
+            state="active",
+            scheme="internal",
+            vpc="vpc-one",
+            addresses="ipv4",
+            sites=frozenset(("eu-west-1",)),
+            security_groups=frozenset(("sg-one", "sg-two")),
+            created="2026-01-05T09:00:00.120000+00:00",
+        )
+        two = replace(one, arn="arn-two", sites=frozenset(("op-one",)))
+        three = replace(one, arn="arn-three", sites=frozenset(("eu-west-1-abc-1",)))
+        self.assertEqual(found.read, (one, two, three))
+        self.assertEqual([row.reason for row in found.unreadable], ["its record can't be read: VpcId is missing"])
+
+    def test_tags_are_read_twenty_load_balancers_at_a_time(self) -> None:
+        """21 load balancers take two calls; a tag may have no value, and a load balancer no tags."""
+        arns = [f"arn-{index}" for index in range(21)]
+        first: List[Dict[str, object]] = [{"ResourceArn": arn, "Tags": []} for arn in arns[1:20]]
+        first.append({"ResourceArn": "arn-0", "Tags": [{"Key": "team", "Value": "web"}, {"Key": "kept"}]})
+        second = [{"ResourceArn": "arn-20", "Tags": [{"Key": "team", "Value": "shop"}]}]
+        tags = self.cli(
+            answer(self.elb("describe-tags", "--resource-arns", *arns[:20]), {"TagDescriptions": first}),
+            answer(self.elb("describe-tags", "--resource-arns", "arn-20"), {"TagDescriptions": second}),
+        ).balancer_tags("eu-west-1", arns)
+        self.assertEqual(
+            (tags["arn-0"], tags["arn-1"], tags["arn-20"]), ({"team": "web", "kept": ""}, {}, {"team": "shop"})
+        )
+
+    def test_tags_that_cannot_be_read_are_not_among_them(self) -> None:
+        """A load balancer with no list of tags has none; the odd ones leave out only themselves."""
+        asked = self.elb("describe-tags", "--resource-arns", "arn-one", "arn-two", "arn-three")
+        records = [
+            {"ResourceArn": "arn-one"},
+            {"ResourceArn": "arn-two", "Tags": [{"Value": "web"}]},
+            {"Tags": []},
+            {"ResourceArn": "arn-three", "Tags": [{"Key": "team", "Value": "web"}]},
+        ]
+        cli = self.cli(answer(asked, {"TagDescriptions": records}))
+        tags = cli.balancer_tags("eu-west-1", ["arn-one", "arn-two", "arn-three"])
+        self.assertEqual(tags, {"arn-one": {}, "arn-three": {"team": "web"}})
+
+    def test_quotas_are_read_by_name(self) -> None:
+        """AWS gives each quota as text."""
+        limits = {"Limits": [{"Name": "rules-per-application-load-balancer", "Max": "100"}]}
+        found = self.cli(answer(self.elb("describe-account-limits"), limits)).balancer_limits("eu-west-1")
+        self.assertEqual(found, {"rules-per-application-load-balancer": 100})
+
+    def test_a_quota_that_is_not_a_number_is_not_among_them(self) -> None:
+        """Nor is one that isn't a finite number; the others are read."""
+        for most in ("many", "nan", "inf", "1e400", "9" * 5000, "", None, 100):
+            with self.subTest(str(most)[:9]):
+                limits = {"Limits": [{"Name": "rules", "Max": most}, {"Max": "1"}, {"Name": "targets", "Max": "1000"}]}
+                found = self.cli(answer(self.elb("describe-account-limits"), limits)).balancer_limits("eu-west-1")
+                self.assertEqual(found, {"targets": 1000})
+
+    def test_the_web_acl_of_a_load_balancer_is_named(self) -> None:
+        """None when it has none: the query gives an answer that is never empty, which aws would print nothing for."""
+        asked = ("wafv2", "get-web-acl-for-resource", "--resource-arn", "arn-one", "--query", "{acl: WebACL.ARN}")
+        argv = aws(*asked, "--region", "eu-west-1")
+        for acl in ("acl-one", None):
+            with self.subTest(acl):
+                found = self.cli(answer(argv, {"acl": acl})).balancer_firewall("eu-west-1", "arn-one")
+                self.assertEqual(found, acl)
+
+    def test_target_groups_are_read_by_load_balancer(self) -> None:
+        """One call gives the region's; a target group behind no load balancer is nobody's."""
+        groups: List[Dict[str, object]] = [
+            {"TargetGroupArn": "group-one", "LoadBalancerArns": ["arn-one"]},
+            {"TargetGroupArn": "group-two", "LoadBalancerArns": []},
+            {"TargetGroupArn": "group-three", "LoadBalancerArns": ["arn-one"]},
+            {"TargetGroupArn": "group-four"},
+        ]
+        found = self.cli(answer(self.elb("describe-target-groups"), {"TargetGroups": groups}))
+        self.assertEqual(found.balancer_target_groups("eu-west-1"), {"arn-one": ("group-one", "group-three")})
+
+    def test_targets_are_counted(self) -> None:
+        """Each target that is registered counts, healthy or not."""
+        argv = self.elb("describe-target-health", "--target-group-arn", "group-one")
+        targets = [{"Target": {"Id": name}, "TargetHealth": {"State": "unhealthy"}} for name in ("i-one", "i-two")]
+        found = self.cli(answer(argv, {"TargetHealthDescriptions": targets})).target_count("eu-west-1", "group-one")
+        self.assertEqual(found, 2)
+
+    def test_listeners_are_read(self) -> None:
+        """How an HTTPS listener checks its clients, and what each does with a request no rule takes."""
+        https = {
+            "ListenerArn": "listener-one",
+            "Port": 443,
+            "Protocol": "HTTPS",
+            "MutualAuthentication": {
+                "Mode": "verify",
+                "TrustStoreArn": "store-one",
+                "IgnoreClientCertificateExpiry": False,
+                "TrustStoreAssociationStatus": "active",
+            },
+            "DefaultActions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": "404"}}],
+        }
+        to = {
+            "Protocol": "HTTPS",
+            "Port": "443",
+            "Host": "#{host}",
+            "Path": "/#{path}",
+            "Query": "#{query}",
+            "StatusCode": "HTTP_301",
+        }
+        http = {
+            "ListenerArn": "listener-two",
+            "Port": 80,
+            "Protocol": "HTTP",
+            "DefaultActions": [{"Type": "redirect", "RedirectConfig": to}, {"Type": "forward"}],
+        }
+        argv = self.elb("describe-listeners", "--load-balancer-arn", "arn-one")
+        found = self.cli(answer(argv, {"Listeners": [https, http]})).app_listeners("eu-west-1", "arn-one")
+        not_found = ListenerAction("fixed-response", ("404", ""))
+        redirect = ListenerAction("redirect", ("HTTPS", "443", "#{host}", "/#{path}", "#{query}", "HTTP_301"))
+        self.assertEqual(
+            found,
+            (
+                AppListener("listener-one", 443, "HTTPS", ("verify", "store-one", "False"), (not_found,)),
+                AppListener("listener-two", 80, "HTTP", (), (redirect, ListenerAction("forward", ()))),
+            ),
+        )
+
+    def test_rules_are_read_in_the_order_they_are_tried(self) -> None:
+        """By their priority as a number, without the default one; a condition on hosts or paths gives its values."""
+        path = {"Field": "path-pattern", "Values": ["/*"], "PathPatternConfig": {"Values": ["/*"]}}
+        host = {"Field": "host-header", "HostHeaderConfig": {"Values": ["a.com", "b.com"]}}
+        regex = {"Field": "host-header", "HostHeaderConfig": {"RegexValues": ["^a"]}, "RegexValues": ["^a"]}
+        header = {"Field": "http-header", "HttpHeaderConfig": {"HttpHeaderName": "x", "Values": ["1"]}}
+        forward = [{"Type": "forward", "TargetGroupArn": "group-one"}]
+        rules = [
+            {"Priority": "10", "IsDefault": False, "Conditions": [regex, header], "Actions": forward},
+            {"Priority": "9", "IsDefault": False, "Conditions": [host, path], "Actions": forward},
+            {"Priority": "default", "IsDefault": True, "Conditions": [], "Actions": forward},
+        ]
+        argv = self.elb("describe-rules", "--listener-arn", "listener-one")
+        found = self.cli(answer(argv, {"Rules": rules})).listener_rules("eu-west-1", "listener-one")
+        hosts, paths = RuleCondition("host-header", ("a.com", "b.com")), RuleCondition("path-pattern", ("/*",))
+        others = (RuleCondition("host-header", ()), RuleCondition("http-header", ()))
+        actions = (ListenerAction("forward", ()),)
+        self.assertEqual(found, (ListenerRule((hosts, paths), actions), ListenerRule(others, actions)))
+
+    def test_certificates_are_read(self) -> None:
+        """The default one with the others, each once."""
+        argv = self.elb("describe-listener-certificates", "--listener-arn", "listener-one")
+        listed = [{"CertificateArn": arn, "IsDefault": arn == "cert-one"} for arn in ("cert-one", "cert-two")]
+        found = self.cli(answer(argv, {"Certificates": listed})).listener_certificates("eu-west-1", "listener-one")
+        self.assertEqual(found, frozenset(("cert-one", "cert-two")))
+
+    def test_security_groups_are_read(self) -> None:
+        """What each lets in: addresses, prefix lists and other groups, on some ports or on all."""
+        permission = {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 444,
+            "IpRanges": [{"CidrIp": "10.0.0.0/8", "Description": "office"}],
+            "Ipv6Ranges": [{"CidrIpv6": "::/0"}],
+            "PrefixListIds": [{"PrefixListId": "pl-one"}],
+            "UserIdGroupPairs": [{"GroupId": "sg-two", "UserId": "account-one"}],
+        }
+        groups = [
+            {"GroupId": "sg-one", "Tags": [{"Key": "team", "Value": "web"}], "IpPermissions": [permission]},
+            {"GroupId": "sg-two", "IpPermissions": [{"IpProtocol": "-1", "IpRanges": []}]},
+        ]
+        argv = aws("ec2", "describe-security-groups", "--region", "eu-west-1")
+        found = self.cli(answer(argv, {"SecurityGroups": groups})).security_groups("eu-west-1")
+        sources = frozenset(("10.0.0.0/8", "::/0", "pl-one", "sg-two"))
+        self.assertEqual(
+            found,
+            {
+                "sg-one": SecurityGroup({"team": "web"}, (InboundRule("tcp", 443, 444, sources),)),
+                "sg-two": SecurityGroup({}, (InboundRule("-1", 0, 65535, frozenset()),)),
+            },
+        )
+
+    def test_security_groups_that_cannot_be_read_are_not_among_them(self) -> None:
+        """One with a rule, a tag or an id that is odd leaves out only itself."""
+        groups = [
+            {"GroupId": "sg-one", "IpPermissions": [{"IpProtocol": "tcp", "UserIdGroupPairs": [{"UserId": "1"}]}]},
+            {"GroupId": "sg-two", "IpPermissions": [], "Tags": [{"Value": "web"}]},
+            {"IpPermissions": []},
+            {"GroupId": "sg-three", "IpPermissions": []},
+        ]
+        argv = aws("ec2", "describe-security-groups", "--region", "eu-west-1")
+        found = self.cli(answer(argv, {"SecurityGroups": groups})).security_groups("eu-west-1")
+        self.assertEqual(found, {"sg-three": SecurityGroup({}, ())})

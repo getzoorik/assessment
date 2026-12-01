@@ -10,7 +10,7 @@ from functools import partial
 from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.account.unused import Found, Reasons, Unused, not_counted, part_unused, priced
-from zoorik.cloud.aws import EC2_PRICES, AwsCli, AwsScope, CloudWatchSeries, MetricTotals
+from zoorik.cloud.aws import EC2_PRICES, AwsCli, AwsScope, CloudWatchSeries, MetricTotals, balancer_name
 from zoorik.cloud.cli import Window, utc_text
 from zoorik.cloud.fields import Listed, Record, listed
 from zoorik.cloud.keys import AWS
@@ -37,8 +37,6 @@ BY_ZONE = "gateway"
 BALANCER_HOURS = "LoadBalancerUsage"
 OUTPOST_BALANCER_HOURS = "Outposts-LoadBalancerUsage"
 CLASSIC = AwsMeter(ELB_PRICES, (("operation", "LoadBalancing"),), BALANCER_HOURS)
-# A load balancer's metrics name it by what follows this in its ARN.
-ARN_NAME = ":loadbalancer/"
 # A regional NAT gateway is charged for each zone it is in.
 ZONAL_NAT = AwsMeter(EC2_PRICES, (("operation", "NatGateway"),), "NatGateway-Hours")
 # How an address of a regional gateway says that it keeps the gateway in no zone.
@@ -248,7 +246,7 @@ def balancer(taken: FrozenSet[str], window: Window, row: Record) -> Optional[Can
     if arn in taken or kind not in BALANCERS:
         return None
     namespace, came, operation = BALANCERS[kind]
-    name = arn.split(ARN_NAME)[-1]
+    name = balancer_name(arn)
     # The capacity it used is reported in every hour, and what came to it only in hours in which something did.
     series = tuple(metric_of(namespace, metric, "LoadBalancer", name, "Sum") for metric in ("ConsumedLCUs", came))
     zones = row.records("AvailabilityZones")
