@@ -14,8 +14,9 @@ from zoorik.account.model import Feature, Machine
 from zoorik.cloud.azure import AzureCli, ComputeSku
 from zoorik.savings import Place
 
-# Such as Standard_E8-4ads_v5: the series' letters, its vCPUs, what a size of it has, and its version.
-NAME = re.compile(r"standard_([a-z]+?)(\d+)(?:-\d+)?([a-z]*)(?:_v(\d+))?")
+# Such as Standard_E8-4ads_v5: the series' letters, its vCPUs, what a size of it has, and its version. What a GPU or
+# confidential size has besides, such as the A10 of Standard_NV36ads_A10_v5, is before the version.
+NAME = re.compile(r"standard_([a-z]+?)(\d+)(?:-\d+)?([a-z]*)(?:_[a-z0-9]+)*?(?:_v(\d+))?")
 # The series whose sizes of version 3 and up send 500 Mbit/s or more for each vCPU, up to 24,000; but those of the D
 # series' version 3, and of the E series' version 5 with more disk throughput, stop earlier.
 GENERAL_SERIES = ("d", "e", "f")

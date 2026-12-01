@@ -53,7 +53,7 @@ class NamesTest(unittest.TestCase):
     """What a size's name says."""
 
     def test_names(self) -> None:
-        """Its series, what it has by letter, and its version; constrained vCPUs say nothing."""
+        """Its series, what it has by letter, and its version; constrained vCPUs and accelerators say nothing."""
         for name, expected in (
             ("Standard_D4s_v5", SizeName("d", "s", 5)),
             ("Standard_E8-4ads_v5", SizeName("e", "ads", 5)),
@@ -62,6 +62,10 @@ class NamesTest(unittest.TestCase):
             ("Standard_DC4as_v5", SizeName("dc", "as", 5)),
             ("Standard_E48bds_v5", SizeName("e", "bds", 5)),
             ("Standard_NC6s_v3", SizeName("nc", "s", 3)),
+            ("Standard_NV36ads_A10_v5", SizeName("nv", "ads", 5)),
+            ("Standard_NC24lds_xl_RTXPRO6000BSE_v6", SizeName("nc", "lds", 6)),
+            ("Standard_DC16as_cc_v5", SizeName("dc", "as", 5)),
+            ("Standard_M96s_1_v3", SizeName("m", "s", 3)),
             ("Basic_A1", SizeName("", "", 0)),
             ("", SizeName("", "", 0)),
         ):
@@ -225,6 +229,9 @@ class AzureTypeTest(unittest.TestCase):
         """A size with GPUs, or for high performance or confidential computing, is like none but itself."""
         for name, kin in (
             ("Standard_NC6s_v3", "standard_nc6s_v3"),
+            ("Standard_NV36ads_A10_v5", "standard_nv36ads_a10_v5"),
+            ("Standard_NC80adis_H100_v5", "standard_nc80adis_h100_v5"),
+            ("Standard_EC16as_cc_v5", "standard_ec16as_cc_v5"),
             ("Standard_HB120rs_v3", "standard_hb120rs_v3"),
             ("Standard_DC4as_v5", "standard_dc4as_v5"),
             ("Standard_EC4as_v5", "standard_ec4as_v5"),
