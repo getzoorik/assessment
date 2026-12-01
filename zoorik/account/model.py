@@ -76,6 +76,9 @@ class AccountDisk:
     # The Kubernetes volume claim it was made for, as namespace/name; "" for none.
     claim: str
     has: FrozenSet[DiskTrait]
+    # What its VM can ask of all its disks together besides what its host's cache answers; 0 where that isn't known.
+    vm_iops: int = 0
+    vm_mbps: int = 0
 
 
 class Power(Enum):

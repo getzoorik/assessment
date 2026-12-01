@@ -173,11 +173,11 @@ def to_v2(disk: AccountDisk, need: Speed) -> Optional[Offer]:
         return None
     change = f"{named(disk)} to {V2.label}, {settings(v2(size_gb, speed))}"
     if not shared:
-        return Offer(V2.label, v2(size_gb, speed), change + steps(disk))
+        return Offer(V2.label, v2(size_gb, speed), change + steps(disk), cached=False)
     # The VMs that only read a shared one have IOPS and MB/s of their own, which are charged for too.
     both = Speed(speed.iops + need.iops, speed.mbps + need.mbps)
     change = f"{change}, and {settings(v2(size_gb, need))} read-only"
-    return Offer(V2.label, v2(size_gb, both), change + steps(disk))
+    return Offer(V2.label, v2(size_gb, both), change + steps(disk), cached=False)
 
 
 def takes_v2(disk: AccountDisk) -> bool:

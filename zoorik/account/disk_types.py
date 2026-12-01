@@ -47,6 +47,8 @@ class Offer:
     change: str
     # What is charged a month for what it does, besides its price.
     charges: float = 0.0
+    # Its host can cache it, as it may cache today's.
+    cached: bool = True
 
 
 class DiskTypes(Protocol):

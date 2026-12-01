@@ -25,6 +25,7 @@ from zoorik.cloud.azure import (
     AzureCli,
     AzureScope,
     Changes,
+    ComputeSku,
     Container,
     DiskRecord,
     RegionSkus,
@@ -241,6 +242,7 @@ def disk_of(record: DiskRecord, known: Known) -> Optional[AccountDisk]:
         return None
     state = state_of(record)
     place = attached_to(record, known.vms)
+    size = size_of(place, known)
     shared = record.max_shares is not None and record.max_shares > 1
     return AccountDisk(
         id=record.id,
@@ -256,6 +258,8 @@ def disk_of(record: DiskRecord, known: Known) -> Optional[AccountDisk]:
         held=held_by(record, state, place, known.reads),
         claim=claim_of(record.tags),
         has=traits(record, place, known),
+        vm_iops=0 if size is None else size.uncached_iops or 0,
+        vm_mbps=0 if size is None else size.uncached_mbps or 0,
     )
 
 
@@ -302,10 +306,16 @@ def claim_of(tags: Mapping[str, str]) -> str:
     return f"{namespace}/{name}" if namespace and name else ""
 
 
+def size_of(place: Optional[Attached], known: Known) -> Optional[ComputeSku]:
+    """Give the size of the VM that holds a disk, where that is known."""
+    skus = None if place is None else known.sizes(place.vm)
+    return None if place is None or skus is None else skus.vm_sizes.get(place.vm.size.lower())
+
+
 def traits(record: DiskRecord, place: Optional[Attached], known: Known) -> FrozenSet[DiskTrait]:
     """Tell what a disk and the VM that holds it have."""
     skus = None if place is None else known.sizes(place.vm)
-    size = None if place is None or skus is None else skus.vm_sizes.get(place.vm.size.lower())
+    size = size_of(place, known)
     found = {
         DiskTrait.DATA: not record.os_type and (place is None or place.lun != OS_DISK),
         DiskTrait.SECTORS_512: record.sector in (None, SECTOR),

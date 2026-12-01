@@ -89,6 +89,9 @@ def disk(name: str, priced_as: DiskSpec, place: Place, **changes: Any) -> Accoun
         held=None,
         claim="",
         has=frozenset(),
+        # What Standard_D4s_v5 lists.
+        vm_iops=6400,
+        vm_mbps=145,
     )
     return replace(made, **changes)
 

@@ -190,6 +190,8 @@ class DisksTest(AccountCase):
                     DiskTrait.PREMIUM_VM,
                 )
             ),
+            vm_iops=12_800,
+            vm_mbps=290,
         )
         self.assertEqual(found, expected)
 

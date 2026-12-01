@@ -119,7 +119,7 @@ class PremiumSsdV2Test(unittest.TestCase):
         """Its type, its settings, and what changes."""
         (found,) = offers(data(P30), 2340, 78)
         change = "P30 to Premium SSD v2, 3,000 IOPS, 125 MB/s"
-        self.assertEqual(found, Offer("Premium SSD v2", spec(PREMIUM_V2, 1024, "", 3000, 125), change))
+        self.assertEqual(found, Offer("Premium SSD v2", spec(PREMIUM_V2, 1024, "", 3000, 125), change, cached=False))
 
     def test_a_standard_ssd_is_named_by_its_sizes_tier(self) -> None:
         """40 GiB is an E6, and a Premium SSD v2 of 40 GiB costs less."""
@@ -153,7 +153,7 @@ class PremiumSsdV2Test(unittest.TestCase):
         """A P10's 500 IOPS and 100 MB/s take the 3,000 and 125 that a v2's price holds, and 500 and 100 read-only."""
         (found,) = offers(data(P10, DiskTrait.SHARED), 500, 100)
         change = "P10 to Premium SSD v2, 3,000 IOPS, 125 MB/s, and 500 IOPS, 100 MB/s read-only, detached from its VMs"
-        self.assertEqual(found, Offer("Premium SSD v2", spec(PREMIUM_V2, 128, "", 3500, 225), change))
+        self.assertEqual(found, Offer("Premium SSD v2", spec(PREMIUM_V2, 128, "", 3500, 225), change, cached=False))
 
     def test_one_with_more_than_it_needs_is_set_to_less(self) -> None:
         """Whatever it has: it stays the type it is."""
@@ -207,7 +207,9 @@ class UltraDiskTest(unittest.TestCase):
         """Its sectors may be of either size, and the disk's caching and bursts have no part in it."""
         found = offers(disk("data", ULTRA, EASTUS, has=TO_V2 - {DiskTrait.SECTORS_512}), 3900, 130)
         change = "Ultra Disk to Premium SSD v2, 3,900 IOPS, 130 MB/s, through a snapshot"
-        self.assertEqual(found[1:], [Offer("Premium SSD v2", spec(PREMIUM_V2, 1024, "", 3900, 130), change)])
+        self.assertEqual(
+            found[1:], [Offer("Premium SSD v2", spec(PREMIUM_V2, 1024, "", 3900, 130), change, cached=False)]
+        )
 
     def test_one_that_lacks_what_azure_asks_or_is_shared_becomes_none(self) -> None:
         """What the VMs that only read a shared one can do isn't read."""

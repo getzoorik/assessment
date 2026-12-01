@@ -5,7 +5,7 @@ The first takes a type as good as today's. The second is what a type that keeps 
 
 import math
 from dataclasses import dataclass, replace
-from typing import Dict, Iterable, List, Mapping, Sequence, Tuple, Union
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.account.disk_types import DiskTypes, Offer, Speed
 from zoorik.account.disks import Cost, no_price, priced, to_change
@@ -87,7 +87,8 @@ class CheaperDisks:
         prices = {key: cloud.prices for key, cloud in self._clouds.items()}
         costs, unpriced = priced(own, prices, self._console.progress(f"{WHAT} prices"), WHAT)
         cases, left = self._cases(spread(costs))
-        as_good = [self._as_good(case) for case in cases]
+        needs = vm_needs(cases)
+        as_good = [self._as_good(case, needs[case.cost.disk.vm]) for case in cases]
         slower = self._slower(cases)
         items = [item for choice in as_good for item in choice.items]
         more = [
@@ -131,10 +132,16 @@ class CheaperDisks:
         except NotMeasured:
             return {}
 
-    def _as_good(self, case: Case) -> Choice:
-        """Choose among the types that are as good as a disk's own."""
+    def _as_good(self, case: Case, together: Speed) -> Choice:
+        """Choose among the types that are as good as a disk's own, where its VM's disks must do that much together.
+
+        What its host's cache answers today, its VM must ask of a type that has no cache.
+        """
         disk = case.cost.disk
-        return self._cheapest(case, self._clouds[disk.place.cloud].types.offers(disk, case.need))
+        offers = self._clouds[disk.place.cloud].types.offers(disk, case.need)
+        if case.measured and disk.cached and not Speed(disk.vm_iops, disk.vm_mbps).holds(together):
+            offers = [offer for offer in offers if offer.cached]
+        return self._cheapest(case, offers)
 
     def _slower(self, cases: Sequence[Case]) -> List[Choice]:
         """Choose for each disk among the types that keep their speed less of the time."""
@@ -166,6 +173,15 @@ class CheaperDisks:
         if best and disk.cached and not case.measured:
             return Choice((), (*left, (NOT_COUNTED, CACHE)))
         return Choice(best, tuple(left))
+
+
+def vm_needs(cases: Iterable[Case]) -> Dict[Optional[MetricKey], Speed]:
+    """Add up how fast the disks of each VM must stay, and those of no one VM."""
+    needs: Dict[Optional[MetricKey], Speed] = {}
+    for case in cases:
+        others = needs.get(case.cost.disk.vm, Speed(0, 0))
+        needs[case.cost.disk.vm] = Speed(others.iops + case.need.iops, others.mbps + case.need.mbps)
+    return needs
 
 
 def need(disk: AccountDisk, most: Speed, hourly: Hourly) -> Speed:

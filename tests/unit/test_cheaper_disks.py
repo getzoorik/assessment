@@ -2,6 +2,7 @@
 
 import io
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, List, Optional, Sequence, Tuple
 
@@ -190,6 +191,43 @@ class MeasuredTest(unittest.TestCase):
         found = data("db", P30, cached=True)
         change = "P30 to Premium SSD v2, 3,000 IOPS, 125 MB/s, with host caching off"
         self.assertEqual(saved(found, measured(found, 1800, 60)), [(change, 52.94)])
+
+    def test_a_cached_disks_vm_must_do_what_its_host_answers_too(self) -> None:
+        """4,900 x 1.3 = 6,370 IOPS, and the VM does 6,400 without its cache; 111 x 1.3 = 144.3 MB/s, and it does 145.
+
+        82.2272 + 3,370 x 0.000007 x 730 = 99.4479, $99.45: $35.72. 82.2272 + 20 x 0.000055 x 730 = 83.0302, $83.03:
+        $52.14. 4,924 x 1.3 = 6,401.2 and 112 x 1.3 = 145.6 are more than it does. A disk with no cache asks that of its
+        VM today: 5,000 IOPS and 145.6, so 146 MB/s, are 82.2272 + 10.22 + 0.84315 = 93.29035, $93.29: $41.88.
+        """
+        found = data("db", P30, cached=True)
+        change = "P30 to Premium SSD v2, 6,370 IOPS, 125 MB/s, with host caching off"
+        self.assertEqual(saved(found, measured(found, 4900, 10)), [(change, 35.72)])
+        change = "P30 to Premium SSD v2, 3,000 IOPS, 145 MB/s, with host caching off"
+        self.assertEqual(saved(found, measured(found, 10, 111)), [(change, 52.14)])
+        self.assertEqual(saved(found, measured(found, 4924, 10)), [])
+        self.assertEqual(saved(found, measured(found, 10, 112)), [])
+        plain = data("db", P30)
+        change = "P30 to Premium SSD v2, 5,000 IOPS, 146 MB/s"
+        self.assertEqual(saved(plain, measured(plain, 4924, 112)), [(change, 41.88)])
+
+    def test_a_vms_disks_count_together_for_one_that_is_cached(self) -> None:
+        """Each needs 3,900 IOPS, and the VM does 6,400 without its cache; on VMs of their own both have room.
+
+        82.2272 + 900 x 0.000007 x 730 = 86.8262, $86.83: $48.34.
+        """
+        uses = Uses({"a": busy(EASTUS, 3000, 10), "b": busy(EASTUS, 3000, 10)})
+        one, other = data("a", P30, cached=True), data("b", P30, cached=True)
+        self.assertEqual(row([one, other], uses).items, ())
+        apart = replace(other, vm=MetricKey("/vms/vm-two", "sub-one", "eastus"))
+        self.assertEqual([item.dollars for item in row([one, apart], uses).items], [48.34, 48.34])
+        # The one that isn't cached asks for its own today, so it may change; the other may not.
+        plain = replace(other, cached=False)
+        self.assertEqual([item.name for item in row([one, plain], uses).items], ["b"])
+
+    def test_a_cached_disk_may_take_a_lower_tier_whatever_its_vm_does(self) -> None:
+        """Its host goes on caching it: 200 x 1.3 = 260 IOPS are in a P10."""
+        found = disk("os", spec("Premium_LRS", 128, "P30"), EASTUS, lun=OS_DISK, cached=True, vm_iops=0, vm_mbps=0)
+        self.assertEqual(saved(found, measured(found, 200, 40)), [("P30 to P10", 115.46)])
 
     def test_each_disk_is_asked_for_the_window_by_its_vm_and_lun(self) -> None:
         """Once, if it may have a cheaper type and has been on its VM for all of the window."""
