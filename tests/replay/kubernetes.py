@@ -32,7 +32,8 @@ from tests.replay.clusters import (
     top,
     volume,
 )
-from tests.replay.disks import AZURE_PRICES, graph_args, skus
+from tests.replay.disks import AZURE_PRICES, ebs_prices, graph_args, skus
+from tests.replay.disks import volume as ebs_volume
 from tests.replay.recording import TEMP, Body, Call, Failure, Fetch
 from tests.replay.scenarios import (
     ACCOUNT,
@@ -758,15 +759,27 @@ def aws_scenario(name: str, calls: Sequence[Call], regions: Sequence[str] = (EU,
 # ---------------------------------------------------------------- EKS scenarios
 
 
-def node_kinds_calls(instances: Call, window: SampleWindow = WINDOW) -> List[Call]:
-    """Make the answers for an EKS cluster with a node of each kind, with instances the answer for the region's."""
+def own_volume(number: int) -> Json:
+    """Make the root volume of the EKS machine on instance i-0<number>: gp2, 50 GiB, $5 a month, deleted with it."""
+    attached = {"InstanceId": f"i-0{number}", "DeleteOnTermination": True}
+    return {**ebs_volume(f"vol-root-0{number}", "gp2", 50, 150), "Attachments": [attached]}
+
+
+def region_volumes(*others: Json) -> Call:
+    """Make the region's volumes: the roots of the six EKS machines, and others."""
+    volumes = [*(own_volume(number) for number in range(1, 7)), *others]
+    return aws_call(["ec2", "describe-volumes", "--region", EU], {"Volumes": volumes})
+
+
+def node_kinds_calls(instances: Sequence[Call], window: SampleWindow = WINDOW) -> List[Call]:
+    """Make the answers for an EKS cluster with a node of each kind, with instances those on the region's machines."""
     name = "cluster-eks"
     return [
         cluster_list([name]),
         eks_cluster(name),
         update_kubeconfig(name),
         *direct_calls(node_kinds(window), kubeconfig=kubeconfig("eks", EU, name)),
-        instances,
+        *instances,
         instance_types(*EC2_TYPES),
         type_offerings(),
         *ec2_prices(),
@@ -776,30 +789,34 @@ def node_kinds_calls(instances: Call, window: SampleWindow = WINDOW) -> List[Cal
 def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> KubernetesScenario:
     """Read an EKS cluster with kubectl: managed on-demand and spot groups, a self-managed group, Karpenter and Fargate.
 
-    Each kind of node is its own pool, priced as it is bought. web's and worker's pods each fit one machine of their
-    group after step 1, so each group drops one: $73 and $29 a month, so $379 goes to $277. Step 3: the pods ask 1910m
-    in all, which one spot machine, the cheapest per share, holds of its 1930m, so every other machine goes: $277 to
-    $29. Step 4 saves nothing: at spot prices no other type costs less than an m6i.large. The Fargate node is counted,
-    and its pod left out. Only the self-managed node's labels leave out its pool and how it is bought, so the region's
-    instances are read for it: it is spot, in the Auto Scaling group workers-self. The region's other instances are
-    others.
+    Each kind of node is its own pool, priced as it is bought, with its root volume of $5: $78 an m6i.large, $34.20 on
+    spot, and $151 an m6i.xlarge, so 156 + 68 + 34 + 151 = $409. web's and worker's pods each fit one machine of their
+    group after step 1, so each group drops one: $78 and $34 a month, so $409 goes to $297. Step 3: the pods ask 1910m
+    in all, which one spot machine, the cheapest per share, holds of its 1930m, so every other machine goes: $297 to
+    $34. Step 4 saves nothing: at spot prices no other type costs less than an m6i.large. The Fargate node is counted,
+    and its pod left out. Only the self-managed node's labels leave out its pool and how it is bought, so its instance
+    says: it is spot, in the Auto Scaling group workers-self. The region's other instances are others.
     """
     worker = {
         **instance(1, "m6i.large", [], {"aws:autoscaling:groupName": "workers-self"}),
         "InstanceLifecycle": "spot",
     }
-    found = aws_call(instances_args(EU), {"Reservations": [{"ReservationId": "r-01", "Instances": [worker, *others]}]})
+    types = {2: "m6i.large", 3: "m6i.large", 4: "m6i.large", 5: "m6i.large", 6: "m6i.xlarge"}
+    grouped = [instance(number, kind, [], {"eks:cluster-name": "cluster-eks"}) for number, kind in types.items()]
+    reservations = [{"ReservationId": "r-01", "Instances": [worker, *grouped, *others]}]
+    found = [aws_call(instances_args(EU), {"Reservations": reservations}), region_volumes(), *ebs_prices()]
     return aws_scenario("eks-node-kinds", node_kinds_calls(found, window))
 
 
 def eks_instances_refused() -> KubernetesScenario:
     """Read the same cluster where its region's instances are refused: only the self-managed node has no price.
 
-    It is named with the reason and takes no part, so its $29 and its pod are left out: the cluster costs $379 - 29 =
-    $350. Each managed group drops a machine, $73 and $29: $350 to $248. The four pods left ask 1660m in all, which the
-    spot machine left holds, so burst and apps-on-demand go: $248 to $29.
+    It is named with the reason and takes no part, so it and its pod are left out. Nor are the machines' own volumes
+    known, so the cluster costs its machines' prices: 146 + 58 + 146 = $350. Each managed group drops a machine, $73 and
+    $29: $350 to $248. The four pods left ask 1660m in all, which the spot machine left holds, so burst and
+    apps-on-demand go: $248 to $29.
     """
-    return aws_scenario("eks-instances-refused", node_kinds_calls(aws_failure(instances_args(EU), REFUSED_AWS)))
+    return aws_scenario("eks-instances-refused", node_kinds_calls([aws_failure(instances_args(EU), REFUSED_AWS)]))
 
 
 def eks_named() -> KubernetesScenario:

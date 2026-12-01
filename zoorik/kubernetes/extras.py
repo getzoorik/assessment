@@ -7,6 +7,8 @@ can only understate. What exists and has no price here is uncounted, and no step
 from dataclasses import dataclass, replace
 from typing import Mapping, Optional, Protocol, Sequence, Tuple
 
+from zoorik.errors import AssessmentError
+from zoorik.format import count
 from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
 
@@ -43,6 +45,21 @@ class ExtraReader(Protocol):
         self, cluster: ClusterId, source: ClusterRead, state: ClusterState, types: Mapping[str, MachineType]
     ) -> Extras:
         """Read it for one cluster, whose region has types; what can't be read is in its notes, and raises nothing."""
+
+
+def not_readable(error: AssessmentError) -> str:
+    """Name disks that a failed read leaves unknown."""
+    return f"machine disks not readable: {error}"
+
+
+def not_known(machines: int) -> str:
+    """Name the machines whose disks no answer describes."""
+    return f"machine disks not known for {count(machines, 'machine')}"
+
+
+def not_priced(error: AssessmentError) -> str:
+    """Name disks that have no list price."""
+    return f"machine disks not priced: {error}"
 
 
 def dearest(each: Sequence[Optional[Extra]]) -> Optional[Extra]:

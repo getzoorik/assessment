@@ -408,7 +408,7 @@ class NodeKindsTest(unittest.TestCase):
 
         It is a spot machine, the cheapest per share: the other machines go, and neither spot pool gains one. At spot
         prices no other type costs less. No app has 3 copies, and the machine left runs spot already, so steps 4 to 7
-        save nothing. Smaller pods, spare machines and one big pool save 379 - 29 = 350, split 203 and 147.
+        save nothing. Smaller pods, spare machines and one big pool save 409 - 34 = 375, split 218 and 157.
         """
         cluster = only_cluster("eks-node-kinds")
         lines = [
@@ -428,22 +428,26 @@ class NodeKindsTest(unittest.TestCase):
         self.assertEqual(
             figures[2:],
             [
-                ("One big pool", 277, 29),
-                ("Cheaper machine types", 29, 29),
-                ("One big pool", 29, 29),
-                ("Pods that nothing recreates", 29, 29),
-                (FEWER, 29, 29),
-                ("Spot", 29, 29),
+                ("One big pool", 297, 34),
+                ("Cheaper machine types", 34, 34),
+                ("One big pool", 34, 34),
+                ("Pods that nothing recreates", 34, 34),
+                (FEWER, 34, 34),
+                ("Spot", 34, 34),
             ],
         )
-        self.assertEqual((cluster.today, cluster.after, cluster.not_machines), (379, 29, 1))
+        self.assertEqual((cluster.today, cluster.after, cluster.not_machines), (409, 34, 1))
         shares = {each.name: each.share for each in cluster.workloads}
-        self.assertEqual(shares, {"report": 0, "tools": 0, "web": 203, "worker": 147})
+        self.assertEqual(shares, {"report": 0, "tools": 0, "web": 218, "worker": 157})
 
     def test_where_the_instances_are_refused_only_the_node_that_needs_its_own_has_no_price(self) -> None:
-        """The self-managed node is named with the reason; the rest go from 379 - 29 = 350 to the spot machine's 29."""
+        """The self-managed node is named with the reason; the rest go from 350 to the spot machine's 29.
+
+        Their own volumes aren't known either, so they cost their prices alone.
+        """
         cluster = only_cluster("eks-instances-refused")
         unpriced = [(line.kind, line.pool, line.note) for line in cluster.lines if line.hourly is None]
         self.assertEqual(unpriced, [("node", "self-1", "could not read its EC2 instance: access denied")])
         self.assertEqual((cluster.today, cluster.after), (350, 29))
+        self.assertEqual(cluster.cost_notes, ("machine disks not readable: access denied",))
         self.assertEqual([(step.before, step.after) for step in cluster.steps][1:4], [(350, 248), (248, 29), (29, 29)])

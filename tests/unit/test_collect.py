@@ -400,7 +400,7 @@ class PodsTest(unittest.TestCase):
         names = [claim for pod in pods for claim in pod.claims if claim != unbound]
         storage = Storage(
             tuple(PersistentVolumeClaim("shop", name, f"pv-{name}") for name in names),
-            tuple(PersistentVolume(f"pv-{name}", DISK, None, None, False) for name in names),
+            tuple(PersistentVolume(f"pv-{name}", DISK, None, None, False, "") for name in names),
             tuple(CsiNode(f"node-{index}", {DISK: 3, "file.csi.azure.com": None}) for index in range(2)),
             None,
         )
@@ -438,9 +438,9 @@ class PodsTest(unittest.TestCase):
     def test_pods_whose_volumes_or_namespace_selectors_keep_them_on_their_node_stay(self) -> None:
         """A volume bound to the node, a claim bound to no volume read, or a namespace selector keeps the pod there."""
         local = PersistentVolume(
-            "pv-local", None, None, (NodeSelectorTerm((Requirement(HOSTNAME, "In", ("aks-apps-0",)),), ()),), False
+            "pv-local", None, None, (NodeSelectorTerm((Requirement(HOSTNAME, "In", ("aks-apps-0",)),), ()),), False, ""
         )
-        zonal = PersistentVolume("pv-zonal", "disk.csi.azure.com", "Premium_LRS", None, False)
+        zonal = PersistentVolume("pv-zonal", "disk.csi.azure.com", "Premium_LRS", None, False, "")
         by_label = AffinityTerm(
             LabelSelector({"app": "web"}, ()), (), LabelSelector({"team": "one"}, ()), HOSTNAME, (), ()
         )
@@ -477,7 +477,7 @@ class PodsTest(unittest.TestCase):
         )
         by_label = AffinityTerm(None, (), LabelSelector({"team": "one"}, ()), HOSTNAME, (), ())
         on_node = NodeSelectorTerm((Requirement(HOSTNAME, "In", ("aks-apps-0",)),), ())
-        local = PersistentVolume("pv-local", None, None, (on_node,), False)
+        local = PersistentVolume("pv-local", None, None, (on_node,), False, "")
         everything = api_pod("debug", controller=None, claims=("data",), affinity=(by_label,), device_claims=True)
         on_local = replace(everything, claims=("local",))
         without_volumes = replace(everything, claims=())
@@ -502,7 +502,7 @@ class PodsTest(unittest.TestCase):
         nodes.append(node("aks-db-2", {"kubernetes.azure.com/agentpool": "db", TYPE_LABEL: "m5.large"}))
         storage = Storage(
             (PersistentVolumeClaim("shop", "data-db-0", "pv"),),
-            (PersistentVolume("pv", DISK, "Premium_LRS", None, False),),
+            (PersistentVolume("pv", DISK, "Premium_LRS", None, False, ""),),
             (),
             None,
         )

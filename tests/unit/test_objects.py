@@ -2,7 +2,7 @@
 
 import unittest
 from fractions import Fraction
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from tests.replay.clusters import (
     ANTI_AFFINITY,
@@ -444,11 +444,11 @@ class ReadTest(unittest.TestCase):
             self.read.storage.volumes,
             (
                 PersistentVolume(
-                    "pv-data-db-0", "disk.csi.azure.com", "Premium_LRS", (NodeSelectorTerm((zone,), ()),), False
+                    "pv-data-db-0", "disk.csi.azure.com", "Premium_LRS", (NodeSelectorTerm((zone,), ()),), False, "data"
                 ),
-                PersistentVolume("pv-cache", "disk.csi.azure.com", "StandardSSD_LRS", None, False),
-                PersistentVolume("pv-legacy", "disk.csi.azure.com", None, None, True),
-                PersistentVolume("pv-share", None, None, None, False),
+                PersistentVolume("pv-cache", "disk.csi.azure.com", "StandardSSD_LRS", None, False, ""),
+                PersistentVolume("pv-legacy", "disk.csi.azure.com", None, None, True, ""),
+                PersistentVolume("pv-share", None, None, None, False, ""),
             ),
         )
         self.assertEqual(
@@ -583,6 +583,25 @@ class ReadTest(unittest.TestCase):
                     raw["spec"]["nodeAffinity"] = {"required": {"nodeSelectorTerms": terms}}
                 found = read_volume(Record(slim(raw, VOLUME, "pv-one"), "pv-one")).node_affinity
                 self.assertEqual(found, None if expected is None else tuple(expected))
+
+    def test_a_volumes_id_is_the_last_part_of_what_names_it(self) -> None:
+        """A CSI volume's handle, or an in-tree EBS volume's id; another has none, and nothing else of it is kept."""
+        ebs = "awsElasticBlockStore"
+        cases: Sequence[Tuple[Json, Json, str]] = (
+            ({"csi": {"driver": "ebs.csi.aws.com", "volumeHandle": "vol-01"}}, {}, "vol-01"),
+            ({"csi": {"driver": "disk.csi.azure.com", "volumeHandle": "/resourceGroups/one/disks/data"}}, {}, "data"),
+            ({"csi": {"driver": "ebs.csi.aws.com"}}, {}, ""),
+            ({ebs: {"volumeID": "aws://eu-west-1a/vol-02"}}, {"fsType": "ext4"}, "vol-02"),
+            ({ebs: {"volumeID": "vol-03"}}, {"partition": 1}, "vol-03"),
+            ({"azureDisk": {}}, {"diskName": "data"}, ""),
+            ({}, {}, ""),
+        )
+        for source, dropped, expected in cases:
+            with self.subTest(source):
+                raw = volume("pv-one", {key: {**fields, **dropped} for key, fields in source.items()})
+                kept = slim(raw, VOLUME, "pv-one")
+                self.assertEqual({key: kept["spec"].get(key) for key in source}, source)
+                self.assertEqual(read_volume(Record(kept, "pv-one")).handle, expected)
 
     def test_two_tier_keys_name_one_tier_only_when_they_agree(self) -> None:
         """The two tier keys with one value give it; with two values, the volume names no tier."""

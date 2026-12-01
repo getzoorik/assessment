@@ -210,10 +210,10 @@ VOLUME = Fields(
         "spec": Fields(
             {
                 "nodeAffinity": Fields({"required": WHOLE}),
-                "csi": Fields({"driver": WHOLE, "volumeAttributes": FoldedKeys(TIER_KEYS)}),
-                # Only whether an in-tree disk is there: its type names its driver.
+                "csi": Fields({"driver": WHOLE, "volumeHandle": WHOLE, "volumeAttributes": FoldedKeys(TIER_KEYS)}),
+                # An in-tree disk's type names its driver.
                 "azureDisk": Fields({}),
-                "awsElasticBlockStore": Fields({}),
+                "awsElasticBlockStore": Fields({"volumeID": WHOLE}),
             }
         ),
     }
@@ -583,6 +583,8 @@ class PersistentVolume:
     node_affinity: Optional[Tuple[NodeSelectorTerm, ...]]
     # An in-tree disk (azureDisk, awsElasticBlockStore), which names no tier.
     in_tree: bool
+    # The id of its EBS volume, or what its CSI driver calls it, less what comes before the last slash; "" for another.
+    handle: str
 
 
 @dataclass(frozen=True)
@@ -845,6 +847,8 @@ def read_volume(record: Record) -> PersistentVolume:
     metadata, spec = record.record("metadata"), record.record("spec")
     csi = spec.optional_record("csi")
     in_tree = next((driver for key, driver in IN_TREE_DRIVERS if spec.optional_record(key) is not None), None)
+    ebs = spec.optional_record("awsElasticBlockStore")
+    named = csi.optional_text("volumeHandle") if csi is not None else ebs and ebs.optional_text("volumeID")
     tiers = set(_texts(csi, "volumeAttributes").values())
     affinity = spec.optional_record("nodeAffinity")
     return PersistentVolume(
@@ -857,6 +861,7 @@ def read_volume(record: Record) -> PersistentVolume:
             _labelled(_texts(metadata, "labels")),
         ),
         in_tree=csi is None and in_tree is not None,
+        handle=(named or "").rsplit("/", 1)[-1],
     )
 
 

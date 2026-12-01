@@ -10,10 +10,9 @@ from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence,
 
 from zoorik.cloud.azure import AzureCli, OsDisk
 from zoorik.errors import AssessmentError
-from zoorik.format import count
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.catalogue import MachineType
-from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
+from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable
 from zoorik.kubernetes.kubelet import MILLICORES
 from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
 from zoorik.pricing.disks import DiskPrices, DiskSpec
@@ -150,13 +149,13 @@ class AzureExtras:
         try:
             read = self._cli.os_disks(self._subscriptions)
         except AssessmentError as error:
-            return {}, [f"machine disks not readable: {error}"]
+            return {}, [not_readable(error)]
         names = {each.name for each in machines}
         ids = {node.name: node.provider_id or "" for node in source.snapshot.nodes if node.name in names}
         found = {name: read.get(provider.lower()[len(PROVIDER) :]) for name, provider in ids.items()}
         disks = {name: disk for name, disk in found.items() if disk is not None}
         left = len(machines) - len(disks)
-        return disks, [f"machine disks not known for {count(left, 'machine')}"] if left else []
+        return disks, [not_known(left)] if left else []
 
     def _priced(self, region: str, disks: Iterable[DiskSpec]) -> Tuple[Dict[DiskSpec, float], Tuple[str, ...]]:
         """Price each disk, and say why others have no price, each reason once."""
@@ -166,7 +165,7 @@ class AzureExtras:
             try:
                 prices[disk] = self._prices.monthly(region, disk)
             except AssessmentError as error:
-                reasons.add(f"machine disks not priced: {error}")
+                reasons.add(not_priced(error))
         return prices, tuple(sorted(reasons))
 
 

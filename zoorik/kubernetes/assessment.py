@@ -102,7 +102,9 @@ def azure_clusters(
 
 def aws_clusters(cli: AwsCli, scope: AwsScope, prices: PriceLists, readers: Readers) -> ClusterCloud:
     """Read the EKS clusters of scope's regions through cli and readers, priced with prices."""
-    return ClusterCloud(AWS, EksSource(cli, scope, readers), prices.machines, AwsCatalogue(cli), AwsExtras())
+    return ClusterCloud(
+        AWS, EksSource(cli, scope, readers), prices.machines, AwsCatalogue(cli), AwsExtras(cli, prices.disks)
+    )
 
 
 @dataclass(frozen=True)

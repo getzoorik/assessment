@@ -1,8 +1,9 @@
 """Made-up estates for the whole command: what each signed-in cloud covers, and what both parts read in it.
 
 Each estate joins the Kubernetes and disk scenarios' answers under the scope reads that open a run, with the options
-zoorik assess is run with. The shared reads (an AWS region's clusters, instances and instance types, and an Azure
-region's Compute SKUs) are answered once, as the run makes them once for both parts.
+zoorik assess is run with. The shared reads (an AWS region's clusters, instances, volumes, instance types and EBS
+prices, and an Azure region's Compute SKUs and disk prices) are answered once, as the run makes them once for both
+parts.
 """
 
 from dataclasses import dataclass, replace
@@ -37,6 +38,7 @@ from tests.replay.kubernetes import (
     aks_record,
     eks_node_kinds,
     instance_types,
+    region_volumes,
 )
 from tests.replay.recording import Call, Fetch
 from tests.replay.scenarios import (
@@ -73,6 +75,7 @@ REFUSED_GRAPH = (
 FIRST_NAME = "zoorik-assessment-20260105-0930.pdf"
 # An instance with a gp2 data volume of 500 GB, beside the EKS cluster's machines; it is in the disk part.
 DISK_INSTANCE = instance(7, "m6i.2xlarge", [("/dev/sdf", "vol-07")])
+DISK_INSTANCE_VOLUMES = (root_volume(7), volume("vol-07", "gp2", 500, 1500))
 
 
 @dataclass(frozen=True)
@@ -117,9 +120,8 @@ def disk_instance_reads() -> List[Call]:
     The region's instances are answered with the EKS cluster's, since both parts take them from one read.
     """
     printed = guest_output("V", [("vol-07", ["/data"])], {"/data": 100}, AWS_KERNEL)
-    volumes = {"Volumes": [root_volume(7), volume("vol-07", "gp2", 500, 1500)]}
     return [
-        aws_call(["ec2", "describe-volumes", "--region", EU], volumes),
+        region_volumes(*DISK_INSTANCE_VOLUMES),
         types_call(),
         ssm_online(["i-07"]),
         *ssm_read("i-07", printed),
@@ -148,11 +150,11 @@ def scenario(
 def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> Estate:
     """Make both clouds, read over the default window: two clusters and two VMs, a yes for each cloud's VMs.
 
-    Kubernetes: the public AKS cluster's $830 to $498, then $432, then $288, and the EKS cluster's $379 to $277, then
-    $29: $1,209 to $317, a saving of $682 from smaller pods, spare machines and one big pool, $66 from cheaper machine
+    Kubernetes: the public AKS cluster's $830 to $498, then $432, then $288, and the EKS cluster's $409 to $297, then
+    $34: $1,239 to $322, a saving of $707 from smaller pods, spare machines and one big pool, $66 from cheaper machine
     types and $144 from fewer copies at quiet times. Disks: the Azure VM's $200 to $24 and the instance's $50 to $9, so
-    $250 to $33, a saving of $217. Page 1: $1,459 to $350, a saving of $1,109, 76% of the cost today. Both parts read
-    the region's VM sizes, instance types and disk prices once.
+    $250 to $33, a saving of $217. Page 1: $1,489 to $355, a saving of $1,134, 76% of the cost today. Both parts read
+    the region's VM sizes, volumes, instance types and disk prices once.
     """
     clusters_azure = aks_public(FIVE_MINUTES)
     clusters_aws = eks_node_kinds(FIVE_MINUTES, [DISK_INSTANCE])
@@ -165,7 +167,8 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
         *disks_azure.calls,
         *disk_instance_reads(),
     ]
-    calls = answered_once(reads, [skus(*VM_TYPES, D8S), instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE)])
+    types = [skus(*VM_TYPES, D8S), instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE)]
+    calls = answered_once(reads, [*types, region_volumes(*DISK_INSTANCE_VOLUMES), *ebs_prices()])
     run = scenario(name, calls, clusters_azure.fetches, (True, True), ("az", "aws", "kubectl"))
     return Estate(run, options)
 

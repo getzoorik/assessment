@@ -20,11 +20,12 @@ from zoorik.cloud.aws import (
     Invocation,
     PriceDimension,
     SpotPrice,
+    VolumeHolder,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
 from zoorik.cloud.started import StartedCommands
-from zoorik.errors import AccessDenied, NotSignedIn, UnexpectedResponse
+from zoorik.errors import AccessDenied, CommandFailed, NotSignedIn, UnexpectedResponse
 
 SIGNED_OUT = 'Unable to locate credentials. You can configure credentials by running "aws configure".'
 IDENTITY = aws("sts", "get-caller-identity", "--region", "us-east-1")
@@ -250,8 +251,65 @@ class Ec2Test(CloudTestCase):
             ],
         )
 
+    def test_instances_are_read_by_their_ids_a_hundred_a_call(self) -> None:
+        """101 ids take two calls, and an instance that can't be read is left out."""
+        ids = [f"i-{number}" for number in range(101)]
+        calls = [
+            (aws("ec2", "describe-instances", "--instance-ids", *part, "--region", "eu-west-1"), records)
+            for part, records in (
+                (ids[:100], [instance("i-0"), instance("i-1", NetworkInterfaces=None)]),
+                (ids[100:], [instance("i-100")]),
+            )
+        ]
+        host, runner = self.host([answer(argv, {"Reservations": [{"Instances": found}]}) for argv, found in calls])
+        found = AwsCli(host, StartedCommands()).instances_by_id("eu-west-1", ids)
+        self.assertEqual([each.id for each in found], ["i-0", "i-100"])
+        self.assertEqual(runner.argvs, [argv for argv, _ in calls])
+
+    def test_volumes_are_read_by_their_ids_two_hundred_a_call(self) -> None:
+        """201 ids take two calls, and a volume that can't be read is left out."""
+        ids = [f"vol-{number}" for number in range(201)]
+        volume: Dict[str, object] = {"VolumeType": "gp2", "Size": 100, "MultiAttachEnabled": False}
+        calls = [
+            (aws("ec2", "describe-volumes", "--volume-ids", *part, "--region", "eu-west-1"), records)
+            for part, records in (
+                (ids[:200], [{**volume, "VolumeId": "vol-0"}, {"VolumeId": "vol-1"}]),
+                (ids[200:], [{**volume, "VolumeId": "vol-200"}]),
+            )
+        ]
+        host, runner = self.host([answer(argv, {"Volumes": found}) for argv, found in calls])
+        found = AwsCli(host, StartedCommands()).volumes_by_id("eu-west-1", ids)
+        self.assertEqual([each.id for each in found], ["vol-0", "vol-200"])
+        self.assertEqual(runner.argvs, [argv for argv, _ in calls])
+
+    def test_an_id_that_names_nothing_any_more_is_named(self) -> None:
+        """EC2 refuses the whole call that asks for it; Systems Manager's refusal of an instance is another."""
+        errors = (
+            "An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation: The instance "
+            "ID 'i-one' does not exist",
+            "An error occurred (InvalidVolume.NotFound) when calling the DescribeVolumes operation: The volume "
+            "'vol-one' does not exist.",
+        )
+        for error in errors:
+            with self.subTest(error):
+                argv = aws("ec2", "describe-instances", "--instance-ids", "i-one", "--region", "eu-west-1")
+                host, _ = self.host([failing(argv, error)])
+                with self.assertRaisesRegex(CommandFailed, "^a machine or a volume no longer exists$"):
+                    AwsCli(host, StartedCommands()).instances_by_id("eu-west-1", ["i-one"])
+
+    def test_volumes_are_read_once_per_region(self) -> None:
+        """Both parts ask for a region's volumes, and the region is read once."""
+        listing = aws("ec2", "describe-volumes", "--region", "eu-west-1")
+        host, runner = self.host([answer(listing, {"Volumes": []})])
+        cli = AwsCli(host, StartedCommands())
+        self.assertEqual(cli.volumes("eu-west-1"), cli.volumes("eu-west-1"))
+        self.assertEqual(len(runner.runs), 1)
+
     def test_volumes_are_read(self) -> None:
-        """IOPS and throughput are None where the volume type has none."""
+        """IOPS and throughput are None where the volume type has none, and one nothing holds has no holder.
+
+        An attachment that doesn't say whether the volume is deleted with it counts as one that doesn't delete it.
+        """
         gp3: Dict[str, object] = {
             "VolumeId": "vol-one",
             "VolumeType": "gp3",
@@ -259,6 +317,11 @@ class Ec2Test(CloudTestCase):
             "Iops": 3000,
             "Throughput": 125,
             "MultiAttachEnabled": False,
+            "Attachments": [
+                {"InstanceId": "i-one", "DeleteOnTermination": True},
+                {"InstanceId": "i-two", "DeleteOnTermination": False},
+                {"AssociatedResource": "task-one"},
+            ],
         }
         st1: Dict[str, object] = {
             "VolumeId": "vol-two",
@@ -267,9 +330,13 @@ class Ec2Test(CloudTestCase):
             "MultiAttachEnabled": False,
         }
         found = self.volumes([gp3, st1])
+        holders = (VolumeHolder("i-one", True), VolumeHolder("i-two", False), VolumeHolder("", False))
         self.assertEqual(
             found.read,
-            (EbsVolume("vol-one", "gp3", 100, 3000, 125, False), EbsVolume("vol-two", "st1", 500, None, None, False)),
+            (
+                EbsVolume("vol-one", "gp3", 100, 3000, 125, False, holders),
+                EbsVolume("vol-two", "st1", 500, None, None, False, ()),
+            ),
         )
         self.assertEqual(found.unreadable, ())
 

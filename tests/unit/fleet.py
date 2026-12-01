@@ -155,13 +155,13 @@ def peaks(pods: Sequence[Pod], cpu: int, memory: int, container: str = "app") ->
 
 def disk(name: str, tier: Optional[str] = None, in_tree: bool = False) -> PersistentVolume:
     """Make an Azure disk of a tier, in any zone."""
-    return PersistentVolume(name, AZURE_DISK, tier, None, in_tree)
+    return PersistentVolume(name, AZURE_DISK, tier, None, in_tree, "")
 
 
 def local_volume(name: str, node: str) -> PersistentVolume:
     """Make a local volume, bound to one node by its required node affinity."""
     term = NodeSelectorTerm((Requirement(HOSTNAME, "In", (node,)),), ())
-    return PersistentVolume(name, "local.csi.example.test", None, (term,), False)
+    return PersistentVolume(name, "local.csi.example.test", None, (term,), False, "")
 
 
 def taint(key: str, effect: str = "NoSchedule", value: Optional[str] = None) -> Taint:

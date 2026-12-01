@@ -599,7 +599,7 @@ class BlockedMoveTest(unittest.TestCase):
         zone 2, where p has no machine; or p runs arm64 and q-1 amd64.
         """
         zone_2 = NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("zone-2",)),), ())
-        volume = PersistentVolume("pv-q", AZURE_DISK, None, (zone_2,), False)
+        volume = PersistentVolume("pv-q", AZURE_DISK, None, (zone_2,), False, "")
         dedicated = taint("dedicated", value="p")
         tolerates = (Toleration("dedicated", "Equal", "p", "NoSchedule"),)
         p1, q1 = machine("p1", pool=CHEAP.id, hourly=0.1), machine("q1", pool=DEAR.id)

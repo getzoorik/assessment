@@ -42,6 +42,8 @@ AWS_REASONS = (
         "no permission to read Run Command results (ssm:GetCommandInvocation)",
     ),
     NOT_DELIVERED,
+    # EC2's, for an id that names none; Systems Manager's has no more to its name.
+    Reason(r"invalid(instanceid|volume)\.notfound", CommandFailed, "a machine or a volume no longer exists"),
     Reason(r"invalidinstanceid", CommandFailed, "Systems Manager cannot reach this instance"),
     Reason(r"unable to locate credentials", NotSignedIn, "no AWS credentials; run aws configure or aws sso login"),
     Reason(r"token has expired", NotSignedIn, "AWS sign-in has expired; run aws sso login"),
@@ -71,6 +73,9 @@ PRICE_LIST_TIMEOUT = 300.0
 INSTANCE_TYPES_TIMEOUT = 300.0
 # The instance states in which an instance holds its EBS volumes.
 LIVE_STATES = "Name=instance-state-name,Values=pending,running,stopping,stopped"
+# How many instances and volumes one call asks for by their ids.
+INSTANCES_A_CALL = 100
+VOLUMES_A_CALL = 200
 SSM_DOCUMENT = "AWS-RunShellScript"
 SSM_COMMENT = "Zoorik disk assessment: reads disk usage"
 # How long the script may run on the instance, and how long Systems Manager may take to deliver it.
@@ -131,6 +136,15 @@ class Ec2Instance:
 
 
 @dataclass(frozen=True)
+class VolumeHolder:
+    """What a volume is attached to, and whether the volume is deleted with it."""
+
+    # An instance, by its id; "" for what a service of AWS's runs out of sight, such as a container of Fargate's.
+    instance: str
+    own: bool
+
+
+@dataclass(frozen=True)
 class EbsVolume:
     """One EBS volume."""
 
@@ -141,6 +155,7 @@ class EbsVolume:
     iops: Optional[int]
     throughput: Optional[int]
     multi_attach: bool
+    holders: Tuple[VolumeHolder, ...]
 
 
 @dataclass(frozen=True)
@@ -229,6 +244,7 @@ class AwsCli:
         self._started = started
         self._cluster_names: Memo[str, Tuple[str, ...]] = Memo(self._read_cluster_names)
         self._instances: Memo[str, Listed[Ec2Instance]] = Memo(self._read_instances)
+        self._volumes: Memo[str, Listed[EbsVolume]] = Memo(self._read_volumes)
         self._instance_types: Memo[str, Dict[str, InstanceType]] = Memo(self._read_instance_types)
         self._type_zones: Memo[str, Dict[str, Tuple[str, ...]]] = Memo(self._read_type_zones)
 
@@ -270,9 +286,18 @@ class AwsCli:
         return self._instances.get(region)
 
     def volumes(self, region: str) -> Listed[EbsVolume]:
-        """Read the EBS volumes of a region."""
-        answer = self._cli.read(["aws", "ec2", "describe-volumes", "--region", region])
-        return listed(Record(answer, "aws ec2 describe-volumes").records("Volumes"), _volume)
+        """Read the EBS volumes of a region; read once per run, for both parts."""
+        return self._volumes.get(region)
+
+    def instances_by_id(self, region: str, ids: Sequence[str]) -> List[Ec2Instance]:
+        """Read instances of a region by their ids, also those a list hides, such as EKS Auto Mode's."""
+        parts = [ids[start : start + INSTANCES_A_CALL] for start in range(0, len(ids), INSTANCES_A_CALL)]
+        return [each for part in parts for each in self._describe_instances(region, ["--instance-ids", *part]).read]
+
+    def volumes_by_id(self, region: str, ids: Sequence[str]) -> List[EbsVolume]:
+        """Read volumes of a region by their ids, also those a list hides, such as EKS Auto Mode's."""
+        parts = [ids[start : start + VOLUMES_A_CALL] for start in range(0, len(ids), VOLUMES_A_CALL)]
+        return [each for part in parts for each in self._describe_volumes(region, ["--volume-ids", *part]).read]
 
     def instance_types(self, region: str) -> Mapping[str, InstanceType]:
         """Read every instance type of a region, by name; read once per run."""
@@ -408,11 +433,24 @@ class AwsCli:
 
     def _read_instances(self, region: str) -> Listed[Ec2Instance]:
         """Read the instances of a region that hold their volumes: pending, running, stopping or stopped."""
-        answer = self._cli.read(["aws", "ec2", "describe-instances", "--filters", LIVE_STATES, "--region", region])
+        return self._describe_instances(region, ["--filters", LIVE_STATES])
+
+    def _describe_instances(self, region: str, which: Sequence[str]) -> Listed[Ec2Instance]:
+        """Read those of a region's instances that which asks for."""
+        answer = self._cli.read(["aws", "ec2", "describe-instances", *which, "--region", region])
         reservations = Record(answer, "aws ec2 describe-instances").records("Reservations")
         lists = listed(reservations, lambda reservation: reservation.records("Instances"))
         found = listed((record for records in lists.read for record in records), _instance)
         return Listed(found.read, (*lists.unreadable, *found.unreadable))
+
+    def _read_volumes(self, region: str) -> Listed[EbsVolume]:
+        """Read the EBS volumes of a region."""
+        return self._describe_volumes(region, [])
+
+    def _describe_volumes(self, region: str, which: Sequence[str]) -> Listed[EbsVolume]:
+        """Read those of a region's volumes that which asks for; all of them when it asks for none."""
+        answer = self._cli.read(["aws", "ec2", "describe-volumes", *which, "--region", region])
+        return listed(Record(answer, "aws ec2 describe-volumes").records("Volumes"), _volume)
 
     def _read_instance_types(self, region: str) -> Dict[str, InstanceType]:
         """Read every instance type of a region."""
@@ -473,6 +511,10 @@ def _volume(record: Record) -> EbsVolume:
         iops=record.optional_integer("Iops"),
         throughput=record.optional_integer("Throughput"),
         multi_attach=record.flag("MultiAttachEnabled"),
+        holders=tuple(
+            VolumeHolder(held.optional_text("InstanceId") or "", held.optional_flag("DeleteOnTermination") or False)
+            for held in record.optional_records("Attachments") or ()
+        ),
     )
 
 

@@ -3,7 +3,7 @@
   "Cluster cluster-eks (eu-west-1): 7 nodes, 7 pods"
  ],
  "result": {
-  "after": 29,
+  "after": 34,
   "clusters": [
    {
     "apps": [],
@@ -21,8 +21,8 @@
      {
       "after": 1,
       "capacity": "spot",
-      "cost_after": 29,
-      "cost_today": 29,
+      "cost_after": 34,
+      "cost_today": 34,
       "hourly": 0.04,
       "kind": "Auto Scaling group",
       "machine_type": "m6i.large",
@@ -37,7 +37,7 @@
       "after": 0,
       "capacity": "regular",
       "cost_after": 0,
-      "cost_today": 146,
+      "cost_today": 151,
       "hourly": 0.2,
       "kind": "NodePool",
       "machine_type": "m6i.xlarge",
@@ -52,7 +52,7 @@
       "after": 0,
       "capacity": "regular",
       "cost_after": 0,
-      "cost_today": 146,
+      "cost_today": 156,
       "hourly": 0.1,
       "kind": "node group",
       "machine_type": "m6i.large",
@@ -67,7 +67,7 @@
       "after": 0,
       "capacity": "spot",
       "cost_after": 0,
-      "cost_today": 58,
+      "cost_today": 68,
       "hourly": 0.04,
       "kind": "node group",
       "machine_type": "m6i.large",
@@ -82,65 +82,65 @@
     "not_machines": 1,
     "steps": [
      {
-      "after": 379,
+      "after": 409,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 379,
+      "before": 409,
       "name": "Smaller pods",
       "row": "smaller pods, spare machines and one big pool",
       "todo": "Direct."
      },
      {
-      "after": 277,
+      "after": 297,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 379,
+      "before": 409,
       "name": "Spare machines",
       "row": "smaller pods, spare machines and one big pool",
       "todo": "Direct."
      },
      {
-      "after": 29,
+      "after": 34,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 277,
+      "before": 297,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
       "todo": "Direct."
      },
      {
-      "after": 29,
+      "after": 34,
       "assumption": "",
-      "before": 29,
+      "before": 34,
       "name": "Cheaper machine types",
       "row": "cheaper machine types",
       "todo": "Direct."
      },
      {
-      "after": 29,
+      "after": 34,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 29,
+      "before": 34,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
       "todo": "Direct."
      },
      {
-      "after": 29,
+      "after": 34,
       "assumption": "the pods that nothing recreates are created again on other machines",
-      "before": 29,
+      "before": 34,
       "name": "Pods that nothing recreates",
       "row": "pods that nothing recreates",
       "todo": "Indirect: create these pods again once; their machines then go."
      },
      {
-      "after": 29,
+      "after": 34,
       "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
-      "before": 29,
+      "before": 34,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times",
       "todo": "Direct."
      },
      {
-      "after": 29,
+      "after": 34,
       "assumption": "the machines running at quiet times, 12 h a day, on spot",
-      "before": 29,
+      "before": 34,
       "name": "Spot",
       "row": "spot",
       "todo": "Direct."
@@ -177,7 +177,7 @@
       "name": "web",
       "namespace": "shop",
       "raised": false,
-      "share": 203
+      "share": 218
      },
      {
       "cpu": 560,
@@ -187,15 +187,15 @@
       "name": "worker",
       "namespace": "shop",
       "raised": false,
-      "share": 147
+      "share": 157
      }
     ]
    }
   ],
   "not_assessed": [],
-  "saving": 350,
+  "saving": 375,
   "subscriptions": {},
-  "today": 379,
+  "today": 409,
   "unread": []
  },
  "started": "Nothing in your cloud was changed."

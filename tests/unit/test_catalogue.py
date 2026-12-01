@@ -223,7 +223,7 @@ class DiskNeedsTest(unittest.TestCase):
         }
         self.assertEqual({tier: disk_needs([disk("pv", tier)]) for tier in tiers}, tiers)
         self.assertEqual(disk_needs([disk("pv", in_tree=True)]), {PREMIUM})
-        self.assertEqual(disk_needs([PersistentVolume("pv", EBS, "Premium_LRS", None, False)]), set())
+        self.assertEqual(disk_needs([PersistentVolume("pv", EBS, "Premium_LRS", None, False, "")]), set())
         self.assertEqual(disk_needs([disk("pv-1"), disk("pv-2", "Premium_LRS")]), {PREMIUM})
 
     def test_a_size_with_premium_io_gives_premium_disks(self) -> None:

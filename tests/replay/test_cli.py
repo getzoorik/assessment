@@ -359,7 +359,7 @@ class WholeEstateTest(unittest.TestCase):
     """Page 1 of the whole estate, against the figures its estate works out by hand."""
 
     def test_page_one_adds_both_parts(self) -> None:
-        """$1,209 of machines and $250 of disks are $1,459 today and $350 after: a saving of $1,109, 76%, in six rows.
+        """$1,239 of machines and $250 of disks are $1,489 today and $355 after: a saving of $1,134, 76%, in six rows.
 
         Page 1's figures, in the order it draws them: the headline's saving and share, the four figures with the
         saving a year, the rows and their total, then what the cost today holds. These clusters have no bare pod, and
@@ -368,9 +368,9 @@ class WholeEstateTest(unittest.TestCase):
         page = finished(whole_estate()).pages[0]
         figure = re.compile(r"\(?\u2212?\$[\d,]+\)?,?|\(?\d+%\)?")
         figures = [line for line in page if figure.fullmatch(line)]
-        expected = ["$1,109", "(76%)", "$1,459", "$350", "\u2212$1,109", "$13,308", "76%"]
-        rows = ["\u2212$682", "\u2212$66", "$0", "\u2212$144", "$0", "\u2212$217"]
-        self.assertEqual(figures, [*expected, *rows, "\u2212$1,109", "($1,209)", "($250),"])
+        expected = ["$1,134", "(76%)", "$1,489", "$355", "\u2212$1,134", "$13,608", "76%"]
+        rows = ["\u2212$707", "\u2212$66", "$0", "\u2212$144", "$0", "\u2212$217"]
+        self.assertEqual(figures, [*expected, *rows, "\u2212$1,134", "($1,239)", "($250),"])
 
 
 class AnonymizeTest(unittest.TestCase):

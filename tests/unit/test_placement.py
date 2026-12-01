@@ -149,7 +149,7 @@ class FitTest(unittest.TestCase):
         drivers = {"ebs.csi.eks.amazonaws.com": True, EBS: False, "efs.csi.aws.com": True, None: True}
         for driver, expected in drivers.items():
             with self.subTest(driver):
-                volumes = tuple(PersistentVolume(f"pv-{n}", driver, None, None, False) for n in range(2))
+                volumes = tuple(PersistentVolume(f"pv-{n}", driver, None, None, False, "") for n in range(2))
                 self.assertEqual(fits(placed(api_pod("a"), "m1", volumes=volumes), target), expected)
         self.assertTrue(fits(placed(api_pod("b"), "m1"), machine("m2")))
 
@@ -212,7 +212,9 @@ class FitTest(unittest.TestCase):
     def test_every_volume_must_reach_the_machine(self) -> None:
         """A volume bound to a zone keeps its pod in that zone."""
         zone = NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("zone-1",)),), ())
-        pod = placed(api_pod("a"), "m1", volumes=(PersistentVolume("pv", "disk.csi.azure.com", None, (zone,), False),))
+        pod = placed(
+            api_pod("a"), "m1", volumes=(PersistentVolume("pv", "disk.csi.azure.com", None, (zone,), False, ""),)
+        )
         self.assertTrue(fits(pod, machine("m1", "zone-1", attach={AZURE_DISK: 1})))
         self.assertFalse(fits(pod, machine("m2", "zone-2", attach={AZURE_DISK: 1})))
 
@@ -569,6 +571,6 @@ class MachineTest(unittest.TestCase):
         """A local volume's required node affinity names the node's hostname; a zone doesn't bind it to one node."""
         local = NodeSelectorTerm((Requirement(HOSTNAME, "In", ("m1",)),), ())
         zone = NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("zone-1",)),), ())
-        self.assertTrue(bound_to_one_node(PersistentVolume("pv-a", None, None, (local,), False)))
-        self.assertFalse(bound_to_one_node(PersistentVolume("pv-b", "disk.csi.azure.com", None, (zone,), False)))
-        self.assertFalse(bound_to_one_node(PersistentVolume("pv-c", None, None, None, False)))
+        self.assertTrue(bound_to_one_node(PersistentVolume("pv-a", None, None, (local,), False, "")))
+        self.assertFalse(bound_to_one_node(PersistentVolume("pv-b", "disk.csi.azure.com", None, (zone,), False, "")))
+        self.assertFalse(bound_to_one_node(PersistentVolume("pv-c", None, None, None, False, "")))
