@@ -67,12 +67,12 @@ zoorik/
                    doesn't run gives its pods), kubelet.py (what each platform documents that its nodes keep),
                    extras.py, azure_extras.py and aws_extras.py (what a machine costs besides its price),
                    autoscalers.py (who sets an autoscaler's minimum), schedule.py (how often a CronJob runs), shares.py,
-                   manual.py (what the customer can save with steps of their own), model.py, assessment.py and steps/
-                   (the saving steps, in order, and part_search.py, the search for the cheapest mix of machine
-                   types); facts.py, azure_facts.py and aws_facts.py (what a cluster pays for itself), fees.py (the
-                   fees it could do without), unjoined.py, azure_unjoined.py and aws_unjoined.py (machines with no
-                   node, clusters with no apps), balancers.py (which Ingresses one load balancer serves) and
-                   aws_balancers.py (today's, read for that)
+                   manual.py (what the customer can save with steps of their own), all_day.py (the machines for a 1-year
+                   commitment), model.py, assessment.py and steps/ (the saving steps, in order, and part_search.py, the
+                   search for the cheapest mix of machine types); facts.py, azure_facts.py and aws_facts.py (what a cluster
+                   pays for itself), fees.py (the fees it could do without), unjoined.py, azure_unjoined.py and
+                   aws_unjoined.py (machines with no node, clusters with no apps), balancers.py (which Ingresses one
+                   load balancer serves) and aws_balancers.py (today's, read for that)
   metrics/         what VMs and their disks did in the last 14 days: model.py, azure.py and aws.py
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
                    pools.py, model.py and assessment.py

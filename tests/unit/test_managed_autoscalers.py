@@ -40,7 +40,7 @@ class StepTest(unittest.TestCase):
 
     def row(self, today: ClusterState, held: Mapping[Workload, Autoscaled]) -> Saving:
         """Give the step's row."""
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [ManagedAutoscalers(held)], tail(held))
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [ManagedAutoscalers(held)], tail(held))
         return row
 
     def test_a_minimum_that_a_file_sets_goes_to_2(self) -> None:
@@ -153,7 +153,7 @@ class WorkedClusterTest(unittest.TestCase):
         held = {GIT: Autoscaled(6, True)}
         again = Pipeline([OneBigPool(fleet.machines)])
         broken = BrokenApps({CRASH: "2 pods in CrashLoopBackOff"}, again)
-        rows = fleet_rows(CLUSTER, fleet, again, [broken, ManagedAutoscalers(held)], tail(held))
+        rows, _ = fleet_rows(CLUSTER, fleet, again, [broken, ManagedAutoscalers(held)], tail(held))
         self.assertEqual(month(Spot().apply(fleet)), 3584)
         self.assertEqual(names(broken.apply(fleet))[2:6], ["m1", "m2", "m3", "m4"])
         self.assertEqual(

@@ -333,7 +333,7 @@ class WholeStepTest(unittest.TestCase):
     def row(self, today: ClusterState, off: Off, *tail: Step) -> Saving:
         """Give the row of a cluster that is turned off in a way."""
         step = Nights("cluster-one", off, Plan(True, frozenset({WEB}), ("not read",)))
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step], tail)
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step], tail)
         return row
 
     def saved(self, today: ClusterState, off: Off, *tail: Step) -> int:
@@ -444,7 +444,7 @@ class AppsStepTest(unittest.TestCase):
 
     def rows(self, today: ClusterState, *found: Workload) -> List[Tuple[Kind, str, Place, str, float]]:
         """Give the items of the row of a cluster of which apps go off."""
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [self.step(*found)], [])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [self.step(*found)], [])
         return [(item.kind, item.name, item.place, item.change, item.dollars) for item in row.items]
 
     def test_the_pods_left_need_fewer_machines(self) -> None:
@@ -551,7 +551,7 @@ class AppsStepTest(unittest.TestCase):
         nodes = [machine(f"n{number}") for number in range(1, 9)]
         site = [placed(api_pod(f"site-{each}", 3000, GIB), f"n{each}", workload=SITE) for each in range(1, 5)]
         today = state([pool()], nodes, [*site, *(self.off(f"api-{each}", f"n{each}", api) for each in range(5, 9))])
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [self.step(api)], [FewerCopies({})])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [self.step(api)], [FewerCopies({})])
         self.assertEqual(row.month, 876 - 647)
         left = FewerCopies({}).apply(self.step(api).apply(today))
         self.assertEqual([each.hours for each in left.times()], [60, 24, 84])
@@ -564,7 +564,7 @@ class AppsStepTest(unittest.TestCase):
         """
         today = self.two()
         rated = replace(today, machines=tuple(replace(each, rate=SPOT) for each in today.machines))
-        (row,) = fleet_rows(CLUSTER, rated, Pipeline([]), [self.step(DEV)], [Spot()])
+        (row,), _ = fleet_rows(CLUSTER, rated, Pipeline([]), [self.step(DEV)], [Spot()])
         self.assertEqual(row.month, 94)
 
     def test_a_cluster_that_goes_off_whole_turns_no_app_off_alone(self) -> None:

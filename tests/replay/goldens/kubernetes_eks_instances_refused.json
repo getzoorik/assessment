@@ -4,8 +4,10 @@
  ],
  "result": {
   "after": 29,
+  "all_day": [],
   "clusters": [
    {
+    "all_day": [],
     "apps": [],
     "cheaper_types": [],
     "cluster": {

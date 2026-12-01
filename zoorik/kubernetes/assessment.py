@@ -20,6 +20,7 @@ from zoorik.console import ConsolePart
 from zoorik.errors import AssessmentError, PriceNotFound
 from zoorik.format import count
 from zoorik.kubectl.usage import SampleWindow
+from zoorik.kubernetes.all_day import all_day, may_be_on_host
 from zoorik.kubernetes.allocatable import ClusterNodes
 from zoorik.kubernetes.autoscalers import autoscaled
 from zoorik.kubernetes.aws_extras import AwsExtras
@@ -58,6 +59,7 @@ from zoorik.kubernetes.steps.scheduled_jobs import ScheduledJobs, job_hours, unr
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot, unpriced
 from zoorik.kubernetes.steps.startup import StartUp
+from zoorik.kubernetes.unjoined import no_apps
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import Capacity, MachinePrices, System
@@ -156,14 +158,16 @@ class KubernetesAssessment:
         planned = self._plans(assessed, listed)
         extras = self._extras(assessed, listed)
         prices = offered(self._prices(assessed, planned), listed)
+        clusters = tuple(
+            assess(each, types_of(each.cluster, listed), prices, planned[each.cluster], extras[each.cluster])
+            for each in assessed
+        )
         return KubernetesResult(
-            clusters=tuple(
-                assess(each, types_of(each.cluster, listed), prices, planned[each.cluster], extras[each.cluster])
-                for each in assessed
-            ),
+            clusters=clusters,
             not_assessed=(*(named for each in found for named in each.not_assessed), *failed),
             unread=tuple(scope for each in found for scope in each.unread),
             subscriptions={key: name for each in found for key, name in each.names.items()},
+            all_day=tuple(machines for cluster in clusters for machines in cluster.all_day),
         )
 
     def _discover(self, cloud: ClusterCloud) -> Found:
@@ -498,6 +502,9 @@ def assess(
         ScheduledJobs(job_hours(snapshot), unread_jobs(snapshot), search),
         ManagedAutoscalers(held),
     ]
+    manual, left = fleet_rows(reading.cluster, fleet, search, own_steps, tail)
+    # A cluster with no apps is one to delete, so no machine of it is committed to.
+    kept = left if no_apps(snapshot) is not True else ClusterState((), (), ())
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)
@@ -513,8 +520,9 @@ def assess(
         volumes=snapshot.storage.reason if unknown else None,
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
-        cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices)),
-        manual=fleet_rows(reading.cluster, fleet, search, own_steps, tail),
+        cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices), *may_be_on_host(kept)),
+        manual=manual,
+        all_day=all_day(reading.cluster, kept),
     )
 
 

@@ -4,8 +4,26 @@
  ],
  "result": {
   "after": 244,
+  "all_day": [
+   {
+    "cloud": "azure",
+    "count": 1,
+    "kind": "Standard_F4s_v2",
+    "region": "westeurope",
+    "system": "Linux"
+   }
+  ],
   "clusters": [
    {
+    "all_day": [
+     {
+      "cloud": "azure",
+      "count": 1,
+      "kind": "Standard_F4s_v2",
+      "region": "westeurope",
+      "system": "Linux"
+     }
+    ],
     "apps": [
      {
       "copies": 8,

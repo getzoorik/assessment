@@ -3,6 +3,7 @@
 import dataclasses
 import tempfile
 import unittest
+from enum import Enum
 from typing import Dict, List, Sequence, Tuple
 
 from tests.replay import golden
@@ -52,7 +53,7 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
-from zoorik.savings import DIRECT, INDIRECT, Kind
+from zoorik.savings import DIRECT, INDIRECT
 from zoorik.system.process import Completed
 
 PART = "Kubernetes"
@@ -104,8 +105,8 @@ def run(scenario: KubernetesScenario) -> Outcome:
 
 
 def plain(fields: Sequence[Tuple[str, object]]) -> Dict[str, object]:
-    """Give a value's fields as JSON takes them: a kind of name by the prefix its hash takes."""
-    return {name: value.value if isinstance(value, Kind) else value for name, value in fields}
+    """Give a value's fields as JSON takes them: a kind of name by the prefix its hash takes, a system by its name."""
+    return {name: value.value if isinstance(value, Enum) else value for name, value in fields}
 
 
 def result_of(name: str) -> KubernetesResult:

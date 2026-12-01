@@ -41,10 +41,11 @@ class ManualStep(Step, Protocol):
 
 def fleet_rows(
     cluster: ClusterId, fleet: ClusterState, again: Pipeline, steps: Sequence[ManualStep], tail: Sequence[Step]
-) -> Tuple[Saving, ...]:
+) -> Tuple[Tuple[Saving, ...], ClusterState]:
     """Run the customer's steps on the fleet, with the tail that settles it, and give each row with what it saves.
 
-    Again, with the same tail, packs and searches the fleet's machines, and what it saves alone is in no row.
+    Again, with the same tail, packs and searches the fleet's machines, and what it saves alone is in no row. The state
+    that the steps leave is given too, settled.
     """
     rows: List[Saving] = []
     before = again.repeated(fleet)
@@ -52,7 +53,7 @@ def fleet_rows(
         items = tuple(named(cluster, result.saving, step.changed(before, left)))
         rows.append(Saving(step.row, step.assumption, step.todo, items, step.unread))
         before = left
-    return joined(rows)
+    return joined(rows), Pipeline((), tail).settled(before)
 
 
 def named(cluster: ClusterId, saving: int, changed: Mapping[Workload, Changed]) -> Iterator[Item]:

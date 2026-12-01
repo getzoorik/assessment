@@ -14,7 +14,7 @@ from zoorik.cloud.aws import Ec2Instance
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.pricing.machines import HOURS_PER_MONTH, Capacity
+from zoorik.pricing.machines import HOURS_PER_MONTH, AllDay, Capacity
 from zoorik.savings import Saving, joined
 
 MEMORY = "memory"
@@ -311,6 +311,8 @@ class ClusterResult:
     cost_notes: Tuple[str, ...]
     # What the customer can save on it with steps of their own, worked out on what the steps leave: a row for each.
     manual: Tuple[Saving, ...]
+    # The machines that run all day at their regular price, after all those steps.
+    all_day: Tuple[AllDay, ...]
 
     @property
     def today(self) -> int:
@@ -358,6 +360,8 @@ class KubernetesResult:
     unread: Tuple[Unread, ...]
     # Azure subscriptions' names by id.
     subscriptions: Mapping[str, str]
+    # The machines that run all day at their regular price, whatever else is done.
+    all_day: Tuple[AllDay, ...] = ()
 
     @property
     def today(self) -> int:

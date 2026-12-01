@@ -10,7 +10,7 @@ from tests.replay.clusters import READ_AT
 from tests.unit.fleet import APPS, TYPE, Costs, api_pod, disk, machine, placed, pool, state
 from tests.unit.test_broken_apps import searched_twice
 from tests.unit.test_cheaper_types import kind
-from tests.unit.test_collect import TYPE_LABEL, aks_read, node
+from tests.unit.test_collect import NO_VOLUMES, TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Storage
@@ -47,7 +47,7 @@ from zoorik.kubernetes.model import ClusterId, ClusterResult, Hold, KubernetesRe
 from zoorik.kubernetes.steps.broken_apps import CRASHING
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
-from zoorik.pricing.machines import Capacity
+from zoorik.pricing.machines import AllDay, Capacity, System
 from zoorik.savings import DIRECT, INDIRECT, Item, Kind, Place, Saving
 
 REGION = "westeurope"
@@ -245,6 +245,35 @@ class AssessTest(unittest.TestCase):
         self.assertEqual([(each.today, each.after) for each in found], [(335, 168), (292, 146)])
         spot = f"fewer than 20% of the machines on spot: {NO_SPOT_PRICE}"
         self.assertEqual([each.cost_notes for each in found], [(*costs.notes, spot), (spot,)])
+
+    def test_the_machines_that_run_all_day_are_those_after_every_step(self) -> None:
+        """Five machines that three cores each fill. With a spot price one of them, 20%, is on spot, and four are left.
+
+        A cluster with no apps keeps none, unless something that tells couldn't be read, as another row counts it whole.
+        Those that may be on a host are named, but not there.
+        """
+        nodes = [
+            node(f"m{number}", {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for number in range(5)
+        ]
+        web = [api_pod(f"web-{each.name}", 3000, node=each.name, controller=("StatefulSet", "web")) for each in nodes]
+        dns = [replace(each, namespace="kube-system") for each in web]
+        unsure, hosts = Costs(holds={APPS: Hold.UNKNOWN}), "5 machines not in the 1-year commitment: may be on a"
+        read, unread = NO_VOLUMES, replace(NO_VOLUMES, reason="denied")
+        for pods, storage, spot, costs, number, note in (
+            (web, read, NO_SPOT_PRICE, Costs(), 5, ()),
+            (web, read, 0.05, Costs(), 4, ()),
+            (web, read, NO_SPOT_PRICE, unsure, 0, (f"{hosts} dedicated host",)),
+            (dns, read, NO_SPOT_PRICE, Costs(), 0, ()),
+            (dns, read, NO_SPOT_PRICE, unsure, 0, ()),
+            (dns, unread, NO_SPOT_PRICE, Costs(), 5, ()),
+        ):
+            with self.subTest(number=number, spot=spot):
+                source = aks_read(nodes, pods, storage=storage)
+                reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+                result = assess(reading, {}, prices(0.2, spot), Planned({}, ()), costs)
+                expected = AllDay(AZURE, REGION, TYPE, number, System.LINUX)
+                self.assertEqual(result.all_day, (expected,) if number else ())
+                self.assertEqual(tuple(each for each in result.cost_notes if "on spot" not in each), note)
 
     def test_the_big_pool_is_packed_before_the_search_and_again_after_it(self) -> None:
         """A pod on a regular machine of 4 cores at $0.20, $146, and one on a spot machine of 4 at $0.10, $73.
@@ -472,7 +501,7 @@ class ManualTest(unittest.TestCase):
 
 def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
     """Give what the part found on a cluster that went through steps, and nothing else of it."""
-    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None, (), ())
+    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None, (), (), ())
 
 
 class LineResultsTest(unittest.TestCase):

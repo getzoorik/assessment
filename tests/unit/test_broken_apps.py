@@ -158,8 +158,9 @@ class StepTest(unittest.TestCase):
         """Pods of 3 cores on two machines of $146: without the broken one, $292 to $146, all of it the app's."""
         today = state([pool()], [machine("m1"), machine("m2")], [self.old("m1"), self.web("web-1", "m2")])
         again = Pipeline([OneBigPool(today.machines)])
+        rows, _ = fleet_rows(CLUSTER, today, again, [BrokenApps({OLD: OLD_PODS}, again)], [])
         self.assertEqual(
-            fleet_rows(CLUSTER, today, again, [BrokenApps({OLD: OLD_PODS}, again)], []),
+            rows,
             (
                 Saving(
                     "Broken pods, and jobs for the hours they run",
