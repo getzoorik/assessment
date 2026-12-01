@@ -20,6 +20,8 @@ VOLUME_METRICS = "AWS/EBS"
 INSTANCE_METRICS = "AWS/EC2"
 CPU = "CPUUtilization"
 NETWORK = ("NetworkIn", "NetworkOut")
+# The series of an instance before its agent's.
+OWN_METRICS = 1 + len(NETWORK)
 # The CloudWatch agent inside an instance reports its memory, in % used.
 AGENT_METRICS = "CWAgent"
 MEMORY_USED = "mem_used_percent"
@@ -94,12 +96,11 @@ class AwsUse:
     def _read_machines(self, key: Tuple[Batch, Window]) -> Answers[MachineUse]:
         """Read what a batch's instances did, and the memory of those whose agent reports it."""
         (region, ids), window = key
-        agents, note = self._memory_series(region)
+        agents, memory, note = self._memory(region)
         periods = self._periods(region, window)
         asked = {
             instance: [*machine_series(instance, periods[instance]), *agents.get(instance, ())] for instance in ids
         }
-        memory = self._memory(region)
         return {
             instance: machine_use(maxima, periods[instance], memory.get(instance), note)
             for instance, maxima in self._maxima(region, asked, window).items()
@@ -116,21 +117,18 @@ class AwsUse:
             for instance in self._cli.instances(region).read
         }
 
-    def _memory_series(self, region: str) -> Tuple[Mapping[str, List[CloudWatchSeries]], str]:
-        """Give the agents' memory series by instance, or none, and why they couldn't be read."""
+    def _memory(self, region: str) -> Tuple[Mapping[str, List[CloudWatchSeries]], Mapping[str, int], str]:
+        """Give the agents' memory series and the bytes of memory of a region's instances, or neither, and why."""
         try:
-            return self._agents.get(region), ""
+            types, agents = self._cli.instance_types(region), self._agents.get(region)
         except AssessmentError as error:
-            return {}, memory_unread(error)
-
-    def _memory(self, region: str) -> Dict[str, int]:
-        """Give the memory of each of a region's instances, in bytes, as its type lists it."""
-        types = self._cli.instance_types(region)
-        return {
+            return {}, {}, memory_unread(error)
+        memory = {
             instance.id: types[instance.instance_type].memory_mib * MIB
             for instance in self._cli.instances(region).read
             if instance.instance_type in types
         }
+        return agents, memory, ""
 
     def _read_volumes(self, key: Tuple[Batch, Window]) -> Answers[Hourly]:
         """Read what a batch's volumes did."""
@@ -177,10 +175,12 @@ def machine_use(
     The agent's figures count only when they cover every hour the instance ran. Without detailed monitoring a point of
     the network holds 5 minutes, so a sixtieth of it is never below the busiest minute's bytes a second.
     """
-    hours = read(maxima)
-    if isinstance(hours, AssessmentError):
-        return hours
-    cpu, received, sent, *agent = hours
+    figures, agent = read(maxima[:OWN_METRICS]), read(maxima[OWN_METRICS:])
+    if isinstance(figures, AssessmentError):
+        return figures
+    if isinstance(agent, AssessmentError):
+        note, agent = memory_unread(agent), []
+    cpu, received, sent = figures
     used = max((figure for series in agent for figure in series.values()), default=None)
     reported = {hour_of(stamp) for series in agent for stamp in series}
     network = [*received.values(), *sent.values()]

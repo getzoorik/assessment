@@ -25,6 +25,7 @@ BEFORE = "2025-12-22T08:59:59+00:00"
 WITHIN = "2025-12-22T09:00:01+00:00"
 ONE = MetricKey("i-01", ACCOUNT, EU)
 AGENTS = ["cloudwatch", "list-metrics", "--namespace", "CWAgent", "--metric-name", "mem_used_percent", "--region", EU]
+TYPES = ["ec2", "describe-instance-types", "--region", EU]
 # The agent's series of one instance, as it reports it.
 AGENT = {"InstanceId": "i-01", "InstanceType": "m6i.2xlarge"}
 
@@ -198,6 +199,26 @@ class MachineTest(AwsUseCase):
         refused = aws_failure(AGENTS, "An error occurred (AccessDenied) when calling ListMetrics\n")
         found = self.machine(refused, machine({LATER: 10.0}, {}, {}))
         self.assertEqual((found.cpu, found.memory_left), (10.0, None))
+        self.assertEqual(found.memory_note, "memory use not readable: access denied")
+
+    def test_an_agent_cloudwatch_fails_on_leaves_out_the_memory_alone(self) -> None:
+        """The reason is kept, and the rest is measured."""
+        call = machine({LATER: 10.0}, {}, {}, {LATER: 20.0})
+        answered = metric_data([{LATER: 10.0}, {}, {}, {LATER: 20.0}])
+        results = answered["MetricDataResults"]
+        assert isinstance(results, list)
+        results[3]["StatusCode"] = "InternalError"
+        found = self.machine(agents(AGENT), aws_call(call.argv[1:-2], answered))
+        self.assertEqual((found.hours, found.cpu, found.memory_left), (1, 10.0, None))
+        self.assertEqual(found.memory_note, "memory use not readable: CloudWatch gave no figures (InternalError)")
+
+    def test_types_that_cant_be_listed_leave_out_the_memory_alone(self) -> None:
+        """How much memory the instance has isn't known, so no agent is asked; the rest is measured."""
+        listed = instances({**instance(1, "m6i.2xlarge", []), "LaunchTime": BEFORE})[0]
+        refused = aws_failure(TYPES, "An error occurred (UnauthorizedOperation) when calling DescribeInstanceTypes\n")
+        use = self.use(listed, refused, machine({LATER: 10.0}, {}, {}))
+        found = use.machine(ONE, metric_window(self.clock))
+        self.assertEqual((found.hours, found.cpu, found.memory_left), (1, 10.0, None))
         self.assertEqual(found.memory_note, "memory use not readable: access denied")
 
     def test_instances_are_read_25_a_call(self) -> None:
