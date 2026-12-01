@@ -6,6 +6,7 @@ import signal
 import sys
 import tempfile
 from dataclasses import dataclass
+from io import TextIOWrapper
 from types import FrameType
 from typing import Callable, List, NoReturn, Optional
 
@@ -39,6 +40,9 @@ class Runtime:
 def real_runtime(http: HttpClient) -> Runtime:
     """Build the Runtime of a real run: this computer's programs, clock, terminal and environment, and http."""
     windows = sys.platform == "win32"
+    if isinstance(sys.stdout, TextIOWrapper):
+        # A name may hold letters that the output's encoding lacks, as Windows' for a file or a pipe does: ? for each.
+        sys.stdout.reconfigure(errors="replace")
     return Runtime(
         runner=SubprocessRunner(windows=windows),
         http=http,
