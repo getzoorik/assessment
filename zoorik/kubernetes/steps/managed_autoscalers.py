@@ -44,10 +44,14 @@ class ManagedAutoscalers:
         }
 
     def _freed(self, state: ClusterState) -> Dict[Workload, Freed]:
-        """Give what the copies ask for that each of the apps runs fewer of in the state's quiet hours."""
-        pods = state.times()[-1].pods
-        keys = stopped(pods, self._fewer)
-        return asked(pod for pod in pods if pod.key in keys)
+        """Give what the copies ask for that each of the apps runs fewer of in the state's quiet hours.
+
+        A closed machine stays in them, so a copy on one frees nothing.
+        """
+        quiet = state.times()[-1]
+        packed = {machine.name for machine in quiet.machines if machine.open}
+        keys = stopped(quiet.pods, self._fewer)
+        return asked(pod for pod in quiet.pods if pod.key in keys and pod.node in packed)
 
     def _fewer(self, app: Workload, copies: int) -> int:
         """Give how many copies fewer an app runs at quiet times: none when something else doesn't hold it."""
