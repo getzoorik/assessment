@@ -190,6 +190,8 @@ class ClusterState:
     pods: Tuple[Pod, ...]
     # The hours in which other machines run, such as fewer of them at quiet times.
     phases: Tuple[Phase, ...] = ()
+    # Every autoscaler's minimum may be lowered, those that something else sets too.
+    lowered: bool = False
 
     def times(self) -> Tuple[Phase, ...]:
         """Give every hour of the week: the hours no phase takes, with the state's own machines, then the phases."""
@@ -287,7 +289,7 @@ class ClusterResult:
     volumes: Optional[str]
     # Why cheaper machine types couldn't be counted on some of the cluster's parts, each reason once.
     cheaper_types: Tuple[str, ...]
-    # Why fewer copies at quiet times couldn't be counted on the cluster; None when they could.
+    # Why fewer copies and autoscalers at quiet times couldn't be counted on the cluster; None when they could.
     fewer_copies: Optional[str]
     # What the machines' costs leave out, such as disks that couldn't be read, each reason once.
     cost_notes: Tuple[str, ...]

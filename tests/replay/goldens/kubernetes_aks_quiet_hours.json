@@ -3,10 +3,17 @@
   "Cluster cluster-quiet (westeurope): 7 nodes, 12 pods"
  ],
  "result": {
-  "after": 464,
+  "after": 440,
   "clusters": [
    {
     "apps": [
+     {
+      "copies": 4,
+      "kind": "Deployment",
+      "name": "api",
+      "namespace": "shop",
+      "quiet": 2
+     },
      {
       "copies": 4,
       "kind": "Deployment",
@@ -36,14 +43,14 @@
      {
       "after": 3,
       "capacity": "regular",
-      "cost_after": 298,
+      "cost_after": 274,
       "cost_today": 996,
       "hourly": 0.2,
       "kind": "node pool",
       "machine_type": "Standard_D4s_v5",
       "note": "",
       "pool": "apps",
-      "quiet": 2,
+      "quiet": 1,
       "spot": 0.04,
       "spot_note": "",
       "today": 6
@@ -124,16 +131,24 @@
      },
      {
       "after": 581,
-      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
+      "assumption": "2 copies hold each app for 12 hours a day",
       "before": 664,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times",
       "todo": "Direct."
      },
      {
-      "after": 464,
-      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "after": 498,
+      "assumption": "a minimum of 2 holds each app for 12 hours a day",
       "before": 581,
+      "name": "Autoscalers at quiet times",
+      "row": "autoscalers at quiet times",
+      "todo": "Direct."
+     },
+     {
+      "after": 440,
+      "assumption": "the machines running at quiet times, 12 h a day, on spot",
+      "before": 498,
       "name": "Spot",
       "row": "spot",
       "todo": "Direct."
@@ -176,7 +191,7 @@
    }
   ],
   "not_assessed": [],
-  "saving": 698,
+  "saving": 722,
   "subscriptions": {
    "sub-one": "subscription-one"
   },

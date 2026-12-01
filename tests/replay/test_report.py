@@ -9,7 +9,7 @@ from tests.replay.test_kubernetes import result_of as clusters_of
 from zoorik.cloud.keys import AZURE
 from zoorik.kubernetes.discovery import NO_NAME
 from zoorik.kubernetes.model import KubernetesResult, WorkloadResult
-from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, bare_pods, fewer_copies, spot, startup
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, bare_pods, quiet_times, spot, startup
 from zoorik.report.blocks import Cell
 from zoorik.report.closing import LeftOut, cluster_issues, left_out
 from zoorik.report.figures import saving_cell
@@ -50,7 +50,7 @@ class PageOneTest(unittest.TestCase):
         self.assertEqual(figures.rows, (Row(DISKS_ROW, 176, ""),))
 
     def test_the_rows_that_rest_on_an_assumption_state_it(self) -> None:
-        """One big pool and steps 5 to 8 rest on an assumption each, which their rows carry; the others on none."""
+        """One big pool and steps 5 to 9 rest on an assumption each, which their rows carry; the others on none."""
         figures = summary(clusters_of("aks-quiet-hours"), disks_of("linux-vm"))
         self.assertEqual(
             figures.rows,
@@ -59,8 +59,9 @@ class PageOneTest(unittest.TestCase):
                 Row("cheaper machine types", 0, ""),
                 Row(startup.ROW, 0, startup.ASSUMPTION),
                 Row(bare_pods.ROW, 0, bare_pods.ASSUMPTION),
-                Row(fewer_copies.ROW, 83, fewer_copies.ASSUMPTION),
-                Row(spot.ROW, 117, spot.ASSUMPTION),
+                Row(quiet_times.COPIES_ROW, 83, quiet_times.COPIES_ASSUMPTION),
+                Row(quiet_times.AUTOSCALERS_ROW, 83, quiet_times.AUTOSCALERS_ASSUMPTION),
+                Row(spot.ROW, 58, spot.ASSUMPTION),
                 Row(DISKS_ROW, 176, ""),
             ),
         )
@@ -84,7 +85,9 @@ class PageOneTest(unittest.TestCase):
         )
         quiet = saved_by(summary(clusters_of("aks-quiet-hours"), disks_of("linux-vm")).rows)
         self.assertEqual(
-            quiet, "smaller pods, spare machines and one big pool, fewer copies at quiet times, spot, and disks"
+            quiet,
+            "smaller pods, spare machines and one big pool, fewer copies at quiet times, autoscalers at quiet times, "
+            "spot, and disks",
         )
 
 
@@ -199,8 +202,9 @@ class NotInTheSavingTest(unittest.TestCase):
         self.assertEqual(
             cluster_issues(cluster),
             "machine disks not readable: access denied; Defender for Containers fee not known: access denied; "
-            "fewer copies at quiet times not counted: cannot list horizontalpodautoscalers.autoscaling: "
-            f"{ACCESS_DENIED}; 3 machines not on spot at quiet times: no spot price for Standard_D4s_v5 in westeurope",
+            "fewer copies and autoscalers at quiet times not counted: cannot list "
+            f"horizontalpodautoscalers.autoscaling: {ACCESS_DENIED}; 3 machines not on spot at quiet times: no spot "
+            "price for Standard_D4s_v5 in westeurope",
         )
 
     def test_unread_volumes_are_named_once_with_what_they_leave_in_place(self) -> None:

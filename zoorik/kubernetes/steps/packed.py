@@ -11,7 +11,7 @@ from fractions import Fraction
 from typing import AbstractSet, Iterable, List, Mapping, Sequence, Tuple
 
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Pod, Resources
+from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Phase, Pod, Resources
 from zoorik.kubernetes.packing import Job, pack
 from zoorik.kubernetes.placement import Placed, demand_of, empty_room, overheads
 from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, fleet_month, grows
@@ -104,6 +104,12 @@ def moved(state: ClusterState, machines: Sequence[Machine], where: Mapping[str, 
 def open_machines(machines: Iterable[Machine]) -> List[Machine]:
     """Give the machines that take pods, and whose pods may move."""
     return [machine for machine in machines if machine.open]
+
+
+def phase(state: ClusterState, hours: int) -> Phase:
+    """Give hours of the week in which a state's pods need only as few of its machines as hold them."""
+    left = packed(replace(state, phases=()), open_machines(state.machines))
+    return Phase(hours, left.machines, left.pods)
 
 
 class SpareMachines:

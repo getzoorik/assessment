@@ -111,10 +111,18 @@
      },
      {
       "after": 290,
-      "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
+      "assumption": "2 copies hold each app for 12 hours a day",
       "before": 290,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times",
+      "todo": "Direct."
+     },
+     {
+      "after": 290,
+      "assumption": "a minimum of 2 holds each app for 12 hours a day",
+      "before": 290,
+      "name": "Autoscalers at quiet times",
+      "row": "autoscalers at quiet times",
       "todo": "Direct."
      },
      {

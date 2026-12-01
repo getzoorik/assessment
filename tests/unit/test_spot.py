@@ -1,21 +1,21 @@
-"""Step 8, spot: the figures worked out by hand, the machines that stay regular, and all the steps in order."""
+"""Step 9, spot: the figures worked out by hand, the machines that stay regular, and all the steps in order."""
 
 import unittest
 from dataclasses import replace
 from typing import List, Sequence
 
 from tests.unit.fleet import GIB, TYPE, api_pod, machine, peaks, placed, pool, state
-from tests.unit.test_fewer_copies import NOTHING, WEB, app
 from tests.unit.test_part_search import cheaper, offer
+from tests.unit.test_quiet_times import NOTHING, WEB, app
 from zoorik.kubernetes.assessment import app_results, line_results
 from zoorik.kubernetes.collect import NO_CONTROLLER, NODE_GROUP
 from zoorik.kubernetes.model import ClusterState, Rate
 from zoorik.kubernetes.placement import empty_room, overheads
-from zoorik.kubernetes.steps import Pipeline, Step, fewer_copies, month
+from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.bare_pods import BarePods
-from zoorik.kubernetes.steps.fewer_copies import FewerCopies
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer
+from zoorik.kubernetes.steps.quiet_times import COPIES_ASSUMPTION, COPIES_ROW, Autoscalers, FewerCopies
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import ASSUMPTION, ROW, Spot
 from zoorik.kubernetes.steps.startup import StartUp
@@ -66,7 +66,8 @@ def all_steps(today: ClusterState, smaller: SmallerPods, offers: Sequence[Offer]
     big_pool, types = OneBigPool(today.machines), cheaper(today, offers)
     again: List[Step] = [big_pool, types, big_pool]
     bare_pods = BarePods([StartUp((), []), *again])
-    return [smaller, SpareMachines(), *again, StartUp((), again), bare_pods, FewerCopies(NOTHING), Spot()]
+    tail: List[Step] = [FewerCopies(NOTHING), Autoscalers(NOTHING), Spot()]
+    return [smaller, SpareMachines(), *again, StartUp((), again), bare_pods, *tail]
 
 
 class WorkedFigureTest(unittest.TestCase):
@@ -80,7 +81,7 @@ class WorkedFigureTest(unittest.TestCase):
         today = with_spot(app(4), 0.08)
         after, results = Pipeline([FewerCopies(NOTHING), Spot()]).run(today)
         figures = [(each.row, each.assumption, each.before, each.after) for each in results]
-        self.assertEqual(figures, [(fewer_copies.ROW, fewer_copies.ASSUMPTION, 292, 219), (ROW, ASSUMPTION, 219, 175)])
+        self.assertEqual(figures, [(COPIES_ROW, COPIES_ASSUMPTION, 292, 219), (ROW, ASSUMPTION, 219, 175)])
         line = line_results(today, after, {TYPE: 0.08})[0]
         self.assertEqual((line.today, line.after, line.quiet, line.spot, line.cost_after), (2, 2, 1, 0.08, 175))
         self.assertEqual((line.hourly, line.spot_note), (0.2, ""))
@@ -155,6 +156,7 @@ class AllStepsTest(unittest.TestCase):
                 ("Start-up containers", 277, 277, 0),
                 ("Pods that nothing recreates", 277, 263, 14),
                 ("Fewer copies at quiet times", 263, 197, 66),
+                ("Autoscalers at quiet times", 197, 197, 0),
                 ("Spot", 197, 153, 44),
             ],
         )
@@ -173,6 +175,6 @@ class AllStepsTest(unittest.TestCase):
         for step in steps:
             after, _ = Pipeline([step]).run(states[-1])
             states.append(after)
-        self.assertEqual([over_full(each) for each in states], [[]] * 10)
+        self.assertEqual([over_full(each) for each in states], [[]] * 11)
         self.assertTrue(all(pod.held for pod in states[-1].pods))
-        self.assertEqual([month(each) for each in states], [292] * 8 + [219, 175])
+        self.assertEqual([month(each) for each in states], [292] * 8 + [219, 219, 175])

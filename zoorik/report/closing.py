@@ -3,8 +3,8 @@
 "Not in the saving yet" names everything the run couldn't read or count, each with its reason: a cloud, another Azure
 directory, a subscription or region not listed, a cluster not assessed, a cluster's machines with no list price, its
 GPU machines, why its usage or its volumes weren't read, its workloads kept at today's requests, its nodes that are not
-machines, its cheaper machine types and its fewer copies at quiet times when they can't be counted, its machines with no
-spot price, each VM without a saving, and the mounts of a VM in the saving that stay on their disks.
+machines, its cheaper machine types and its quiet times when they can't be counted, its machines with no spot price,
+each VM without a saving, and the mounts of a VM in the saving that stay on their disks.
 """
 
 from dataclasses import dataclass
@@ -115,7 +115,7 @@ def cluster_issues(cluster: ClusterResult) -> str:
     if cluster.cheaper_types:
         issues.append(f"cheaper machine types not counted: {'; '.join(cluster.cheaper_types)}")
     if cluster.fewer_copies is not None:
-        issues.append(f"fewer copies at quiet times not counted: {cluster.fewer_copies}")
+        issues.append(f"fewer copies and autoscalers at quiet times not counted: {cluster.fewer_copies}")
     regular = [line for line in cluster.lines if line.spot_note and line.quiet]
     if regular:
         notes = "; ".join(sorted({line.spot_note for line in regular}))

@@ -58,7 +58,7 @@ DESCRIPTION = (
     f"AWS account the az and aws CLIs are signed in to, and writes one PDF report for you to email to {CONTACT}."
 )
 ASSESS = "read every signed-in Azure and AWS account and write the report"
-# The Kubernetes steps, with the assumptions of the last two, below the options of assess --help.
+# The Kubernetes steps, below the options of assess --help.
 STEPS = (
     "The Kubernetes saving, step by step, each step on what the one before left:\n"
     "  1. smaller pods: each container's request becomes its peak use x 1.1\n"
@@ -68,8 +68,10 @@ STEPS = (
     "  5. start-up containers: no more reserved than the app needs once it runs\n"
     "  6. pods that nothing recreates: moved too, so their machines can go\n"
     "  7. fewer copies at quiet times: each app with 3 or more copies and no\n"
-    "     autoscaler of its own runs at 2 copies for 12 hours a day\n"
-    "  8. spot: the machines running at quiet times, 12 h a day, on spot"
+    "     autoscaler runs 2 for 12 hours a day\n"
+    "  8. autoscalers at quiet times: those that nothing else sets go to a minimum\n"
+    "     of 2 for 12 hours a day\n"
+    "  9. spot: the machines running at quiet times, 12 h a day, on spot"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78

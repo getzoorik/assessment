@@ -3,9 +3,10 @@
 Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a machine that
 may have a price are read once, the candidates of each part of a cluster are planned, and what its machines cost besides
 their price is read. Machines and candidates are priced at list prices, at spot for a part on spot today, and at spot
-too for the quiet hours of step 8; then each cluster becomes one big pool, and the steps run on it in order. A cluster
-that can't be read, a machine that can't be priced, and a cluster whose usage, volumes or machine disks can't be read or
-whose cheaper machine types or fewer copies can't be counted are named with the reason.
+too for the quiet hours of step 9. Then each cluster becomes one big pool, and the steps run on it in order: first those
+that change its pods and machines, then the tail, which goes by the whole fleet they leave. A cluster that can't be
+read, a machine that can't be priced, and a cluster whose usage, volumes, machine disks or autoscalers can't be read or
+whose cheaper machine types can't be counted are named with the reason.
 """
 
 from collections import Counter
@@ -20,6 +21,7 @@ from zoorik.errors import AssessmentError, PriceNotFound
 from zoorik.format import count
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.allocatable import ClusterNodes
+from zoorik.kubernetes.autoscalers import autoscaled
 from zoorik.kubernetes.aws_extras import AwsExtras
 from zoorik.kubernetes.azure_extras import AzureExtras
 from zoorik.kubernetes.catalogue import AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
@@ -45,9 +47,9 @@ from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, Step, line_months
 from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Planned, plans
-from zoorik.kubernetes.steps.fewer_copies import FewerCopies
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer, Part
+from zoorik.kubernetes.steps.quiet_times import Autoscalers, FewerCopies
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot
 from zoorik.kubernetes.steps.startup import StartUp
@@ -222,7 +224,7 @@ class KubernetesAssessment:
     def _prices(self, assessed: Sequence[Reading], planned: Mapping[ClusterId, Planned]) -> Dict[PriceKey, Price]:
         """Price each machine type, and each candidate, once per region and capacity, a few at a time.
 
-        A type bought at the regular price is priced at spot too, for step 8. Each region's price list is read first,
+        A type bought at the regular price is priced at spot too, for step 9. Each region's price list is read first,
         once. A price list that can't be read is named once for each cloud.
         """
         found: Set[PriceKey] = set()
@@ -440,9 +442,12 @@ def line_results(today: ClusterState, after: ClusterState, spot_prices: Mapping[
 
 
 def app_results(after: ClusterState) -> Tuple[AppResult, ...]:
-    """Give each app that runs fewer copies at quiet times, by namespace and name; none when no app does."""
+    """Give each app that runs fewer copies at quiet times, by namespace and name; none when that frees no machine."""
+    last = after.times()[-1]
+    if len(last.machines) == len(after.machines):
+        return ()
     copies = Counter(pod.workload for pod in after.pods)
-    quiet = Counter(pod.workload for pod in after.times()[-1].pods)
+    quiet = Counter(pod.workload for pod in last.pods)
     apps = [
         AppResult(app.kind, app.namespace, app.name, number, quiet[app])
         for app, number in copies.items()
@@ -465,18 +470,20 @@ def assess(
     cheaper_types = CheaperTypes(today, offers_of(reading.cluster, today, planned, prices, extras))
     again: List[Step] = [one_big_pool, cheaper_types, one_big_pool]
     smaller_pods = SmallerPods(snapshot.usage.peaks, snapshot.limit_ranges)
-    pipeline = Pipeline(
+    first = Pipeline(
         [
             smaller_pods,
             SpareMachines(),
             *again,
             StartUp(snapshot.limit_ranges, again),
             BarePods([StartUp(snapshot.limit_ranges, []), *again]),
-            FewerCopies(snapshot.scaling),
-            Spot(),
         ]
     )
-    after, steps = pipeline.run(today)
+    held = autoscaled(snapshot.scaling.autoscalers)
+    tail: List[Step] = [FewerCopies(held if snapshot.scaling.reason is None else None), Autoscalers(held), Spot()]
+    fleet, first_steps = first.run(today)
+    after, last_steps = Pipeline(tail).run(fleet)
+    steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)
     return ClusterResult(

@@ -336,8 +336,10 @@ def quiet_hours() -> Cluster:
     """Make a System pool of one machine that only critical add-ons tolerate, and a pool apps of six holding three apps.
 
     web, api and cart each run 4 copies, two to a machine, that ask 1500m and 2 GiB and peak at 900m and 1000 MiB.
-    api has an autoscaler of its own.
+    api has an autoscaler that a person made, whose minimum is 4.
     """
+    scaled = autoscaler("shop", "api")
+    scaled["spec"]["minReplicas"] = 4
     critical = [{"key": "CriticalAddonsOnly", "value": "true", "effect": "NoSchedule"}]
     machines = [f"apps-{number}" for number in range(1, 7)]
     replica_sets = {"web": "web-7b9c8d6f5", "api": "api-6c8d7e5f4", "cart": "cart-5d7e6f4a3"}
@@ -362,7 +364,7 @@ def quiet_hours() -> Cluster:
         "persistentvolumes": [],
         "csinodes": [],
         "limitranges": [],
-        "horizontalpodautoscalers": [autoscaler("shop", "api")],
+        "horizontalpodautoscalers": [scaled],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
 
@@ -440,8 +442,8 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share of the $332 is $161 and B's $171. Step
     3 saves nothing more. Step 4: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve need three F4s
     v2: $432, a saving of $66. Step 7: at quiet times A and B run 2 copies each, and the four fit one F4s v2: (0.5 x 3 +
-    0.5 x 1) x 144.10 is $288, a saving of $144. Step 8 saves nothing, as a System pool stays regular. The
-    subscription's other clusters are others.
+    0.5 x 1) x 144.10 is $288, a saving of $144. Step 8 saves nothing, as no app has an autoscaler, and neither does
+    step 9, as a System pool stays regular. The subscription's other clusters are others.
     """
     name = "cluster-public"
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
@@ -476,14 +478,15 @@ def with_answers(calls: Sequence[Call], *answers: Call) -> List[Call]:
 
 
 def aks_quiet_hours() -> KubernetesScenario:
-    """Read the quiet-hours cluster with kubectl: $1,162 a month to $830, $664, $581 with fewer copies, then $464.
+    """Read the quiet-hours cluster with kubectl: $1,162 a month to $830, $664, $581, $498, then $440.
 
     A machine is 146 + 20 = $166 with its P10. After step 1 each pod asks 990m and 1100 MiB, so three fit a machine and
     the twelve need four of apps' six, a saving of $332. In one big pool the System machine, whose taint is its pool's,
     takes three, so apps needs three machines: a saving of $166. At quiet times web and cart run 2 copies each; api
     keeps its autoscaler's 4. The eight fit the System machine and two more: (0.5 x 3 + 0.5 x 2) x 166 is $415 for apps,
-    a saving of $83. Those two run spot at $0.04 then, 29.20 + 20 = 49.20 a month: 0.5 x 3 x 166 + 0.5 x 2 x 49.20 is
-    $298, a saving of $117. The System machine stays regular, at $166.
+    a saving of $83. With api's minimum at 2 then too, the six fit the System machine and one more: (0.5 x 3 + 0.5 x 1)
+    x 166 is $332, a saving of $83. That one runs spot at $0.04 then, 29.20 + 20 = 49.20 a month: 0.5 x 3 x 166 + 0.5 x
+    49.20 is $274, a saving of $58. The System machine stays regular, at $166.
     """
     return azure_scenario("aks-quiet-hours", d4s_reads("cluster-quiet", quiet_hours(), None), D4S_PRICES)
 
@@ -891,7 +894,7 @@ def eks_auto_mode() -> KubernetesScenario:
     Its fee is $0.02 an hour on an m6i.xlarge and $0.01 on an m6i.large, so one is 730 x 0.22 + 5 = $165.60 with its
     root volume, and the other 730 x 0.11 + 5 = $85.30. Each pod asks 495m and 990 MiB after step 1, but reserves the 1
     CPU it starts with, so one machine holds both, 331.20 to 165.60, and an m6i.large, which gives 1930m, doesn't. Step
-    5: at 495m each it does. Step 8: at quiet times it runs spot, 730 x (0.04 + 0.01) + 5 = $41.50, as the fee stays:
+    5: at 495m each it does. Step 9: at quiet times it runs spot, 730 x (0.04 + 0.01) + 5 = $41.50, as the fee stays:
     0.5 x 85.30 + 0.5 x 41.50 is $63. EC2's lists leave both machines and their volumes out, so they are read by their
     ids.
     """
