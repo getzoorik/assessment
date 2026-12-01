@@ -72,7 +72,7 @@ class CallTest(CloudTestCase):
         cli = CloudCli(AWS, self.host([])[0])
         error = cli.failure("\nerror: the volume 'data-one' is not in \"zone-one\"\nmore detail")
         self.assertIsInstance(error, CommandFailed)
-        self.assertEqual(str(error), "the volume ... is not in ...")
+        self.assertEqual(str(error), '"the volume ... is not in ..."')
 
     def test_the_error_comes_from_stderr_alone(self) -> None:
         """A failed call is named from its stderr alone; with nothing there, the error is unknown."""
@@ -150,7 +150,12 @@ class HelpersTest(CloudTestCase):
     def test_summary_is_one_short_line(self) -> None:
         """An empty error is unknown, and a long first line is shortened to 100 characters."""
         self.assertEqual(summary(" \n "), "unknown error")
-        self.assertEqual(summary("ERROR: " + "x" * 300), "x" * 100)
+        self.assertEqual(summary("ERROR: " + "x" * 300), '"' + "x" * 100 + '"')
+
+    def test_summary_is_one_pair_of_double_quotes(self) -> None:
+        """What a program printed stands in double quotes as a whole, so that --anonymize hides all of it."""
+        self.assertEqual(summary("The profile (corp) is not found"), '"The profile (corp) is not found"')
+        self.assertEqual(summary('dial \\"corp: no route'), '"dial \\\'corp: no route"')
 
     def test_times_are_written_as_the_apis_take_them(self) -> None:
         """A UTC time is written to the second, with a Z."""

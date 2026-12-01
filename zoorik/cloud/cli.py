@@ -106,11 +106,15 @@ def kubeconfig_file(temp_root: str, identity: Sequence[str]) -> str:
 
 
 def summary(output: str) -> str:
-    """Make a short reason from a CLI's error output that no table row names: its first line, without names."""
+    """Make a short reason from a CLI's error output that no table row names: its first line, without quoted names.
+
+    What else the line names can't be told from its other words, so all of it stands in double quotes, as a name does.
+    """
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     if not lines:
         return "unknown error"
-    return QUOTED.sub("...", ERROR_PREFIX.sub("", lines[0]))[:REASON_LENGTH]
+    words = QUOTED.sub("...", ERROR_PREFIX.sub("", lines[0]))[:REASON_LENGTH]
+    return '"' + words.replace('"', "'") + '"'
 
 
 def reason_row(reasons: Sequence[Reason], text: str) -> Optional[Reason]:

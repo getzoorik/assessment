@@ -319,7 +319,7 @@ npx zoorik assess --anonymize
 | `--out PATH` | Write the report in this folder, made if it is missing (default: the current folder). |
 | `--sample-minutes N` | Sample the clusters' usage for N minutes (default 5; 0 takes one sample). |
 | `--no-invoke` | Never use `az aks command invoke`. The AKS clusters only it can read are named as not assessed. |
-| `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs, disks, other resources such as load balancers and IP addresses, and mount points) behind short hashes, salted for this run. Machine types, disk types and regions stay. The terminal still shows the real names. |
+| `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs, disks, other resources such as load balancers and IP addresses, and mount points) behind short hashes, salted for this run; in a reason, also what a failing command printed. Machine types, disk types and regions stay. The terminal still shows the real names. |
 
 `zoorik assess --help` lists them, with what the run counts, and `zoorik --version` prints the version.
 

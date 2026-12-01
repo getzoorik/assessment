@@ -535,6 +535,21 @@ class ManualRowsTest(unittest.TestCase):
         self.assertEqual(([item.dollars for item in rows[-1].items], rows[-1].unread), ([2, 2], ("not read",)))
 
 
+class FailingCloud(FakeCloud):
+    """The estate's fake cloud, where each call that holds some words fails and names something without quotes."""
+
+    def __init__(self, harness: Harness, words: str) -> None:
+        """Answer as harness's estate says, but fail the calls that hold words."""
+        super().__init__(harness.estate.scenario, harness.temp_root, harness.fake.clock)
+        self._words = words
+
+    def run(self, argv: Sequence[str], timeout: float, overrides: Mapping[str, str]) -> Completed:
+        """Fail a call that holds the words; answer any other as the estate says."""
+        if self._words in " ".join(argv):
+            return Completed(1, "", "The profile (corp-one) isn't one of those of 'corp-two' that corp-three wants\n")
+        return super().run(argv, timeout, overrides)
+
+
 class AnonymizeTest(unittest.TestCase):
     """--anonymize hides every name the estate gave, where the report without it shows them."""
 
@@ -579,6 +594,21 @@ class AnonymizeTest(unittest.TestCase):
         for kept in ("westeurope", "eu-west-1", "m6i.large", "m6i.2xlarge"):
             with self.subTest(kept):
                 self.assertRegex(hidden, word(kept))
+
+    def test_what_a_failing_program_prints_is_hidden(self) -> None:
+        """A name in an error that no row knows is in no report under --anonymize, quoted or not."""
+        for words in ("ec2 describe-volumes", "/api/v1/pods"):
+            for added, shown in ((("--anonymize",), False), ((), True)):
+                estate = whole_estate()
+                harness = Harness(replace(estate, options=(*estate.options, *added)))
+                harness.cloud = FailingCloud(harness, words)
+                try:
+                    with self.subTest(words, added=added):
+                        self.assertEqual(harness.run(), 0)
+                        text = " ".join(line for page in harness.pages() for line in page)
+                        self.assertEqual("corp-" in text, shown)
+                finally:
+                    harness.close()
 
 
 class StopTest(unittest.TestCase):
