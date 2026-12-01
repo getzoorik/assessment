@@ -32,7 +32,7 @@ from tests.replay.clusters import (
     top,
     volume,
 )
-from tests.replay.disks import skus
+from tests.replay.disks import AZURE_PRICES, graph_args, skus
 from tests.replay.recording import TEMP, Body, Call, Failure, Fetch
 from tests.replay.scenarios import (
     ACCOUNT,
@@ -52,7 +52,7 @@ from tests.replay.scenarios import (
     instances_args,
 )
 from zoorik.cloud.aws import AWS, AwsScope
-from zoorik.cloud.azure import AZURE, AzureScope
+from zoorik.cloud.azure import AZURE, INSTANCE, OS_DISK_QUERY, AzureScope
 from zoorik.kubectl.api import PAGE_SIZE
 from zoorik.kubectl.objects import AUTOSCALERS, VOLUMES, Json, Kind
 from zoorik.kubectl.usage import SampleWindow
@@ -173,6 +173,31 @@ D4S_ITEMS = (
 )
 MACHINE_PRICES = machine_prices(*D4S_ITEMS)
 CANDIDATE_PRICES = machine_prices(*D4S_ITEMS, machine_item(F4S, "Virtual Machines FSv2 Series", "F4s v2", 0.17))
+
+
+# The prices of a cluster whose machines have Premium SSDs: a P10 costs $20 a month.
+D4S_PRICES = (MACHINE_PRICES, AZURE_PRICES)
+
+
+def os_disk(name: str) -> Json:
+    """Make a scale set's machine's row of the own disks: a P10, which goes when the machine goes."""
+    group = f"/subscriptions/{SUB}/resourcegroups/{GROUP}-nodes"
+    return {
+        "id": f"{group}/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/{name}",
+        "holder": INSTANCE,
+        "sku": "Premium_LRS",
+        "sizeGb": 128,
+        "local": "",
+        "deletion": "",
+    }
+
+
+def os_disks(names: Sequence[str]) -> Call:
+    """Make Resource Graph's answer on the subscription's machines' own disks: a P10 for each of names."""
+    return az_call(graph_args(OS_DISK_QUERY), {"data": [os_disk(name) for name in names]})
+
+
+OS_DISKS_REFUSED = az_failure(graph_args(OS_DISK_QUERY), REFUSED_AZURE)
 
 
 def vm_type(
@@ -371,41 +396,45 @@ def invoked(scenario: str, name: str, access: Mapping[str, object]) -> Kubernete
     """Make a scenario whose one cluster, with access settings that need command invoke, is read through it.
 
     The read takes longer than az waits for it, as it does over the default window. The cluster's nodes run 1.30.4 but
-    show the allocatable memory of AKS's reservation before 1.29, so step 4 goes by what they show.
+    show the allocatable memory of AKS's reservation before 1.29, so step 4 goes by what they show. Resource Graph has
+    node-one's disk and not node-two's.
     """
     logs = invoke_logs(invoke_text(Cluster(small_objects(), SAMPLES[:1])))
     calls = [
         aks_list(aks_record(name, apiServerAccessProfile=access)),
         *long_invoke_calls(WINDOW, logs, replace(AKS, name=name)),
         skus(*VM_TYPES),
+        os_disks(["node-one"]),
     ]
-    return azure_scenario(scenario, calls, (CANDIDATE_PRICES,))
+    return azure_scenario(scenario, calls, (CANDIDATE_PRICES, AZURE_PRICES))
 
 
 # ---------------------------------------------------------------- AKS scenarios
 
 
 def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> KubernetesScenario:
-    """Read a public cluster with kubectl over window: the worked figure, $730 a month to $438, then $372, then $248.
+    """Read a public cluster with kubectl over window: the worked figure, $830 a month to $498, then $432, then $288.
 
-    Each pod asks 770m and 1100 MiB after step 1, so five fit a machine and the twelve need three; the System pool keeps
-    three of its five machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share is $142 and B's
-    $150. Step 3 saves nothing more. Step 4: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve
-    need three F4s v2 at $0.17 an hour: $372, a saving of $66. Step 6: at quiet times A and B run 2 copies each, and the
-    four fit one F4s v2: 730 x (0.5 x 3 + 0.5 x 1) x $0.17 is $248, a saving of $124. Step 7 saves nothing, as a
-    System pool stays regular. The subscription's other clusters are others.
+    Each machine has a P10, so a D4s v5 is 146 + 20 = $166 and an F4s v2 124.10 + 20 = $144.10. Each pod asks 770m and
+    1100 MiB after step 1, so five fit a machine and the twelve need three; the System pool keeps three of its five
+    machines. A frees 3120m and 5696 MiB and B 1560m and 13088 MiB, so A's share of the $332 is $161 and B's $171. Step
+    3 saves nothing more. Step 4: an F4s v2 gives pods 3860m and 5857 MiB, so five fit one and the twelve need three F4s
+    v2: $432, a saving of $66. Step 6: at quiet times A and B run 2 copies each, and the four fit one F4s v2: (0.5 x 3 +
+    0.5 x 1) x 144.10 is $288, a saving of $144. Step 7 saves nothing, as a System pool stays regular. The
+    subscription's other clusters are others.
     """
     name = "cluster-public"
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     reads = direct_calls(worked_figure(window), kubeconfig=kubeconfig("aks", SUB, GROUP, name))
-    calls = [aks_list(record, *others), credentials(name), *reads, skus(*VM_TYPES)]
-    return azure_scenario("aks-public", calls, (CANDIDATE_PRICES,))
+    disks = os_disks([f"node-{number}" for number in range(1, 6)])
+    calls = [aks_list(record, *others), credentials(name), *reads, skus(*VM_TYPES), disks]
+    return azure_scenario("aks-public", calls, (CANDIDATE_PRICES, AZURE_PRICES))
 
 
 def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) -> List[Call]:
     """Make the answers for reading a public cluster called name, with one kind's list refused when refused names it.
 
-    The region offers D4s v5 alone, so step 4 has no cheaper type to count.
+    The region offers D4s v5 alone, so step 4 has no cheaper type to count. Each machine has a P10.
     """
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     path = kubeconfig("aks", SUB, GROUP, name)
@@ -415,40 +444,48 @@ def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) 
         listing = kubectl("get", "--raw", f"{kind.path}?limit={PAGE_SIZE}", kubeconfig=path)
         refusal = call(listing, exit_code=1, stderr=error)
         reads = [refusal if each.argv == listing else each for each in reads]
-    return [aks_list(record), credentials(name), *reads, skus(VM_TYPES[0])]
+    disks = os_disks([machine["metadata"]["name"] for machine in cluster.objects["nodes"]])
+    return [aks_list(record), credentials(name), *reads, skus(VM_TYPES[0]), disks]
+
+
+def with_os_disks(calls: Sequence[Call], disks: Call) -> List[Call]:
+    """Give calls with disks in place of Resource Graph's answer on the machines' own disks."""
+    return [disks if each.key == disks.key else each for each in calls]
 
 
 def aks_quiet_hours() -> KubernetesScenario:
-    """Read the quiet-hours cluster with kubectl: $1,022 a month to $730, $584, $511 with fewer copies, then $394.
+    """Read the quiet-hours cluster with kubectl: $1,162 a month to $830, $664, $581 with fewer copies, then $464.
 
-    After step 1 each pod asks 990m and 1100 MiB, so three fit a machine and the twelve need four of apps' six, a saving
-    of $292. In one big pool the System machine, whose taint is its pool's, takes three, so apps needs three machines:
-    a saving of $146. At quiet times web and cart run 2 copies each; api keeps its autoscaler's 4. The eight fit the
-    System machine and two more: 730 x (0.5 x 3 + 0.5 x 2) x $0.20 is $365 for apps, a saving of $73. Those two
-    run spot at $0.04 then: 730 x (0.5 x 3 x 0.20 + 0.5 x 2 x 0.04) is $248, a saving of $117. The System machine stays
-    regular, at $146.
+    A machine is 146 + 20 = $166 with its P10. After step 1 each pod asks 990m and 1100 MiB, so three fit a machine and
+    the twelve need four of apps' six, a saving of $332. In one big pool the System machine, whose taint is its pool's,
+    takes three, so apps needs three machines: a saving of $166. At quiet times web and cart run 2 copies each; api
+    keeps its autoscaler's 4. The eight fit the System machine and two more: (0.5 x 3 + 0.5 x 2) x 166 is $415 for apps,
+    a saving of $83. Those two run spot at $0.04 then, 29.20 + 20 = 49.20 a month: 0.5 x 3 x 166 + 0.5 x 2 x 49.20 is
+    $298, a saving of $117. The System machine stays regular, at $166.
     """
-    return azure_scenario("aks-quiet-hours", d4s_reads("cluster-quiet", quiet_hours(), None), (MACHINE_PRICES,))
+    return azure_scenario("aks-quiet-hours", d4s_reads("cluster-quiet", quiet_hours(), None), D4S_PRICES)
 
 
 def aks_quiet_hours_not_counted() -> KubernetesScenario:
-    """Read the quiet-hours cluster with its autoscalers refused and no spot price: $1,022 to $584, then no more.
+    """Read the quiet-hours cluster with its autoscalers and disks refused and no spot price: $1,022 to $584.
 
     Without its autoscalers no app is counted at fewer copies, and without a spot price apps' three machines stay
-    regular at quiet times too; the cluster names both reasons.
+    regular at quiet times too. A machine counts at its price, $146, without its disk. The cluster names each reason.
     """
     calls = d4s_reads("cluster-quiet", quiet_hours(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
-    return azure_scenario("aks-quiet-hours-not-counted", calls, (machine_prices(D4S_ITEMS[0]),))
+    prices = (machine_prices(D4S_ITEMS[0]), AZURE_PRICES)
+    return azure_scenario("aks-quiet-hours-not-counted", with_os_disks(calls, OS_DISKS_REFUSED), prices)
 
 
 def aks_volumes_not_read() -> KubernetesScenario:
-    """Read the cluster with disks with its volumes refused: $584 a month to $292, and the cluster names the reason.
+    """Read the cluster with disks with its volumes refused: $664 a month to $332, and the cluster names the reason.
 
-    After step 1 each pod asks 770m and 770 MiB, so five fit a machine. The two db pods stay on theirs, since their
-    disks aren't known, and the web pods join them. With the volumes read, one machine would hold all four: $146.
+    After step 1 each pod asks 770m and 770 MiB, so five fit a machine, $166 with its P10. The two db pods stay on
+    theirs, since their disks aren't known, and the web pods join them. With the volumes read, one machine would hold
+    all four.
     """
     calls = d4s_reads("cluster-disks", with_disks(), (VOLUMES, REFUSED_VOLUMES))
-    return azure_scenario("aks-volumes-not-read", calls, (MACHINE_PRICES,))
+    return azure_scenario("aks-volumes-not-read", calls, D4S_PRICES)
 
 
 def aks_private() -> KubernetesScenario:

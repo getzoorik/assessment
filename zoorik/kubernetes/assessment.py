@@ -1,11 +1,11 @@
 """The Kubernetes part of the run: every AKS and EKS cluster read and priced, and what the steps save on each.
 
 Each cluster is read the way its settings choose, a few at a time. The machine types of each region with a machine that
-may have a price are read once, and the candidates of each part of a cluster are planned. Machines and candidates are
-priced at list prices, at spot for a part on spot today, and at spot too for the quiet hours of step 7; then each
-cluster becomes one big pool, and the steps run on it in order. A cluster that can't be read, a machine that can't be
-priced, and a cluster whose usage or volumes can't be read or whose cheaper machine types or fewer copies can't be
-counted are named with the reason.
+may have a price are read once, the candidates of each part of a cluster are planned, and what its machines cost besides
+their price is read. Machines and candidates are priced at list prices, at spot for a part on spot today, and at spot
+too for the quiet hours of step 7; then each cluster becomes one big pool, and the steps run on it in order. A cluster
+that can't be read, a machine that can't be priced, and a cluster whose usage, volumes or machine disks can't be read or
+whose cheaper machine types or fewer copies can't be counted are named with the reason.
 """
 
 from collections import Counter
@@ -20,9 +20,12 @@ from zoorik.errors import AssessmentError, PriceNotFound
 from zoorik.format import count
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.allocatable import ClusterNodes
+from zoorik.kubernetes.aws_extras import AwsExtras
+from zoorik.kubernetes.azure_extras import AzureExtras
 from zoorik.kubernetes.catalogue import AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
 from zoorik.kubernetes.collect import VOLUME_UNKNOWN, Collected, attach_counts, collect
 from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Readers, Target
+from zoorik.kubernetes.extras import Extra, ExtraReader, Extras, dearest
 from zoorik.kubernetes.model import (
     AppResult,
     ClusterId,
@@ -47,6 +50,7 @@ from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot
+from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.machines import Capacity, MachinePrices
 from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.workers import parallel
@@ -65,25 +69,40 @@ TypeLists = Mapping[RegionKey, Union[Mapping[str, MachineType], AssessmentError]
 
 
 @dataclass(frozen=True)
+class PriceLists:
+    """A cloud's list prices: its machines' and its disks'."""
+
+    machines: MachinePrices
+    disks: DiskPrices
+
+
+@dataclass(frozen=True)
 class ClusterCloud:
-    """One cloud as the Kubernetes part reads it: its clusters, its machine types and their list prices."""
+    """One cloud as the Kubernetes part reads it: its clusters, its machine types, and what its machines cost."""
 
     key: str
     source: ClusterSource
     prices: MachinePrices
     catalogue: MachineCatalogue
+    extras: ExtraReader
 
 
 def azure_clusters(
-    cli: AzureCli, scope: AzureScope, prices: MachinePrices, readers: Readers, no_invoke: bool
+    cli: AzureCli, scope: AzureScope, prices: PriceLists, readers: Readers, no_invoke: bool
 ) -> ClusterCloud:
     """Read the AKS clusters of scope's subscriptions through cli and readers, priced with prices."""
-    return ClusterCloud(AZURE, AksSource(cli, scope, readers, no_invoke), prices, AzureCatalogue(cli))
+    return ClusterCloud(
+        AZURE,
+        AksSource(cli, scope, readers, no_invoke),
+        prices.machines,
+        AzureCatalogue(cli),
+        AzureExtras(cli, [each.id for each in scope.subscriptions], prices.disks),
+    )
 
 
-def aws_clusters(cli: AwsCli, scope: AwsScope, prices: MachinePrices, readers: Readers) -> ClusterCloud:
+def aws_clusters(cli: AwsCli, scope: AwsScope, prices: PriceLists, readers: Readers) -> ClusterCloud:
     """Read the EKS clusters of scope's regions through cli and readers, priced with prices."""
-    return ClusterCloud(AWS, EksSource(cli, scope, readers), prices, AwsCatalogue(cli))
+    return ClusterCloud(AWS, EksSource(cli, scope, readers), prices.machines, AwsCatalogue(cli), AwsExtras())
 
 
 @dataclass(frozen=True)
@@ -122,10 +141,12 @@ class KubernetesAssessment:
                 self._console.line(read_line(cluster, result))
         listed = self._type_lists(assessed)
         planned = self._plans(assessed, listed)
+        extras = self._extras(assessed, listed)
         prices = self._prices(assessed, planned)
         return KubernetesResult(
             clusters=tuple(
-                assess(each, types_of(each.cluster, listed), prices, planned[each.cluster]) for each in assessed
+                assess(each, types_of(each.cluster, listed), prices, planned[each.cluster], extras[each.cluster])
+                for each in assessed
             ),
             not_assessed=(*(named for each in found for named in each.not_assessed), *failed),
             unread=tuple(scope for each in found for scope in each.unread),
@@ -173,6 +194,19 @@ class KubernetesAssessment:
             if cloud in unreadable:
                 self._console.line(f"Machine types: {min(unreadable[cloud])}")
         return planned
+
+    def _extras(self, assessed: Sequence[Reading], listed: TypeLists) -> Dict[ClusterId, Extras]:
+        """Read what each cluster's machines cost besides their price, a few clusters at a time."""
+
+        def read(each: Reading) -> Extras:
+            reader = self._clouds[each.cluster.cloud].extras
+            return reader.read(each.cluster, each.source, each.collected.state, types_of(each.cluster, listed))
+
+        found = parallel(read, assessed, self._console.progress("machine costs"))
+        # A reader names what it can't read, so none of them fails.
+        return {
+            each.cluster: extras for each, extras in zip(assessed, found) if not isinstance(extras, AssessmentError)
+        }
 
     def _types(self, key: RegionKey) -> Mapping[str, MachineType]:
         """Read the machine types one region offers a subscription or account."""
@@ -289,26 +323,34 @@ def cluster_nodes(reading: Reading) -> ClusterNodes:
     )
 
 
-def rate(key: PriceKey, prices: Mapping[PriceKey, Price]) -> Union[Rate, str]:
-    """Give what a machine priced by key costs, a regular one with its type's spot price, or why it has no price."""
+def rate(key: PriceKey, prices: Mapping[PriceKey, Price], extra: Extra) -> Union[Rate, str]:
+    """Give what a machine priced by key costs with extra, with a regular one's spot price, or why it has no price."""
     cloud, region, machine_type, capacity = key
     price = prices[key]
     if isinstance(price, str):
         return price
     spot = prices[(cloud, region, machine_type, Capacity.SPOT)]
-    return Rate(price, spot=None if capacity is Capacity.SPOT or isinstance(spot, str) else spot)
+    at_spot = None if capacity is Capacity.SPOT or isinstance(spot, str) else spot
+    return Rate(price, disk=extra.disk, spot=at_spot, uncounted=extra.uncounted)
 
 
-def offers_of(cluster: ClusterId, planned: Planned, prices: Mapping[PriceKey, Price]) -> Dict[Part, List[Offer]]:
-    """Give each part's offers: its candidates that have a price, at the price its machines are bought at."""
+def offers_of(
+    cluster: ClusterId, today: ClusterState, planned: Planned, prices: Mapping[PriceKey, Price], extras: Extras
+) -> Dict[Part, List[Offer]]:
+    """Give each part's offers: its candidates that have a price, at the price its machines are bought at.
+
+    Each costs what it would in the part's pool where it costs most.
+    """
     found: Dict[Part, List[Offer]] = {}
     for part, candidates in planned.candidates.items():
+        pools = sorted({machine.pool for machine in today.machines if part.has(machine)})
         found[part] = []
         for each in candidates:
             name, room = each.kind.name, each.room
-            cost = rate((cluster.cloud, cluster.region, name, part.capacity), prices)
-            # A candidate the price list has no price for can't be compared, so it is not offered.
-            if not isinstance(cost, str):
+            extra = dearest([extras.new(pool, each.kind) for pool in pools])
+            # A candidate the price lists have no price for can't be compared, so it is not offered.
+            cost = None if extra is None else rate((cluster.cloud, cluster.region, name, part.capacity), prices, extra)
+            if isinstance(cost, Rate):
                 found[part].append(Offer(name, cost, room.allocatable, room.attach, each.zones))
     return found
 
@@ -322,14 +364,14 @@ def spot_prices(cluster: ClusterId, prices: Mapping[PriceKey, Price]) -> Dict[st
     }
 
 
-def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Price]) -> ClusterState:
+def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Price], extras: Extras) -> ClusterState:
     """Give the state with what each machine costs, or why it has no price."""
 
     def with_rate(machine: Machine) -> Machine:
         key = price_key(cluster, machine)
         if key is None:
             return machine
-        cost = rate(key, prices)
+        cost = rate(key, prices, extras.machine(machine))
         return replace(machine, note=cost) if isinstance(cost, str) else replace(machine, rate=cost)
 
     return replace(state, machines=tuple(map(with_rate, state.machines)))
@@ -349,6 +391,11 @@ def spot_note(machine: Machine, spot_prices: Mapping[str, Price]) -> str:
     return price if isinstance(price, str) else ""
 
 
+def spot_hourly(rate: Optional[Rate], quiet: Optional[Rate]) -> Optional[float]:
+    """Give the spot price a line's machines are counted at during quiet times; None when they stay at their price."""
+    return None if rate is None or quiet is None or quiet.hourly == rate.hourly else quiet.hourly
+
+
 def line_results(today: ClusterState, after: ClusterState, spot_prices: Mapping[str, Price]) -> Tuple[LineResult, ...]:
     """Give each line's machines and cost a month, today and after the steps; an unpriced line costs nothing in both.
 
@@ -365,7 +412,7 @@ def line_results(today: ClusterState, after: ClusterState, spot_prices: Mapping[
     for pool in after.pools:
         lines = [line for line in machines if line[0] == pool.id]
         for line in sorted(lines, key=lambda each: (each not in before, line_order(each))):
-            machine, rate, quiet_rate = machines[line], machines[line].rate, quiet_rates.get(line)
+            machine, rate = machines[line], machines[line].rate
             results.append(
                 LineResult(
                     pool=pool.name,
@@ -377,7 +424,7 @@ def line_results(today: ClusterState, after: ClusterState, spot_prices: Mapping[
                     today=before[line],
                     after=left[line],
                     quiet=quiet[line],
-                    spot=None if quiet_rate is None or quiet_rate == rate else quiet_rate.hourly,
+                    spot=spot_hourly(rate, quiet_rates.get(line)),
                     spot_note=spot_note(machine, spot_prices),
                     cost_today=costs_today.get(line, 0),
                     cost_after=costs_after.get(line, 0),
@@ -399,13 +446,17 @@ def app_results(after: ClusterState) -> Tuple[AppResult, ...]:
 
 
 def assess(
-    reading: Reading, types: Mapping[str, MachineType], prices: Mapping[PriceKey, Price], planned: Planned
+    reading: Reading,
+    types: Mapping[str, MachineType],
+    prices: Mapping[PriceKey, Price],
+    planned: Planned,
+    extras: Extras,
 ) -> ClusterResult:
     """Price one cluster's machines and run the steps on it, step 4 with its planned candidates."""
     snapshot = reading.source.snapshot
-    today = one_pool(rated(reading.cluster, equipped(reading.collected.state, types), prices), types)
+    today = one_pool(rated(reading.cluster, equipped(reading.collected.state, types), prices, extras), types)
     one_big_pool = OneBigPool(today.machines)
-    cheaper_types = CheaperTypes(today, offers_of(reading.cluster, planned, prices))
+    cheaper_types = CheaperTypes(today, offers_of(reading.cluster, today, planned, prices, extras))
     pipeline = Pipeline(
         [
             SmallerPods(snapshot.usage.peaks, snapshot.limit_ranges),
@@ -433,6 +484,7 @@ def assess(
         volumes=snapshot.storage.reason if unknown else None,
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
+        cost_notes=extras.notes,
     )
 
 

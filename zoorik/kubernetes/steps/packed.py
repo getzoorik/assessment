@@ -14,7 +14,7 @@ from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Pod, Resources
 from zoorik.kubernetes.packing import Job, pack
 from zoorik.kubernetes.placement import Placed, demand_of, empty_room, overheads
-from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, fleet_month
+from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, fleet_month, grows
 
 # Cheapest first: a machine's month per share of the pods' demand, or, for a machine with no room for that demand, last.
 Rank = Tuple[int, Fraction, str]
@@ -76,7 +76,8 @@ def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
     if packing is None:
         return state
     left = (*among.others, *packing.machines)
-    return moved(state, left, packing.where) if fleet_month(left) < fleet_month(state.machines) else state
+    cheaper = fleet_month(left) < fleet_month(state.machines) and not grows(left, state.machines)
+    return moved(state, left, packing.where) if cheaper else state
 
 
 def first_opened(ranked: Sequence[Machine], kept: AbstractSet[str], others: Sequence[Machine]) -> List[Machine]:

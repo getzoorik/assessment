@@ -106,11 +106,39 @@ class AzureTypeTest(unittest.TestCase):
                 ultra_zones=frozenset({"westeurope-1"}),
                 ultra_regional=True,
                 attach={AZURE_DISK: Slots(DATA_DISKS, 8)},
+                os_disk_gb=0,
                 store=False,
                 pods=None,
                 lacks=frozenset(),
             ),
         )
+
+    def test_a_size_has_room_for_an_os_disk_on_its_local_storage(self) -> None:
+        """In its cache, where it has one for that, else on its temporary disk: figures as Azure lists them.
+
+        D8ds v5 300 GB, D4ads v5 150, D4as v4 100 of cache beside 32, and D4s v5 none. A size that takes it on NVMe
+        alone, as the D4ads v6, has none here. The largest is 2,040 GB; one that lists no figure has none.
+        """
+        on, cache, temporary = "EphemeralOSDiskSupported", "CachedDiskBytes", "MaxResourceVolumeMB"
+        places = "SupportedEphemeralOSDiskPlacements"
+        cases: Mapping[str, Tuple[Mapping[str, str], int]] = {
+            "D8ds v5": ({on: "True", places: "ResourceDisk", temporary: "307200"}, 300),
+            "D4ads v5": ({on: "True", places: "ResourceDisk", temporary: "153600"}, 150),
+            "D4as v4": ({on: "True", places: "ResourceDisk,CacheDisk", cache: "107374182400", temporary: "32768"}, 100),
+            "D4s v5": ({on: "False", temporary: "0"}, 0),
+            "not supported": ({on: "False", places: "ResourceDisk", temporary: "153600"}, 0),
+            "D4ads v6": ({on: "True", places: "NvmeDisk", temporary: "0"}, 0),
+            "NVMe beside a temporary disk": ({on: "True", places: "NvmeDisk", temporary: "153600"}, 0),
+            "cached and large": ({on: "True", places: "CacheDisk", cache: str(4096 * 2**30)}, 2040),
+            "large": ({on: "True", places: "ResourceDisk", temporary: str(4096 * 1024)}, 2040),
+            "no figure": ({on: "True", places: "ResourceDisk"}, 0),
+            "no figure of cache": ({on: "True", places: "CacheDisk,ResourceDisk", temporary: "153600"}, 0),
+        }
+        for name, (capabilities, expected) in cases.items():
+            with self.subTest(name):
+                kind = azure_type(REGION, size({**SIZE_CAPABILITIES, **capabilities}))
+                assert kind is not None
+                self.assertEqual(kind.os_disk_gb, expected)
 
     def test_a_restricted_size_is_offered_nowhere(self) -> None:
         """A size the subscription may not use lists no zones and isn't offered in the region."""

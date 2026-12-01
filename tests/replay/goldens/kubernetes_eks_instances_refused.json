@@ -14,6 +14,7 @@
      "name": "cluster-eks",
      "region": "eu-west-1"
     },
+    "cost_notes": [],
     "fewer_copies": null,
     "gpu_machines": 0,
     "lines": [

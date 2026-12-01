@@ -4,7 +4,7 @@ import unittest
 from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
-from tests.unit.fleet import TYPE, api_pod, disk, machine, pool, state
+from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, pool, state
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AWS, AZURE
@@ -25,7 +25,8 @@ from zoorik.kubernetes.assessment import (
 )
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import collect
-from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
+from zoorik.kubernetes.extras import Extra
+from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Phase, Rate, StepResult
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
 from zoorik.pricing.machines import Capacity
@@ -55,12 +56,20 @@ class RatedTest(unittest.TestCase):
     def test_a_machine_costs_its_list_price_and_a_regular_one_may_run_at_its_spot_price(self) -> None:
         """At $0.20 regular and $0.08 spot: a regular machine may run spot, and one on spot costs $0.08 as it is."""
         machines = [machine("m1", hourly=None), machine("m2", hourly=None, capacity=Capacity.SPOT)]
-        found = rated(CLUSTER, state([pool()], machines, []), prices(0.2, 0.08))
+        found = rated(CLUSTER, state([pool()], machines, []), prices(0.2, 0.08), Costs())
         self.assertEqual([each.rate for each in found.machines], [Rate(0.2, spot=0.08), Rate(0.08)])
+
+    def test_a_machine_costs_its_own_disk_too(self) -> None:
+        """A P10 of $21.68 a month, and a fee on its 4 vCPUs that has no price: 730 x 0.20 + 21.68 = $167.68."""
+        costs = Costs({TYPE: Extra(21.68, (0, 4))})
+        (found,) = rated(CLUSTER, state([pool()], [machine("m1", hourly=None)], []), prices(0.2, 0.08), costs).machines
+        self.assertEqual(found.rate, Rate(0.2, disk=21.68, spot=0.08, uncounted=(0, 4)))
+        assert found.rate is not None
+        self.assertAlmostEqual(found.rate.month, 167.68)
 
     def test_a_type_with_no_spot_price_has_its_list_price_alone(self) -> None:
         """Nothing is spot for it, and nothing is wrong with its price."""
-        found = rated(CLUSTER, state([pool()], [machine("m1", hourly=None)], []), prices(0.2, NO_SPOT_PRICE))
+        found = rated(CLUSTER, state([pool()], [machine("m1", hourly=None)], []), prices(0.2, NO_SPOT_PRICE), Costs())
         self.assertEqual([(each.rate, each.note) for each in found.machines], [(Rate(0.2), "")])
 
     def test_a_machine_with_no_price_says_why(self) -> None:
@@ -71,7 +80,7 @@ class RatedTest(unittest.TestCase):
             machine("m3", hourly=None, machine_type=None),
             machine("m4", hourly=None, capacity=None),
         ]
-        found = rated(CLUSTER, state([pool()], machines, []), prices(0.2, 0.08))
+        found = rated(CLUSTER, state([pool()], machines, []), prices(0.2, 0.08), Costs())
         self.assertEqual(
             [(each.rate, each.note) for each in found.machines],
             [(None, NO_PRICE), (None, WINDOWS), (None, ""), (None, "")],
@@ -117,7 +126,7 @@ class EquippedTest(unittest.TestCase):
             (AZURE, REGION, OTHER_TYPE, Capacity.REGULAR): 0.1,
         }
         types = {each.name.lower(): each for each in (kind(TYPE), kind(OTHER_TYPE))}
-        found = [assess(reading, listed, hourly, Planned({}, ())) for listed in (types, {})]
+        found = [assess(reading, listed, hourly, Planned({}, ()), Costs()) for listed in (types, {})]
         self.assertEqual([(each.today, each.after) for each in found], [(219, 73), (219, 146)])
 
     def test_a_region_whose_types_were_not_read_has_none(self) -> None:
@@ -155,9 +164,23 @@ class AssessTest(unittest.TestCase):
         for name, price in hourly.items():
             listed[(AZURE, REGION, name, Capacity.REGULAR)] = price
             listed[(AZURE, REGION, name, Capacity.SPOT)] = f"no spot price for {name} in westeurope"
-        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()))
+        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()), Costs())
         figures = [(each.name, each.before, each.after) for each in result.steps if each.saving]
         self.assertEqual(figures, [("Spare machines", 657, 438), ("One big pool", 438, 292)])
+
+    def test_each_machines_own_disk_goes_with_it_and_what_could_not_be_read_is_named(self) -> None:
+        """Two machines at $0.20 with a P10 of $21.68, a pod of 1 core on each: 2 x 167.68 = $335 to $168.
+
+        Without the disks it is $292 to $146.
+        """
+        nodes = [node(name, {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for name in ("m1", "m2")]
+        source = aks_read(nodes, [api_pod("x", 1000, node="m1"), api_pod("y", 1000, node="m2")])
+        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        hourly = prices(0.2, NO_SPOT_PRICE)
+        costs = Costs({TYPE: Extra(21.68)}, ("machine disks not known for 1 machine",))
+        found = [assess(reading, {}, hourly, Planned({}, ()), each) for each in (costs, Costs())]
+        self.assertEqual([(each.today, each.after) for each in found], [(335, 168), (292, 146)])
+        self.assertEqual([each.cost_notes for each in found], [("machine disks not known for 1 machine",), ()])
 
     def test_the_big_pool_is_packed_before_the_search_and_again_after_it(self) -> None:
         """A pod on a regular machine of 4 cores at $0.20, $146, and one on a spot machine of 4 at $0.10, $73.
@@ -199,7 +222,8 @@ class AssessTest(unittest.TestCase):
         listed = {**prices(0.2, 0.1), (AZURE, REGION, name, Capacity.SPOT): price}
         room = TypeRoom({"cpu": cores, "memory": 16 * 2**30, "pods": 110}, {})
         planned = {Part(Capacity.SPOT, "amd64"): (Candidate(kind(name), room, {"zone-1": frozenset()}),)}
-        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned(planned, ()))
+        reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+        result = assess(reading, {}, listed, Planned(planned, ()), Costs())
         return [(each.name, each.before, each.after) for each in result.steps if each.saving]
 
 
@@ -254,7 +278,7 @@ class PartOneTest(unittest.TestCase):
 
 def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
     """Give what the part found on a cluster that went through steps, and nothing else of it."""
-    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None)
+    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None, ())
 
 
 class LineResultsTest(unittest.TestCase):
@@ -269,3 +293,13 @@ class LineResultsTest(unittest.TestCase):
             [(each.machine_type, each.today, each.after, each.cost_today, each.cost_after) for each in lines],
             [(OTHER_TYPE, 1, 0, 73, 0), (TYPE, 0, 1, 0, 146)],
         )
+
+    def test_a_line_whose_machines_have_other_disks_is_not_on_spot_for_that(self) -> None:
+        """At quiet times the one with no disk runs alone, at the same $0.20; at $0.08 it does run on spot."""
+        machines = [machine("m1", rate=Rate(0.2)), machine("m2", rate=Rate(0.2, disk=21.68))]
+        today = state([pool()], machines, [])
+        for hourly, expected in ((0.2, None), (0.08, 0.08)):
+            with self.subTest(hourly):
+                quiet = replace(today, phases=(Phase(84, (replace(machines[0], rate=Rate(hourly)),), ()),))
+                (line,) = line_results(today, quiet, {TYPE: 0.08})
+                self.assertEqual(line.spot, expected)

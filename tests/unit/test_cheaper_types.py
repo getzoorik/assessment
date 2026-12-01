@@ -5,10 +5,10 @@ none, and the prices the offers are made at.
 """
 
 import unittest
-from dataclasses import replace
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from tests.unit.fleet import GIB, TYPE, api_pod, machine, placed, pool, state
+from tests.unit.fleet import GIB, TYPE, Costs, api_pod, machine, placed, pool, state
 from zoorik.cloud.azure import ComputeSku
 from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.objects import Node
@@ -26,6 +26,7 @@ from zoorik.kubernetes.catalogue import (
     azure_type,
 )
 from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, NODE_GROUP, NODE_POOL
+from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.model import ClusterId, ClusterState, Machine, Rate
 from zoorik.kubernetes.placement import ARCH_LABEL, OS_LABEL
 from zoorik.kubernetes.steps import Pipeline, month
@@ -60,6 +61,7 @@ def kind(name: str, vcpus: int = 4, memory_gib: int = 16, **changes: Any) -> Mac
         ultra_zones=frozenset(),
         ultra_regional=False,
         attach={},
+        os_disk_gb=0,
         store=False,
         pods=None,
         lacks=frozenset(),
@@ -132,7 +134,7 @@ def prices_of(hourly: Mapping[str, float], spot: Optional[Mapping[str, float]] =
 
 def months(before: ClusterState, types: Mapping[str, MachineType], hourly: Mapping[str, float]) -> List[int]:
     """Give what an AKS cluster costs a month before and after the step, with types at their hourly prices."""
-    offers = offers_of(CLUSTER, plans(aks_cluster(before), types), prices_of(hourly))
+    offers = offers_of(CLUSTER, before, plans(aks_cluster(before), types), prices_of(hourly), Costs())
     after, _ = Pipeline([CheaperTypes(before, offers)]).run(before)
     return [month(before), month(after)]
 
@@ -341,6 +343,8 @@ class UnknownRoomTest(unittest.TestCase):
 class OfferTest(unittest.TestCase):
     """The offers of a part: its candidates that have a price, bought as its machines are."""
 
+    before = apps_cluster(aks_machine("m1"), aks_machine("m2", "other", capacity=Capacity.SPOT))
+
     def planned(self, *names: str) -> Dict[Part, Sequence[Candidate]]:
         """Plan types as candidates of a regular part and of a spot part, in zone 1 with premium disks."""
         room = TypeRoom({"cpu": 4000, "memory": 16 * GIB, "pods": 110}, {AZURE_DISK: 8})
@@ -357,7 +361,7 @@ class OfferTest(unittest.TestCase):
             {AZURE_DISK: 8},
             {ZONE: frozenset({PREMIUM})},
         )
-        found = offers_of(CLUSTER, planned, prices_of({TYPE: 0.2}, {TYPE: 0.05}))
+        found = offers_of(CLUSTER, self.before, planned, prices_of({TYPE: 0.2}, {TYPE: 0.05}), Costs())
         self.assertEqual(
             found,
             {
@@ -371,8 +375,49 @@ class OfferTest(unittest.TestCase):
         planned = Planned({part: tuple(each) for part, each in self.planned(TYPE, F4S).items()}, ())
         prices = prices_of({TYPE: 0.2})
         prices.update({(AZURE, REGION, F4S, capacity): "not in the price list" for capacity in Capacity})
-        found = offers_of(CLUSTER, planned, prices)
+        found = offers_of(CLUSTER, self.before, planned, prices, Costs())
         self.assertEqual([each.machine_type for each in found[REGULAR]], [TYPE])
+
+
+@dataclass(frozen=True)
+class ByPool:
+    """What a new machine costs besides its price by pool, whatever its type; today's cost nothing more."""
+
+    by_pool: Mapping[str, Optional[Extra]]
+    notes: Tuple[str, ...] = ()
+
+    def machine(self, machine: Machine) -> Extra:
+        """Give nothing."""
+        return Extra()
+
+    def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
+        """Give what a new machine costs in a pool."""
+        return self.by_pool[pool]
+
+
+class OfferCostTest(unittest.TestCase):
+    """What an offer costs besides its price: the most it costs in a pool of its part."""
+
+    def offered(self, **by_pool: Optional[Extra]) -> List[Rate]:
+        """Give the rates of the D4s v5 as offered to a regular part of pools apps and batch, and a spot pool's."""
+        before = apps_cluster(
+            aks_machine("m1"), aks_machine("m2", "batch"), aks_machine("m3", "spot", capacity=Capacity.SPOT)
+        )
+        extras = ByPool({f"node pool {name}": extra for name, extra in by_pool.items()})
+        planned = plans(aks_cluster(before), listed())
+        found = offers_of(CLUSTER, before, planned, prices_of({TYPE: 0.2}), extras)
+        return [each.rate for each in found[REGULAR]]
+
+    def test_the_dearest_pool_of_the_part_counts(self) -> None:
+        """$21.68 in apps and $41.81 in batch: $41.81. The spot pool's $80.54 is another part's."""
+        found = self.offered(apps=Extra(21.68), batch=Extra(41.81, (1, 0)), spot=Extra(80.54))
+        self.assertEqual(found, [Rate(0.2, disk=41.81, spot=0.2)])
+        found = self.offered(apps=Extra(21.68, (1, 4)), batch=Extra(9.6, (1, 4)), spot=None)
+        self.assertEqual(found, [Rate(0.2, disk=21.68, spot=0.2, uncounted=(1, 4))])
+
+    def test_a_type_that_one_of_the_pools_can_not_price_is_not_offered(self) -> None:
+        """Its disk has no list price there."""
+        self.assertEqual(self.offered(apps=Extra(21.68), batch=None, spot=Extra()), [])
 
 
 class MovedTest(unittest.TestCase):

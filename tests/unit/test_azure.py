@@ -11,7 +11,9 @@ from zoorik.cloud.azure import (
     CLUSTERS_TIMEOUT,
     DISK_QUERY,
     GRAPH_URL,
+    INSTANCE,
     MANAGED_GROUPS_QUERY,
+    OS_DISK_QUERY,
     RUN_COMMAND_TIMEOUT,
     SKUS_TIMEOUT,
     SUBSCRIPTIONS_QUERY,
@@ -24,6 +26,7 @@ from zoorik.cloud.azure import (
     DiskRecord,
     ManagedGroup,
     MetricPoint,
+    OsDisk,
     OtherDirectory,
     Subscription,
     VmRecord,
@@ -145,6 +148,20 @@ def cluster(**changes: object) -> Dict[str, object]:
 def without(record: Dict[str, object], key: str) -> Dict[str, object]:
     """Give record with key left out."""
     return {name: value for name, value in record.items() if name != key}
+
+
+def os_disk_row(machine: str, **changes: object) -> Dict[str, object]:
+    """Make a machine's row of the own disks: a VM's managed P10 with no delete option, with changes."""
+    row: Dict[str, object] = {
+        "id": machine,
+        "holder": "microsoft.compute/virtualmachines",
+        "sku": "Premium_LRS",
+        "sizeGb": 128,
+        "local": "",
+        "deletion": "",
+    }
+    row.update(changes)
+    return row
 
 
 def graph_call(query: str, subscriptions: List[str], page: object, token: str = "") -> Call:
@@ -540,6 +557,34 @@ class ResourceGraphTest(CloudTestCase):
         host, _ = self.host([graph_call(MANAGED_GROUPS_QUERY, ["sub-one"], {"data": rows})])
         with self.assertRaisesRegex(UnexpectedResponse, r"data\[0\]\.managedBy is missing"):
             AzureCli(host, StartedCommands()).managed_groups(["sub-one"])
+
+    def test_machines_own_disks_are_read_once(self) -> None:
+        """A VM's goes with it only when its delete option says so; a scale set's instance always takes its own.
+
+        A disk on local storage needs no kind. A row with no size, one with neither, and one that can't be read aren't
+        kept.
+        """
+        rows = [
+            os_disk_row("vm-one", deletion="Delete"),
+            os_disk_row("vm-two"),
+            os_disk_row("vm-three", deletion="Detach"),
+            os_disk_row("instance-one", holder=INSTANCE),
+            os_disk_row("instance-two", holder=INSTANCE, sku="", sizeGb=300, local="Local"),
+            os_disk_row("no-size", sizeGb=None),
+            os_disk_row("no-kind", sku=""),
+            os_disk_row("unreadable", sizeGb="128 GB"),
+        ]
+        host, runner = self.host([graph_call(OS_DISK_QUERY, ["sub-one", "sub-two"], {"data": rows})])
+        cli = AzureCli(host, StartedCommands())
+        expected = {
+            "vm-one": OsDisk("Premium_LRS", 128, False, True),
+            "vm-two": OsDisk("Premium_LRS", 128, False, False),
+            "vm-three": OsDisk("Premium_LRS", 128, False, False),
+            "instance-one": OsDisk("Premium_LRS", 128, False, True),
+            "instance-two": OsDisk("", 300, True, True),
+        }
+        self.assertEqual([cli.os_disks(("sub-one", "sub-two")) for _ in range(2)], [expected, expected])
+        self.assertEqual(len(runner.runs), 1)
 
     def test_disks_and_managed_groups_are_read(self) -> None:
         """A disk's performance figures are None where it has none; managed groups name their manager."""

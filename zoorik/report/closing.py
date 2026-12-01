@@ -101,7 +101,7 @@ def cluster_row(cloud: str, region: str, name: str, why: str, names: Names) -> L
 
 def cluster_issues(cluster: ClusterResult) -> str:
     """Say what of an assessed cluster the saving leaves out, and why; empty when nothing is."""
-    issues = closed_machines(cluster)
+    issues = [*closed_machines(cluster), *cluster.cost_notes]
     if cluster.usage is not None:
         issues.append(f"usage not read, so its pods keep today's requests: {cluster.usage}")
     if cluster.volumes is not None:

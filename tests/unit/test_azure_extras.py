@@ -1,0 +1,240 @@
+"""What an AKS machine costs besides its price: its own disk, at West Europe's list prices worked out by hand."""
+
+import unittest
+from dataclasses import replace
+from typing import Dict, Mapping, Optional, Sequence, Union
+from unittest import mock
+
+from tests.unit.clis import PriceServer
+from tests.unit.fleet import TYPE
+from tests.unit.test_azure_disks import URL, item
+from tests.unit.test_cheaper_types import kind
+from tests.unit.test_collect import TYPE_LABEL, aks_read, node
+from zoorik.cloud.azure import AzureCli, OsDisk
+from zoorik.cloud.keys import AZURE
+from zoorik.errors import AccessDenied, AssessmentError, PriceListUnreachable
+from zoorik.kubectl.objects import Node
+from zoorik.kubernetes.azure_extras import AksExtras, AzureExtras, default_size
+from zoorik.kubernetes.catalogue import MachineType
+from zoorik.kubernetes.collect import collect
+from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
+from zoorik.kubernetes.model import ClusterId
+from zoorik.pricing.azure_disks import AzureDiskPrices
+
+CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
+APPS = "node pool apps"
+TIERS = {"P10": 21.68, "P15": 41.811428, "P20": 80.54, "P30": 148.68}
+ITEMS = [
+    *(item("Premium SSD Managed Disks", f"{tier} LRS Disk", "1/Month", price) for tier, price in TIERS.items()),
+    item("Standard SSD Managed Disks", "E10 LRS Disk", "1/Month", 9.6),
+]
+PREMIUM = OsDisk("Premium_LRS", 128, False, True)
+D8S, D16S, D4DS, D8DS = "Standard_D8s_v5", "Standard_D16s_v5", "Standard_D4ds_v5", "Standard_D8ds_v5"
+D4AS, D4ADS, D4 = "Standard_D4as_v4", "Standard_D4ads_v5", "Standard_D4_v5"
+KINDS = (
+    kind(TYPE),
+    kind(D8S, 8),
+    kind(D16S, 16),
+    kind(D4DS, os_disk_gb=150),
+    kind(D8DS, 8, os_disk_gb=300),
+    kind(D4AS, os_disk_gb=100),
+    kind(D4ADS, os_disk_gb=150),
+    kind(D4, premium_io=False),
+)
+TYPES: Mapping[str, MachineType] = {each.name.lower(): each for each in KINDS}
+
+
+def local(size_gb: int) -> OsDisk:
+    """Make a machine's own disk of a size on its local storage."""
+    return OsDisk("Standard_LRS", size_gb, True, True)
+
+
+def aks_node(name: str, machine_type: str = TYPE, vcpus: int = 4, pool: str = "apps") -> Node:
+    """Make a node of an AKS pool, whose machine's id has capitals as AKS writes them."""
+    labels = {TYPE_LABEL: machine_type, "kubernetes.azure.com/agentpool": pool}
+    made = node(name, labels, f"azure:///subscriptions/sub-one/resourceGroups/Group-One/machines/{name}")
+    return replace(made, capacity={**made.capacity, "cpu": vcpus * 1000})
+
+
+def read(
+    nodes: Sequence[Node],
+    disks: Union[Mapping[str, OsDisk], AssessmentError],
+    prices: Optional[AzureDiskPrices] = None,
+    types: Mapping[str, MachineType] = TYPES,
+) -> AksExtras:
+    """Read what a cluster's machines cost besides their price: their disks by node name, or why they aren't read."""
+    cli = mock.create_autospec(AzureCli, instance=True)
+    if isinstance(disks, AssessmentError):
+        cli.os_disks.side_effect = disks
+    else:
+        prefix = "/subscriptions/sub-one/resourcegroups/group-one/machines/"
+        cli.os_disks.return_value = {f"{prefix}{name}": disk for name, disk in disks.items()}
+    source = aks_read(nodes, [])
+    served = AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}}))
+    reader = AzureExtras(cli, ["sub-one", "sub-two"], served if prices is None else prices)
+    found = reader.read(CLUSTER, source, collect(CLUSTER, source).state, types)
+    cli.os_disks.assert_called_once_with(("sub-one", "sub-two"))
+    return found
+
+
+def new(disk: OsDisk, machine_type: str, vcpus: int, *kinds: str) -> Dict[str, Optional[Extra]]:
+    """Give what a new machine of each of kinds costs in a pool of one machine, with disk."""
+    found = read([aks_node("aks-0", machine_type, vcpus)], {"aks-0": disk})
+    return {each: found.new(APPS, TYPES[each.lower()]) for each in kinds}
+
+
+class NewDiskTest(unittest.TestCase):
+    """The disk a new machine of a pool has at most: West Europe's P10 $21.68, P15 $41.81, P20 $80.54, E10 $9.60."""
+
+    def test_a_machine_of_more_vcpus_has_akss_default_size(self) -> None:
+        """A pool of D4s v5 at 128 GB Premium: 4 vCPUs P10, 8 vCPUs 256 GB (P15), 16 vCPUs 512 GB (P20)."""
+        found = new(PREMIUM, TYPE, 4, TYPE, D8S, D16S)
+        self.assertEqual(found, {TYPE: Extra(21.68), D8S: Extra(41.81), D16S: Extra(80.54)})
+
+    def test_a_machine_of_no_more_vcpus_has_the_pools_size(self) -> None:
+        """A pool of D16s v5 at 512 GB: a D4s v5 has 512 too, P20; at 128 GB, P10, as the pool may set either size."""
+        large = OsDisk("Premium_LRS", 512, False, True)
+        self.assertEqual(new(large, D16S, 16, TYPE), {TYPE: Extra(80.54)})
+        self.assertEqual(new(PREMIUM, D16S, 16, TYPE, D16S), {TYPE: Extra(21.68), D16S: Extra(21.68)})
+
+    def test_a_pools_size_above_akss_default_holds_for_every_machine(self) -> None:
+        """A pool of D4s v5 at 1,024 GB: a D8s v5, 256 GB by default, has 1,024 too, P30 $148.68."""
+        self.assertEqual(new(OsDisk("Premium_LRS", 1024, False, True), TYPE, 4, D8S), {D8S: Extra(148.68)})
+
+    def test_the_pools_machine_of_most_vcpus_shows_its_size(self) -> None:
+        """A D4s v5 and a D16s v5, both at 128 GB: the pool sets the size, so a D8s v5 has 128 GB too, P10."""
+        nodes = [aks_node("aks-0"), aks_node("aks-1", D16S, 16)]
+        found = read(nodes, {"aks-0": PREMIUM, "aks-1": PREMIUM})
+        self.assertEqual(found.new(APPS, TYPES[D8S.lower()]), Extra(21.68))
+
+    def test_a_pool_of_local_disks_has_local_ones_where_there_is_room(self) -> None:
+        """A D8ds v5 whose local disk of 300 GB fills it: AKS sizes the next by its type, so 128 GB is what it needs.
+
+        A D4ds v5 (150) has one, $0. A D8s v5 has none: 300 GB, P20. A D4as v4 has 100, below 128: 300 GB, P20.
+        """
+        found = new(local(300), D8DS, 8, D4DS, D8S, D4AS)
+        self.assertEqual(found, {D4DS: Extra(), D8S: Extra(80.54), D4AS: Extra(80.54)})
+
+    def test_the_local_disk_that_needs_most_room_holds_for_the_pool(self) -> None:
+        """One D8ds v5's 300 GB fill it and need 128, another's 200 don't and need 200: a D4ds v5 has 150, so P20."""
+        nodes = [aks_node("aks-0", D8DS, 8), aks_node("aks-1", D8DS, 8)]
+        found = read(nodes, {"aks-0": local(300), "aks-1": local(200)})
+        self.assertEqual(found.new(APPS, TYPES[D4DS.lower()]), Extra(80.54))
+
+    def test_a_local_disk_that_does_not_fill_its_machine_needs_its_size(self) -> None:
+        """128 GB of a D4ads v5's 150: D4ads v5 and D8ds v5 have room. 139 GB: a type with 140 has, one with 128 not.
+
+        It has a managed disk of 139 GB then, P15.
+        """
+        self.assertEqual(new(local(128), D4ADS, 4, D4ADS, D8DS), {D4ADS: Extra(), D8DS: Extra()})
+        types = {**TYPES, "room-128": kind("room-128", os_disk_gb=128), "room-140": kind("room-140", os_disk_gb=140)}
+        found = read([aks_node("aks-0", D4ADS)], {"aks-0": local(139)}, types=types)
+        self.assertEqual(found.new(APPS, types["room-128"]), Extra(41.81))
+        self.assertEqual(found.new(APPS, types["room-140"]), Extra())
+
+    def test_room_for_just_the_disk_is_not_enough(self) -> None:
+        """A machine with Trusted Launch takes 1 GiB of it: 128 GB of local storage holds no disk of 128."""
+        types = {**TYPES, "room-128": kind("room-128", os_disk_gb=128), "room-129": kind("room-129", os_disk_gb=129)}
+        found = read([aks_node("aks-0", D4ADS)], {"aks-0": local(128)}, types=types)
+        self.assertEqual(found.new(APPS, types["room-128"]), Extra(21.68))
+        self.assertEqual(found.new(APPS, types["room-129"]), Extra())
+
+    def test_a_local_disk_of_a_type_not_listed_needs_its_size(self) -> None:
+        """Nothing says that 220 GB fill the machine, so a D4ds v5 (150) has a managed disk: 220 GB, P15."""
+        found = new(local(220), "Standard_D4ads_v6", 4, D4DS, D8DS)
+        self.assertEqual(found, {D4DS: Extra(41.81), D8DS: Extra()})
+
+    def test_a_pool_of_both_has_a_managed_disk_of_the_largest_size(self) -> None:
+        """One D8ds v5 with 300 GB of local disk and one with a 128 GB Standard SSD: 300 GB, and no E20 is listed."""
+        nodes = [aks_node("aks-0", D8DS, 8), aks_node("aks-1", D8DS, 8)]
+        found = read(nodes, {"aks-0": local(300), "aks-1": OsDisk("StandardSSD_LRS", 128, False, True)})
+        self.assertIsNone(found.new(APPS, TYPES[D4DS.lower()]))
+        self.assertEqual(found.notes, ("machine disks not priced: no list price for E20 LRS in westeurope",))
+
+    def test_the_dearest_of_a_pools_kinds_of_disk_counts(self) -> None:
+        """One machine with a Standard SSD, E10 $9.60, and one with a Premium one, P10 $21.68: $21.68."""
+        nodes = [aks_node("aks-0"), aks_node("aks-1")]
+        found = read(nodes, {"aks-0": OsDisk("StandardSSD_LRS", 128, False, True), "aks-1": PREMIUM})
+        self.assertEqual(found.new(APPS, TYPES[TYPE.lower()]), Extra(21.68))
+
+    def test_a_type_that_takes_premium_disks_has_one_where_the_pools_types_take_none(self) -> None:
+        """D4 v5 takes no premium disk, so AKS gave it a Standard SSD, E10; a D4s v5 may get a P10, a D4 v5 doesn't.
+
+        A pool whose D4s v5 have Standard SSDs has them by choice: its new machines have one too.
+        """
+        standard = OsDisk("StandardSSD_LRS", 128, False, True)
+        self.assertEqual(new(standard, D4, 4, TYPE, D4), {TYPE: Extra(21.68), D4: Extra(9.6)})
+        self.assertEqual(new(standard, TYPE, 4, TYPE, D4), {TYPE: Extra(9.6), D4: Extra(9.6)})
+        both = read([aks_node("aks-0"), aks_node("aks-1", D4)], {"aks-0": standard, "aks-1": standard})
+        self.assertEqual(both.new(APPS, TYPES[TYPE.lower()]), Extra(9.6))
+
+    def test_a_pool_with_no_known_disk_has_akss_default_and_it_is_uncounted(self) -> None:
+        """4 vCPUs 128 GB, P10, and 8 vCPUs 256 GB, P15: one disk more than the run can price today's at."""
+        found = read([aks_node("aks-0")], {})
+        self.assertEqual(found.new(APPS, TYPES[TYPE.lower()]), Extra(21.68, UNKNOWN_DISK))
+        self.assertEqual(found.new(APPS, TYPES[D8DS.lower()]), Extra(41.81, UNKNOWN_DISK))
+
+    def test_akss_default_sizes(self) -> None:
+        """1 to 7 vCPUs 128 GB, 8 to 15 256, 16 to 63 512, 64 and more 1,024."""
+        sizes = {vcpus: default_size(vcpus) for vcpus in (1, 7, 8, 15, 16, 63, 64, 416)}
+        self.assertEqual(sizes, {1: 128, 7: 128, 8: 256, 15: 256, 16: 512, 63: 512, 64: 1024, 416: 1024})
+
+
+class TodayTest(unittest.TestCase):
+    """What goes when one of today's machines goes."""
+
+    def extras(self, found: AksExtras, nodes: Sequence[Node]) -> Dict[str, Extra]:
+        """Give what each machine of nodes takes with it."""
+        source = aks_read(nodes, [])
+        return {each.name: found.machine(each) for each in collect(CLUSTER, source).state.machines}
+
+    def test_its_disk_goes_with_it(self) -> None:
+        """A P10 goes; one that stays when its VM goes, a local one and an unknown one beside known ones count $0."""
+        names = ("goes", "stays", "local", "unknown")
+        nodes = [aks_node(name) for name in names]
+        found = read(nodes, {"goes": PREMIUM, "stays": replace(PREMIUM, goes=False), "local": local(128)})
+        self.assertEqual(
+            self.extras(found, nodes),
+            {"goes": Extra(21.68), "stays": Extra(), "local": Extra(), "unknown": Extra()},
+        )
+        self.assertEqual(found.notes, ("machine disks not known for 1 machine",))
+
+    def test_a_pool_with_no_known_disk_has_one_uncounted_for_each_machine(self) -> None:
+        """The other pool's are known, so only this one's number of machines may not rise."""
+        nodes = [aks_node("aks-0"), aks_node("aks-1", pool="batch")]
+        found = read(nodes, {"aks-0": PREMIUM})
+        self.assertEqual(self.extras(found, nodes), {"aks-0": Extra(21.68), "aks-1": Extra(uncounted=UNKNOWN_DISK)})
+
+    def test_disks_that_can_not_be_read_are_unknown_and_named(self) -> None:
+        """Resource Graph refuses: each machine has one uncounted, and the reason is named once."""
+        nodes = [aks_node("aks-0"), aks_node("aks-1")]
+        found = read(nodes, AccessDenied("access denied"))
+        unknown = Extra(uncounted=UNKNOWN_DISK)
+        self.assertEqual(self.extras(found, nodes), {"aks-0": unknown, "aks-1": unknown})
+        self.assertEqual(found.notes, ("machine disks not readable: access denied",))
+
+    def test_a_price_list_that_can_not_be_read_prices_no_disk(self) -> None:
+        """Today's disks count nothing, no type with a managed disk is offered, and the reason is named once."""
+        prices = AzureDiskPrices(PriceServer({URL: PriceListUnreachable("the price list could not be reached")}))
+        nodes = [aks_node("aks-0")]
+        found = read(nodes, {"aks-0": PREMIUM}, prices)
+        self.assertEqual(self.extras(found, nodes), {"aks-0": Extra()})
+        self.assertIsNone(found.new(APPS, TYPES[TYPE.lower()]))
+        self.assertEqual(found.notes, ("machine disks not priced: the price list could not be reached",))
+
+    def test_a_node_with_no_id_has_no_known_disk(self) -> None:
+        """Nothing names its machine."""
+        nodes = [replace(aks_node("aks-0"), provider_id=None)]
+        found = read(nodes, {"aks-0": PREMIUM})
+        self.assertEqual(self.extras(found, nodes), {"aks-0": Extra(uncounted=UNKNOWN_DISK)})
+
+    def test_a_cluster_with_no_machine_that_may_have_a_price_reads_nothing(self) -> None:
+        """A Windows machine has no price, so its disk isn't read."""
+        windows = aks_node("win-0")
+        nodes = [replace(windows, labels={**windows.labels, "kubernetes.io/os": "windows"})]
+        cli = mock.create_autospec(AzureCli, instance=True)
+        source = aks_read(nodes, [])
+        reader = AzureExtras(cli, ["sub-one"], AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}})))
+        found = reader.read(CLUSTER, source, collect(CLUSTER, source).state, TYPES)
+        cli.os_disks.assert_not_called()
+        self.assertEqual(found.notes, ())

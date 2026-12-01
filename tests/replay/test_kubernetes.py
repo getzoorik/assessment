@@ -7,9 +7,10 @@ from typing import Dict, List
 
 from tests.replay import golden
 from tests.replay.clusters import claim, container, owner, pod
-from tests.replay.disks import SKUS_ARGS
+from tests.replay.disks import AZURE_PRICES, SKUS_ARGS
 from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
+    D4S_PRICES,
     MACHINE_PRICES,
     REFUSED_AWS,
     REFUSED_AZURE,
@@ -33,9 +34,18 @@ from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
 from zoorik.kubectl.objects import VOLUMES
-from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, aws_clusters, azure_clusters, part_one
+from zoorik.kubernetes.assessment import (
+    ClusterCloud,
+    KubernetesAssessment,
+    PriceLists,
+    aws_clusters,
+    azure_clusters,
+    part_one,
+)
 from zoorik.kubernetes.discovery import INVOKE_OFF, NO_INVOKE, NO_NAME, PRIVATE_ENDPOINT, STOPPED_REASON, Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult
+from zoorik.pricing.aws_ebs import AwsEbsPrices
+from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
 from zoorik.system.process import Completed
 
@@ -66,9 +76,11 @@ def run(scenario: KubernetesScenario) -> Outcome:
         readers = Readers(lambda config: DirectKubeApi(host, config), lambda cluster: InvokeKubeApi(azure, cluster))
         clouds: List[ClusterCloud] = []
         if scenario.azure is not None:
-            clouds.append(azure_clusters(azure, scenario.azure, AzureMachinePrices(http), readers, scenario.no_invoke))
+            prices = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http))
+            clouds.append(azure_clusters(azure, scenario.azure, prices, readers, scenario.no_invoke))
         if scenario.aws is not None:
-            clouds.append(aws_clusters(aws, scenario.aws, AwsMachinePrices(aws, fake.clock), readers))
+            prices = PriceLists(AwsMachinePrices(aws, fake.clock), AwsEbsPrices(aws))
+            clouds.append(aws_clusters(aws, scenario.aws, prices, readers))
         result = KubernetesAssessment(clouds, WINDOW, fake.console.part(PART)).run()
     document: Dict[str, object] = {
         "console": fake.console.lines.get(PART, []),
@@ -120,11 +132,11 @@ class KubernetesGoldenTest(unittest.TestCase):
 class WorkedFigureTest(unittest.TestCase):
     """The figure the plan works out by hand, on a cluster read with kubectl."""
 
-    def test_a_public_cluster_goes_from_730_to_438_split_142_and_150_then_to_372_and_248(self) -> None:
-        """Step 1 saves $0, step 2 $292 split $142 and $150, and step 4 $66: the System pool's three on F4s v2.
+    def test_a_public_cluster_goes_from_830_to_498_split_161_and_171_then_to_432_and_288(self) -> None:
+        """Step 1 saves $0, step 2 $332 split $161 and $171, and step 4 $66: the System pool's three on F4s v2.
 
         Step 3 saves $0, since the pods are on as few of the cluster's machines as hold them already, and so do step 3
-        again and step 5: every pod has a controller. Step 6 saves $124: A's 8 copies and B's 4 drop to 2 each at quiet
+        again and step 5: every pod has a controller. Step 6 saves $144: A's 8 copies and B's 4 drop to 2 each at quiet
         times, on one F4s v2. Step 7 saves $0: System machines stay regular.
         """
         cluster = only_cluster("aks-public")
@@ -132,33 +144,34 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual(
             figures,
             [
-                ("Smaller pods", 730, 730, 0),
-                ("Spare machines", 730, 438, 292),
-                ("One big pool", 438, 438, 0),
-                ("Cheaper machine types", 438, 372, 66),
-                ("One big pool", 372, 372, 0),
-                ("Pods that nothing recreates", 372, 372, 0),
-                ("Fewer copies at quiet times", 372, 248, 124),
-                ("Spot", 248, 248, 0),
+                ("Smaller pods", 830, 830, 0),
+                ("Spare machines", 830, 498, 332),
+                ("One big pool", 498, 498, 0),
+                ("Cheaper machine types", 498, 432, 66),
+                ("One big pool", 432, 432, 0),
+                ("Pods that nothing recreates", 432, 432, 0),
+                ("Fewer copies at quiet times", 432, 288, 144),
+                ("Spot", 288, 288, 0),
             ],
         )
         lines = [(line.machine_type, line.today, line.after, line.quiet, line.cost_after) for line in cluster.lines]
-        self.assertEqual(lines, [("Standard_D4s_v5", 5, 0, 0, 0), ("Standard_F4s_v2", 0, 3, 1, 248)])
-        self.assertEqual([(each.name, each.share) for each in cluster.workloads], [("a", 142), ("b", 150)])
+        self.assertEqual(lines, [("Standard_D4s_v5", 5, 0, 0, 0), ("Standard_F4s_v2", 0, 3, 1, 288)])
+        self.assertEqual([(each.name, each.share) for each in cluster.workloads], [("a", 161), ("b", 171)])
         self.assertEqual([(each.name, each.copies, each.quiet) for each in cluster.apps], [("a", 8, 2), ("b", 4, 2)])
         self.assertEqual(cluster.cheaper_types, ())
 
     def test_the_pods_nothing_recreates_move_to_a_cheaper_machine(self) -> None:
-        """node-one's two bare pods keep it, $146, until step 5 moves all its pods to an F4s v2, $124: $292 to $270.
+        """node-one's two bare pods keep it, $166, until step 5 moves all its pods to an F4s v2, $144: $312 to $290.
 
-        node-two keeps its D4s v5 for db-0, whose required affinity no pod in its namespace meets. Each pod of node-one
-        asks little, so the F4s v2 holds them.
+        node-two keeps its D4s v5, $146 as its disk isn't known, for db-0, whose required affinity no pod in its
+        namespace meets. Each pod of node-one asks little, so the F4s v2 holds them.
         """
         for name in ("aks-private", "aks-authorized-ranges"):
             with self.subTest(name):
                 cluster = only_cluster(name)
                 figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
-                self.assertEqual(figures, [("Pods that nothing recreates", 292, 270)])
+                self.assertEqual(figures, [("Pods that nothing recreates", 312, 290)])
+                self.assertEqual(cluster.cost_notes, ("machine disks not known for 1 machine",))
                 lines = [(line.pool, line.machine_type, line.today, line.after) for line in cluster.lines]
                 self.assertEqual(
                     lines, [("system", "Standard_D4s_v5", 2, 1), ("one big pool", "Standard_F4s_v2", 0, 1)]
@@ -175,7 +188,7 @@ class WorkedFigureTest(unittest.TestCase):
 class QuietHoursTest(unittest.TestCase):
     """Steps 6 and 7 on a cluster read with kubectl, with its autoscalers."""
 
-    def test_one_big_pool_fewer_copies_and_spot_take_730_to_584_to_511_then_to_394(self) -> None:
+    def test_one_big_pool_fewer_copies_and_spot_take_830_to_664_to_581_then_to_464(self) -> None:
         """The System machine takes three pods, so apps needs three machines; api keeps its autoscaler's 4 copies.
 
         Web and cart drop to 2 copies, so apps' three machines are two at quiet times, which then run spot; the System
@@ -186,18 +199,18 @@ class QuietHoursTest(unittest.TestCase):
         self.assertEqual(
             figures,
             [
-                ("Smaller pods", 1022, 1022, 0),
-                ("Spare machines", 1022, 730, 292),
-                ("One big pool", 730, 584, 146),
-                ("Cheaper machine types", 584, 584, 0),
-                ("One big pool", 584, 584, 0),
-                ("Pods that nothing recreates", 584, 584, 0),
-                ("Fewer copies at quiet times", 584, 511, 73),
-                ("Spot", 511, 394, 117),
+                ("Smaller pods", 1162, 1162, 0),
+                ("Spare machines", 1162, 830, 332),
+                ("One big pool", 830, 664, 166),
+                ("Cheaper machine types", 664, 664, 0),
+                ("One big pool", 664, 664, 0),
+                ("Pods that nothing recreates", 664, 664, 0),
+                ("Fewer copies at quiet times", 664, 581, 83),
+                ("Spot", 581, 464, 117),
             ],
         )
         lines = [(line.pool, line.today, line.after, line.quiet, line.spot, line.cost_after) for line in cluster.lines]
-        self.assertEqual(lines, [("apps", 6, 3, 2, 0.04, 248), ("system", 1, 1, 1, None, 146)])
+        self.assertEqual(lines, [("apps", 6, 3, 2, 0.04, 298), ("system", 1, 1, 1, None, 166)])
         self.assertEqual(
             [(each.name, each.copies, each.quiet) for each in cluster.apps], [("cart", 4, 2), ("web", 4, 2)]
         )
@@ -227,7 +240,7 @@ class PartOneTest(unittest.TestCase):
                 self.assertEqual(sum(row.month for row in part_one(result)), result.saving)
 
     def test_a_row_says_what_it_assumes_and_what_the_customer_does(self) -> None:
-        """The quiet-hours cluster saves 292 + 146 on its machines, 73 with fewer copies and 117 on spot."""
+        """The quiet-hours cluster saves 332 + 166 on its machines, 83 with fewer copies and 117 on spot."""
         rows = part_one(result_of("aks-quiet-hours"))
         any_pool = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
         again = "the pods that nothing recreates are created again on other machines"
@@ -236,7 +249,7 @@ class PartOneTest(unittest.TestCase):
         self.assertEqual(
             [(row.row, row.assumption, row.todo, row.month) for row in rows],
             [
-                ("smaller pods, spare machines and one big pool", any_pool, "Direct.", 438),
+                ("smaller pods, spare machines and one big pool", any_pool, "Direct.", 498),
                 ("cheaper machine types", "", "Direct.", 0),
                 (
                     "pods that nothing recreates",
@@ -244,7 +257,7 @@ class PartOneTest(unittest.TestCase):
                     "Indirect: create these pods again once; their machines then go.",
                     0,
                 ),
-                ("fewer copies at quiet times", copies, "Direct.", 73),
+                ("fewer copies at quiet times", copies, "Direct.", 83),
                 ("spot", spot, "Direct.", 117),
             ],
         )
@@ -254,7 +267,7 @@ class ClosedMachinesTest(unittest.TestCase):
     """A cluster whose machines stay as they are."""
 
     def test_gpu_machines_are_left_as_they_are_and_counted(self) -> None:
-        """Four machines with a GPU, and a pod that asks for one: $584 stays, though one machine would hold every pod.
+        """Four machines with a GPU, and a pod that asks for one: $664 stays, though one machine would hold every pod.
 
         The region's machine types are read for them all the same, since they say which types have a GPU.
         """
@@ -266,10 +279,10 @@ class ClosedMachinesTest(unittest.TestCase):
         trainer = pod("shop", "train-1", "node-1", [container("app", {"cpu": "1", **gpu}, gpu)])
         objects = {**disks.objects, "nodes": nodes, "pods": [*disks.objects["pods"], trainer]}
         calls = d4s_reads("cluster-gpu", dataclasses.replace(disks, objects=objects), None)
-        outcome = run(azure_scenario("aks-gpu", calls, (MACHINE_PRICES,)))
+        outcome = run(azure_scenario("aks-gpu", calls, D4S_PRICES))
         result = outcome.result.clusters[0]
         self.assertEqual(outcome.unused, [])
-        self.assertEqual((result.today, result.after, result.gpu_machines), (584, 584, 4))
+        self.assertEqual((result.today, result.after, result.gpu_machines), (664, 664, 4))
         self.assertEqual((result.workloads, result.cheaper_types), ((), ()))
 
 
@@ -277,24 +290,24 @@ class VolumesNotReadTest(unittest.TestCase):
     """The cluster with disks, read with kubectl, with its volumes refused."""
 
     def test_the_pods_with_volume_claims_stay_and_the_others_join_them(self) -> None:
-        """The web pods join the db pods, so two of four machines at $146 go: $584 to $292, and the reason is named."""
+        """The web pods join the db pods, so two of four machines at $166 go: $664 to $332, and the reason is named."""
         cluster = only_cluster("aks-volumes-not-read")
         figures = [(step.name, step.before, step.after) for step in cluster.steps if step.saving]
-        self.assertEqual(figures, [("Spare machines", 584, 292)])
+        self.assertEqual(figures, [("Spare machines", 664, 332)])
         self.assertEqual(cluster.volumes, f"cannot list persistentvolumes: {ACCESS_DENIED}")
 
     def test_an_unbound_claim_on_one_machine_leaves_step_4_its_attach_limits(self) -> None:
         """db-0's claim is bound to no volume, so its machine takes no other disk; step 4's rule is still checked.
 
-        db-0 stays, and db-1's disk can go on any other machine, so two machines hold the four pods: $584 to $292. Every
+        db-0 stays, and db-1's disk can go on any other machine, so two machines hold the four pods: $664 to $332. Every
         CSINode says 8 disks, as a D4s v5's eight slots do.
         """
         disks = with_disks()
         claims = [claim("shop", "data-db-0", None), disks.objects["persistentvolumeclaims"][1]]
         cluster = dataclasses.replace(disks, objects={**disks.objects, "persistentvolumeclaims": claims})
-        outcome = run(azure_scenario("aks-claim", d4s_reads("cluster-disks", cluster, None), (MACHINE_PRICES,)))
+        outcome = run(azure_scenario("aks-claim", d4s_reads("cluster-disks", cluster, None), D4S_PRICES))
         result = outcome.result.clusters[0]
-        self.assertEqual((result.today, result.after), (584, 292))
+        self.assertEqual((result.today, result.after), (664, 332))
         self.assertEqual((result.cheaper_types, result.volumes), ((), None))
 
     def test_no_reason_is_named_when_it_leaves_no_pod_in_place(self) -> None:
@@ -305,7 +318,7 @@ class VolumesNotReadTest(unittest.TestCase):
         apps = quiet_hours()
         cluster = dataclasses.replace(apps, objects={**apps.objects, "pods": [*apps.objects["pods"], agent]})
         calls = d4s_reads("cluster-quiet", cluster, (VOLUMES, REFUSED_VOLUMES))
-        outcome = run(azure_scenario("aks-no-disks", calls, (MACHINE_PRICES,)))
+        outcome = run(azure_scenario("aks-no-disks", calls, D4S_PRICES))
         self.assertIsNone(outcome.result.clusters[0].volumes)
 
 
@@ -316,7 +329,7 @@ class UnreadableListTest(unittest.TestCase):
         """Each machine names the region's list and why it wasn't read."""
         cause = "the public price list (prices.azure.com) is not reachable"
         fetch = Fetch(MACHINE_PRICES.url, Failure("PriceListUnreachable", cause))
-        outcome = run(dataclasses.replace(BY_NAME["aks-public"], fetches=(fetch,)))
+        outcome = run(dataclasses.replace(BY_NAME["aks-public"], fetches=(fetch, AZURE_PRICES)))
         (line,) = outcome.result.clusters[0].lines
         self.assertEqual((line.hourly, line.note), (None, f"price list not readable for westeurope: {cause}"))
 

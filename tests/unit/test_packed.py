@@ -21,7 +21,7 @@ from zoorik.kubernetes import packing
 from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM
 from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONTROLLER, TYPE_LABEL
-from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, StepResult, Workload
+from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, Rate, StepResult, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
@@ -443,6 +443,29 @@ class OneBigPoolTest(unittest.TestCase):
         pods = [placed(api_pod(f"l-{n}", 2500, GIB), "l1", large.id) for n in range(3)]
         before = state([small, large], [machine("l1", pool=large.id, hourly=0.22, allocatable=room)], pods)
         self.assertEqual((month(before), OneBigPool(removed).apply(before)), (161, before))
+
+    def test_a_cost_that_has_no_price_may_not_grow(self) -> None:
+        """Three pods of 2.5 cores on one machine of 8 at $365: three of 4 cores at $73 cost $219, and are taken.
+
+        Not with a disk each that the run can't price, three against one, nor with a fee on 12 vCPUs against 8. Three
+        disks and 6 vCPUs against three and 8 may be, and against two and 8 not.
+        """
+        small, large = pool("small"), pool("large")
+        room = {"cpu": 8000, "memory": 32 * GIB, "pods": 110}
+        pods = [placed(api_pod(f"l-{n}", 2500, GIB), "l1", large.id) for n in range(3)]
+        cases = [
+            ((0, 0), (0, 0), 219),
+            ((1, 0), (1, 0), 365),
+            ((0, 4), (0, 8), 365),
+            ((1, 2), (3, 8), 219),
+            ((1, 2), (2, 8), 365),
+        ]
+        for each, today, expected in cases:
+            with self.subTest(each=each, today=today):
+                removed = [machine(f"s{n}", pool=small.id, rate=Rate(0.1, uncounted=each)) for n in (1, 2, 3)]
+                one = machine("l1", pool=large.id, rate=Rate(0.5, uncounted=today), allocatable=room)
+                before = state([small, large], [one], pods)
+                self.assertEqual((month(before), month(OneBigPool(removed).apply(before))), (365, expected))
 
     def test_a_machine_on_spot_takes_pods_into_its_room(self) -> None:
         """The spot machine (1 of 4 cores in use) takes two of the four pods of 1.5 cores: $29 + 2 x $146 to $175."""

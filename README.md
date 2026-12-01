@@ -80,9 +80,11 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **EKS nodes whose labels don't give their pool or how they are bought** (self-managed nodes): `aws ec2 describe-instances` gives each one's Auto Scaling group and whether it runs on spot.
 
-**Machine types,** for each region with a cluster whose machines can have a price, without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk, Ultra Disk and encryption-at-host support, data-disk slots and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, virtualization types, GPUs, network interfaces, instance store and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
+**Machine types,** for each region with a cluster whose machines can have a price, without those whose record can't be read: for AKS, the VM sizes Azure Compute offers your subscription there (name, the vCPUs each runs, memory, CPU architecture, premium disk, Ultra Disk and encryption-at-host support, room for an OS disk on local storage, data-disk slots and zones); for EKS, `aws ec2 describe-instance-types` (vCPUs, memory, architectures, virtualization types, GPUs, network interfaces, instance store and EBS limits) and `aws ec2 describe-instance-type-offerings` (the zones that offer each type).
 
-**Machine prices,** each region's list, for today's machines and the types step 4 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`.
+**AKS machines' own disks:** Azure Resource Graph gives the OS disk of every VM and scale set instance in the subscriptions: its kind and size, whether it is local storage, and whether it is deleted with its VM.
+
+**Machine prices,** each region's list, for today's machines and the types step 4 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The own disks are priced from the managed disks' list that the disk part uses.
 
 ### Disks
 
@@ -301,7 +303,10 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - The report states the assumption beside the figure: the machines running at quiet times, 12 h a day, on spot.
 
 **Costs.**
-- A line (a pool's machines of one type, regular or spot) costs its machines' hourly list price × 730 hours, rounded to whole dollars. From step 6, half of those hours are the quiet hours, with the line's machines then, which step 7 prices at spot. A line with no list price counts in no total, and the report names it with the reason.
+- **What a machine costs.** Its hourly list price × 730 hours and, on AKS, its own disk (the OS disk) at its list price, before and after, so the disk goes when the machine goes. A disk that is local storage costs nothing. One that Azure keeps when its VM is deleted is no saving.
+  - A machine that a step adds has its pool's kind of disk, at the size of the pool's largest or, when it has more vCPUs than the pool's machines, at the size AKS makes a disk that nobody sized (128 GB below 8 vCPUs, 256 below 16, 512 below 64, else 1,024) if that is larger. Where all of a pool's disks are local storage, the new machine's is too if its type has room for it, and else it is a Premium SSD. Where the new machine can belong to several pools, it has the dearest of their disks.
+  - A disk the run can't read counts $0. A new machine of a pool with no disk it can read has the one AKS makes by default, and no step leaves a cluster with more machines whose disk isn't known. A type whose own disk has no list price is no candidate.
+- A line (a pool's machines of one type, regular or spot) costs what its machines do, rounded to whole dollars. From step 6, half of those hours are the quiet hours, with the line's machines then, which step 7 prices at spot. A line with no list price counts in no total, and the report names it with the reason.
 - A step that would cost more than the state before it is not applied. So no step is negative, and the steps add up exactly to the cost today less the cost after.
 - The workload table splits the saving of smaller pods, spare machines and one big pool (steps 1 to 3), by the CPU and memory each workload frees. A raised workload frees nothing, and neither do pods on a machine left as it is. The shares add up to that saving exactly, and are never added on top of it.
 
@@ -370,13 +375,13 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
-- in clusters: storage, network, load balancers, control-plane fees and licences, and pods not yet placed on a machine;
-- for disks: transaction and I/O request charges, bursting and snapshots; OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances; unattached disks.
+- in clusters: storage other than AKS machines' own disks, network, load balancers, control-plane fees and licences, and pods not yet placed on a machine;
+- for disks: transaction and I/O request charges, bursting and snapshots; VMs' OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances; unattached disks.
 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
-- in an assessed cluster: machines with no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
+- in an assessed cluster: machines with no list price, AKS machines' own disks that couldn't be read or have no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and machines at quiet times with no spot price;
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size that takes no premium disks or has fewer than 8 data-disk slots;

@@ -3,8 +3,8 @@
 Azure's come from the Compute SKUs of the subscription and region, AWS's from the region's instance types and the
 zones that offer each. A type keeps what the candidate filters and the allocatable model need: its vCPUs and nominal
 memory, its CPU architecture, whether it bursts or has GPUs, the zones it is offered in, the nodes it can't be, the
-disks it takes, its CSI driver's attach slots and, on AWS, whether it has instance store and what the VPC CNI's max pods
-follow.
+disks it takes, its CSI driver's attach slots and, on Azure, the room it has for an OS disk of its own and, on AWS,
+whether it has instance store and what the VPC CNI's max pods follow.
 """
 
 from dataclasses import dataclass
@@ -123,6 +123,8 @@ class MachineType:
     ultra_regional: bool
     # By CSI driver.
     attach: Mapping[str, Slots]
+    # The largest OS disk it has room for on its local storage, in GB; 0 on AWS.
+    os_disk_gb: int
     # It has instance store, which its nodes' ephemeral storage may be; False on Azure.
     store: bool
     # None on Azure, where the pool's nodes show it.
@@ -202,6 +204,7 @@ def azure_type(region: str, sku: ComputeSku) -> Optional[MachineType]:
         ultra_zones=frozenset(azure_zone(region, zone) for zone in sku.ultra_ssd_zones),
         ultra_regional=sku.ultra_ssd,
         attach={} if disks is None else {AZURE_DISK: Slots(DATA_DISKS, disks)},
+        os_disk_gb=sku.local_os_disk_gb,
         store=False,
         pods=None,
         lacks=azure_lacks(sku, vcpus, memory_mib),
@@ -262,6 +265,7 @@ def aws_type(kind: InstanceType, architecture: str, zones: Sequence[str]) -> Mac
         ultra_zones=frozenset(),
         ultra_regional=False,
         attach={EBS: ebs_slots(kind)},
+        os_disk_gb=0,
         store=kind.store_disks > 0,
         pods=EniPods(kind.max_interfaces, kind.ipv4_per_interface - 1),
         lacks=aws_lacks(kind),

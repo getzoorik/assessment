@@ -148,11 +148,11 @@ def scenario(
 def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> Estate:
     """Make both clouds, read over the default window: two clusters and two VMs, a yes for each cloud's VMs.
 
-    Kubernetes: the public AKS cluster's $730 to $438, then $372, then $248, and the EKS cluster's $379 to $277, then
-    $29: $1,109 to $277, a saving of $642 from smaller pods, spare machines and one big pool, $66 from cheaper machine
-    types and $124 from fewer copies at quiet times. Disks: the Azure VM's $200 to $24 and the instance's $50 to $9, so
-    $250 to $33, a saving of $217. Page 1: $1,359 to $310, a saving of $1,049, 77% of the cost today. Both parts read
-    the region's VM sizes and instance types once.
+    Kubernetes: the public AKS cluster's $830 to $498, then $432, then $288, and the EKS cluster's $379 to $277, then
+    $29: $1,209 to $317, a saving of $682 from smaller pods, spare machines and one big pool, $66 from cheaper machine
+    types and $144 from fewer copies at quiet times. Disks: the Azure VM's $200 to $24 and the instance's $50 to $9, so
+    $250 to $33, a saving of $217. Page 1: $1,459 to $350, a saving of $1,109, 76% of the cost today. Both parts read
+    the region's VM sizes, instance types and disk prices once.
     """
     clusters_azure = aks_public(FIVE_MINUTES)
     clusters_aws = eks_node_kinds(FIVE_MINUTES, [DISK_INSTANCE])
@@ -166,8 +166,7 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
         *disk_instance_reads(),
     ]
     calls = answered_once(reads, [skus(*VM_TYPES, D8S), instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE)])
-    fetches = (*clusters_azure.fetches, *disks_azure.fetches)
-    run = scenario(name, calls, fetches, (True, True), ("az", "aws", "kubectl"))
+    run = scenario(name, calls, clusters_azure.fetches, (True, True), ("az", "aws", "kubectl"))
     return Estate(run, options)
 
 

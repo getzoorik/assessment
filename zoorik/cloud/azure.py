@@ -110,6 +110,25 @@ MANAGED_GROUPS_QUERY = """resourcecontainers
 | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and isnotempty(managedBy)
 | project subscriptionId, name, managedBy
 | order by subscriptionId asc, name asc"""
+OS_DISK_QUERY = """resources
+| where type =~ 'microsoft.compute/virtualmachines'
+| union (computeresources | where type =~ 'microsoft.compute/virtualmachinescalesets/virtualmachines')
+| project id = tolower(id), holder = tolower(type),
+    sku = tostring(properties.storageProfile.osDisk.managedDisk.storageAccountType),
+    sizeGb = toint(properties.storageProfile.osDisk.diskSizeGB),
+    local = tostring(properties.storageProfile.osDisk.diffDiskSettings.option),
+    deletion = tostring(properties.storageProfile.osDisk.deleteOption)
+| order by id asc"""
+# What the rows of that query say of a scale set's instance, of a disk on the machine's local storage, and of one that
+# is deleted with its VM.
+INSTANCE = "microsoft.compute/virtualmachinescalesets/virtualmachines"
+LOCAL_DISK = "Local"
+DELETED = "Delete"
+# The places for an OS disk on a size's local storage, as its SKU names them.
+CACHE = "CacheDisk"
+TEMPORARY = "ResourceDisk"
+# The largest OS disk Azure makes there.
+LARGEST_LOCAL_GB = 2040
 
 
 @dataclass(frozen=True)
@@ -233,6 +252,17 @@ class ManagedGroup:
 
 
 @dataclass(frozen=True)
+class OsDisk:
+    """A machine's own disk: its kind and size, and whether it is the machine's local storage and goes with it."""
+
+    # Empty for one on the machine's local storage that names no kind.
+    sku: str
+    size_gb: int
+    local: bool
+    goes: bool
+
+
+@dataclass(frozen=True)
 class MetricPoint:
     """One hour of one Azure Monitor metric: its busiest minute (Maximum), None for an hour with no data."""
 
@@ -302,6 +332,21 @@ class ComputeSku:
         return None if per_second is None else per_second // 1_000_000
 
     @property
+    def local_os_disk_gb(self) -> int:
+        """Give the largest OS disk a machine of the size takes on its local storage, in GB; 0 when it takes none there.
+
+        It is in the cache of a size that has one for it, else on the temporary disk. NVMe isn't counted.
+        """
+        places = self.capabilities.get("SupportedEphemeralOSDiskPlacements", "").split(",")
+        if not self._flag("EphemeralOSDiskSupported"):
+            return 0
+        if CACHE in places:
+            return min(LARGEST_LOCAL_GB, (self._integer("CachedDiskBytes") or 0) // 2**30)
+        if TEMPORARY in places:
+            return min(LARGEST_LOCAL_GB, (self._integer("MaxResourceVolumeMB") or 0) // 1024)
+        return 0
+
+    @property
     def gpu(self) -> bool:
         """Tell whether the size has GPUs (the N-series)."""
         return self.name.lower().startswith(GPU_SERIES)
@@ -358,6 +403,7 @@ class AzureCli:
         self._temp_root = host.temp_root
         self._started = started
         self._skus: Memo[Tuple[str, str], RegionSkus] = Memo(self._read_skus)
+        self._os_disks: Memo[Tuple[str, ...], Mapping[str, OsDisk]] = Memo(self._read_os_disks)
 
     def scope(self) -> AzureScope:
         """Read the signed-in directory and its subscriptions; those of other directories are named.
@@ -469,6 +515,18 @@ class AzureCli:
         """Read the resource groups of the subscriptions that another Azure resource manages."""
         rows = self._graph(MANAGED_GROUPS_QUERY, subscriptions)
         return [ManagedGroup(row.text("subscriptionId"), row.text("name"), row.text("managedBy")) for row in rows]
+
+    def os_disks(self, subscriptions: Tuple[str, ...]) -> Mapping[str, OsDisk]:
+        """Read the own disk of each machine of the subscriptions, by the machine's id in lowercase; read once per run.
+
+        A machine whose disk the read doesn't describe isn't in it.
+        """
+        return self._os_disks.get(subscriptions)
+
+    def _read_os_disks(self, subscriptions: Tuple[str, ...]) -> Mapping[str, OsDisk]:
+        """Read the machines' own disks, through Resource Graph, each row apart."""
+        rows = listed(self._graph(OS_DISK_QUERY, subscriptions), _os_disk).read
+        return {machine: disk for machine, disk in rows if disk is not None}
 
     def run_shell_script(self, vm: str, script: str) -> str:
         """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""
@@ -649,6 +707,15 @@ def _disk(row: Record) -> DiskRecord:
         ade=row.optional_flag("ade"),
         max_shares=row.optional_integer("maxShares"),
     )
+
+
+def _os_disk(row: Record) -> Tuple[str, Optional[OsDisk]]:
+    """Read one machine's own disk, by the machine's id; None for one with no size, or with no kind where it has one."""
+    sku, size = row.text("sku"), row.optional_integer("sizeGb")
+    local = row.text("local") == LOCAL_DISK
+    goes = row.text("holder") == INSTANCE or row.text("deletion") == DELETED
+    known = None if size is None or not (local or sku) else OsDisk(sku, size, local, goes)
+    return row.text("id"), known
 
 
 def _records(record: Record, key: str) -> List[Record]:

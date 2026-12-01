@@ -39,7 +39,7 @@ from zoorik.kubernetes.placement import (
     resources_fit,
     type_label,
 )
-from zoorik.kubernetes.steps import fleet_month
+from zoorik.kubernetes.steps import fleet_month, grows
 from zoorik.kubernetes.steps.packed import sides
 from zoorik.pricing.machines import Capacity
 
@@ -184,13 +184,14 @@ def zones_of(machines: Sequence[Machine], reads: FrozenSet[str]) -> Tuple[Zone, 
 
 
 def covers(offer: Offer, other: Offer) -> bool:
-    """Tell whether an offer gives at least what another does at no higher price.
+    """Tell whether an offer gives at least what another does at no higher price, with no more of it uncounted.
 
     That is at least as much of each resource and as many of each CSI driver's attach slots, in all of its zones, with
     the kinds of disk it takes there.
     """
     return (
         offer.rate.month <= other.rate.month
+        and all(less <= more for less, more in zip(offer.rate.uncounted, other.rate.uncounted))
         and all(offer.allocatable.get(key, 0) >= amount for key, amount in other.allocatable.items())
         and all(offer.attach.get(driver, 0) >= limit for driver, limit in other.attach.items())
         and all(zone in offer.zones and disks <= offer.zones[zone] for zone, disks in other.zones.items())
@@ -373,9 +374,9 @@ class PartSearch:
     # -------------------------------------------------------- one packing
 
     def _pack(self, each: Try, base: Outcome) -> Optional[Outcome]:
-        """Pack a try's pods onto its opened machines and new ones of its offer; None when it takes too many rounds.
+        """Pack a try's pods onto its opened machines and new ones of its offer, as long as no uncounted cost grows.
 
-        A pod that finds no machine keeps the one it has in base.
+        A pod that finds no machine keeps the one it has in base. None when one grows, or it takes too many rounds.
         """
         self._packings += 1
         split, offer = each.split(), each.offer
@@ -400,6 +401,8 @@ class PartSearch:
         if self._keeps_system and not any(machine.system for machine in machines):
             zone = next(zone for zone in self._search.zones if zone.name in offer.zones)
             machines = (*machines, self._machine(offer, zone))
+        if grows(machines, self._today):
+            return None
         where = {**{placed.pod.key: placed.machine.name for placed in split.staying}, **packing.where}
         return Outcome(cost_of(machines), machines, where)
 

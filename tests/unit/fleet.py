@@ -4,13 +4,14 @@ Requests are in scheduler units: CPU in millicores, memory in bytes. A machine i
 $0.20 an hour, $146 a month, unless a test says otherwise, and every machine and pod runs Linux on amd64.
 """
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
 from zoorik.kubectl.objects import Container, NodeSelectorTerm, OwnerRef, PersistentVolume, Requirement, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import MEBIBYTE, ContainerKey, Peak
-from zoorik.kubernetes.catalogue import AZURE_DISK, disk_needs
+from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType, disk_needs
+from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.model import ClusterState, Machine, Pod, Pool, Rate, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL, pod_request, requests_of
 from zoorik.pricing.machines import Capacity
@@ -119,6 +120,22 @@ def machine(
         rate=None if hourly is None else Rate(hourly),
     )
     return replace(made, **changes)
+
+
+@dataclass(frozen=True)
+class Costs:
+    """What made-up machines cost besides their price: each of a type the same, today's and new, or nothing."""
+
+    by_type: Mapping[str, Extra] = field(default_factory=dict)
+    notes: Tuple[str, ...] = ()
+
+    def machine(self, machine: Machine) -> Extra:
+        """Give what a machine costs by its type."""
+        return self.by_type.get(machine.machine_type or "", Extra())
+
+    def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
+        """Give what a new machine of a type costs, whatever its pool."""
+        return self.by_type.get(kind.name, Extra())
 
 
 def pool(name: str = "apps", kind: str = "node pool") -> Pool:

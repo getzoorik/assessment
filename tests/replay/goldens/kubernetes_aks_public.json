@@ -3,7 +3,7 @@
   "Cluster cluster-public (westeurope): 5 nodes, 12 pods"
  ],
  "result": {
-  "after": 248,
+  "after": 288,
   "clusters": [
    {
     "apps": [
@@ -29,6 +29,7 @@
      "name": "cluster-public",
      "region": "westeurope"
     },
+    "cost_notes": [],
     "fewer_copies": null,
     "gpu_machines": 0,
     "lines": [
@@ -36,7 +37,7 @@
       "after": 0,
       "capacity": "regular",
       "cost_after": 0,
-      "cost_today": 730,
+      "cost_today": 830,
       "hourly": 0.2,
       "kind": "node pool",
       "machine_type": "Standard_D4s_v5",
@@ -50,7 +51,7 @@
      {
       "after": 3,
       "capacity": "regular",
-      "cost_after": 248,
+      "cost_after": 288,
       "cost_today": 0,
       "hourly": 0.17,
       "kind": "node pool",
@@ -66,65 +67,65 @@
     "not_machines": 0,
     "steps": [
      {
-      "after": 730,
+      "after": 830,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 730,
+      "before": 830,
       "name": "Smaller pods",
       "row": "smaller pods, spare machines and one big pool",
       "todo": "Direct."
      },
      {
-      "after": 438,
+      "after": 498,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 730,
+      "before": 830,
       "name": "Spare machines",
       "row": "smaller pods, spare machines and one big pool",
       "todo": "Direct."
      },
      {
-      "after": 438,
+      "after": 498,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 438,
+      "before": 498,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
       "todo": "Direct."
      },
      {
-      "after": 372,
+      "after": 432,
       "assumption": "",
-      "before": 438,
+      "before": 498,
       "name": "Cheaper machine types",
       "row": "cheaper machine types",
       "todo": "Direct."
      },
      {
-      "after": 372,
+      "after": 432,
       "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
-      "before": 372,
+      "before": 432,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
       "todo": "Direct."
      },
      {
-      "after": 372,
+      "after": 432,
       "assumption": "the pods that nothing recreates are created again on other machines",
-      "before": 372,
+      "before": 432,
       "name": "Pods that nothing recreates",
       "row": "pods that nothing recreates",
       "todo": "Indirect: create these pods again once; their machines then go."
      },
      {
-      "after": 248,
+      "after": 288,
       "assumption": "each app with 3 or more copies and no autoscaler of its own runs at 2 copies for 12 hours a day",
-      "before": 372,
+      "before": 432,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times",
       "todo": "Direct."
      },
      {
-      "after": 248,
+      "after": 288,
       "assumption": "the machines running at quiet times, 12 h a day, on spot",
-      "before": 248,
+      "before": 288,
       "name": "Spot",
       "row": "spot",
       "todo": "Direct."
@@ -141,7 +142,7 @@
       "name": "a",
       "namespace": "shop",
       "raised": false,
-      "share": 142
+      "share": 161
      },
      {
       "cpu": 1560,
@@ -151,17 +152,17 @@
       "name": "b",
       "namespace": "shop",
       "raised": false,
-      "share": 150
+      "share": 171
      }
     ]
    }
   ],
   "not_assessed": [],
-  "saving": 482,
+  "saving": 542,
   "subscriptions": {
    "sub-one": "subscription-one"
   },
-  "today": 730,
+  "today": 830,
   "unread": []
  },
  "started": "Nothing in your cloud was changed."

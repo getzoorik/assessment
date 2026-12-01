@@ -30,7 +30,7 @@ from zoorik.format import count, usd
 from zoorik.kubectl.direct import DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow
-from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, aws_clusters, azure_clusters
+from zoorik.kubernetes.assessment import ClusterCloud, KubernetesAssessment, PriceLists, aws_clusters, azure_clusters
 from zoorik.kubernetes.discovery import Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult, LineResult
 from zoorik.output import report_folder, write_report
@@ -287,14 +287,14 @@ def run_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -> 
     disk_clouds: List[DiskCloud] = []
     if isinstance(clouds.azure_scope, AzureScope):
         directory = clouds.azure_scope
-        cluster_clouds.append(
-            azure_clusters(clouds.azure, directory, AzureMachinePrices(runtime.http), readers, chosen.no_invoke)
-        )
-        disk_clouds.append(azure_disks(clouds.azure, directory, AzureDiskPrices(runtime.http)))
+        prices = PriceLists(AzureMachinePrices(runtime.http), AzureDiskPrices(runtime.http))
+        cluster_clouds.append(azure_clusters(clouds.azure, directory, prices, readers, chosen.no_invoke))
+        disk_clouds.append(azure_disks(clouds.azure, directory, prices.disks))
     if isinstance(clouds.aws_scope, AwsScope):
         account = clouds.aws_scope
-        cluster_clouds.append(aws_clusters(clouds.aws, account, AwsMachinePrices(clouds.aws, runtime.clock), readers))
-        disk_clouds.append(aws_disks(clouds.aws, account, AwsEbsPrices(clouds.aws), runtime.clock))
+        prices = PriceLists(AwsMachinePrices(clouds.aws, runtime.clock), AwsEbsPrices(clouds.aws))
+        cluster_clouds.append(aws_clusters(clouds.aws, account, prices, readers))
+        disk_clouds.append(aws_disks(clouds.aws, account, prices.disks, runtime.clock))
     console = runtime.console
     window = SampleWindow(chosen.sample_minutes)
     kubernetes = KubernetesAssessment(cluster_clouds, window, console.part(KUBERNETES))

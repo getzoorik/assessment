@@ -59,6 +59,8 @@ class Rate:
     disk: float = 0.0
     # None for a machine on spot, and for a type with no spot price.
     spot: Optional[float] = None
+    # What it costs besides that has no price here: 1 for its disk, and its vCPUs for a fee on them.
+    uncounted: Tuple[int, int] = (0, 0)
 
     @property
     def month(self) -> float:
@@ -283,6 +285,8 @@ class ClusterResult:
     cheaper_types: Tuple[str, ...]
     # Why fewer copies at quiet times couldn't be counted on the cluster; None when they could.
     fewer_copies: Optional[str]
+    # What the machines' costs leave out, such as disks that couldn't be read, each reason once.
+    cost_notes: Tuple[str, ...]
 
     @property
     def today(self) -> int:

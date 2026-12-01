@@ -815,6 +815,13 @@ class CoverTest(unittest.TestCase):
         found = {name: covers(replace(other, **change), other) for name, (change, _) in changes.items()}
         self.assertEqual(found, {name: expected for name, (_, expected) in changes.items()})
 
+    def test_an_offer_covers_none_that_has_less_uncounted(self) -> None:
+        """One that has more of a disk or of vCPUs the run can't price may not be taken where the other one may."""
+        other = offer(TYPE, 0.2, 4, rate=Rate(0.2, uncounted=(1, 4)))
+        cases = {(1, 4): True, (0, 4): True, (1, 3): True, (2, 4): False, (1, 5): False, (0, 5): False}
+        found = {each: covers(replace(other, rate=Rate(0.1, uncounted=each)), other) for each in cases}
+        self.assertEqual(found, cases)
+
     def test_the_front_has_what_no_other_covers(self) -> None:
         """Of two alike the first by name; a larger one of the same price puts out those it covers."""
         offers = [
@@ -825,6 +832,45 @@ class CoverTest(unittest.TestCase):
             offer("e", 0.4, 8),
         ]
         self.assertEqual([each.machine_type for each in front(offers)], ["b", "d"])
+
+
+class CostTest(unittest.TestCase):
+    """A machine's own disk is in its cost, and a cost that has no price may not grow."""
+
+    def test_a_new_machines_disk_counts_against_it(self) -> None:
+        """Two machines of 16 cores at $0.92 hold eight pods of 3.5: eight of 4 cores at $0.208 cost 1,214.72.
+
+        That is less than 1,343.20. With a P10 of $21.68 each, 2 x 693.28 = 1,386.56 and 8 x 173.52 = 1,388.16: nothing
+        moves.
+        """
+        room = {"cpu": 16000, "memory": 64 * GIB, "pods": 110}
+        pods = [placed(api_pod(f"p{n}", 3500, 2 * GIB), f"m{n // 4}") for n in range(8)]
+        for disk_month, expected in ((0.0, (1343, 1215)), (21.68, (1387, 1387))):
+            with self.subTest(disk_month):
+                rates = [Rate(hourly, disk=disk_month) for hourly in (0.92, 0.208)]
+                machines = [machine(f"m{n}", machine_type=TYPE_B, rate=rates[0], allocatable=room) for n in (0, 1)]
+                before = state([pool()], machines, pods)
+                after = moved_to(before, offer("Standard_D4as_v5", 0.208, 4, rate=rates[1]))
+                self.assertEqual((month(before), month(after)), expected)
+
+    def test_a_cost_that_has_no_price_may_not_grow(self) -> None:
+        """Two machines of 4 vCPUs at $0.30 ($438) with a fee on vCPUs that isn't counted, each with a pod of 3 cores.
+
+        One of 8 vCPUs at $0.50 is taken, $365, and one of 16 isn't, nor one that has a disk uncounted besides.
+        """
+        machines = [machine(f"m{n}", rate=Rate(0.3, uncounted=(0, 4))) for n in (0, 1)]
+        before = state([pool()], machines, one_each(2))
+        for uncounted, expected in (((0, 8), 365), ((0, 16), 438), ((1, 8), 438)):
+            with self.subTest(uncounted):
+                after = moved_to(before, offer(D8S, 0.5, 8, 32, rate=Rate(0.5, uncounted=uncounted)))
+                self.assertEqual((month(before), month(after)), (438, expected))
+
+    def test_a_dearer_type_is_taken_where_the_cheaper_one_may_not_be(self) -> None:
+        """Both hold the two pods: at $0.20 with a fee uncounted, which may not grow, and at $0.25 without: $182.50."""
+        before = state([pool()], [machine(f"m{n}", hourly=0.3) for n in (0, 1)], one_each(2))
+        offers = [offer(D8S, 0.2, 8, 32, rate=Rate(0.2, uncounted=(0, 8))), offer("Standard_D8as_v5", 0.25, 8, 32)]
+        after = moved_to(before, *offers)
+        self.assertEqual((month(before), month(after), types_of(after)), (438, 183, ["Standard_D8as_v5"]))
 
 
 class SystemTest(unittest.TestCase):

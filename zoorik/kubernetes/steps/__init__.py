@@ -3,7 +3,8 @@
 A machine costs its rate for the hours of the week it runs, and a line is rounded to whole dollars a month: the state's
 machines run every hour, but those of a phase, whose own machines run then. A state costs the sum of its priced lines. A
 step's saving is the cost before it less the cost after it, and a step that would cost more is not applied, so no step
-is negative and the steps add up exactly to the cost today less the cost after.
+is negative and the steps add up exactly to the cost today less the cost after. Nor does a step leave more of a cost
+that the run can't price, so what isn't counted can only fall.
 
 A pipeline may have a tail: steps that read the whole fleet the others leave, such as spot. The state before and after
 each step is settled, which is to run the tail on it, so a step is measured by what the fleet costs after the tail.
@@ -55,6 +56,17 @@ def fleet_month(machines: Iterable[Machine]) -> float:
         if machine.rate is not None:
             counts[machine.rate] = counts.get(machine.rate, 0) + 1
     return fsum(number * rate.month for rate, number in counts.items())
+
+
+def uncounted(machines: Iterable[Machine]) -> Tuple[int, int]:
+    """Give how many disks, and how many vCPUs with a fee, machines have that the run can't price."""
+    found = [machine.rate.uncounted for machine in machines if machine.rate is not None]
+    return sum(disks for disks, _ in found), sum(vcpus for _, vcpus in found)
+
+
+def grows(new: Iterable[Machine], old: Iterable[Machine]) -> bool:
+    """Tell whether machines have more of a cost the run can't price than others do."""
+    return any(more > less for more, less in zip(uncounted(new), uncounted(old)))
 
 
 def line_months(state: ClusterState) -> Dict[LineKey, int]:

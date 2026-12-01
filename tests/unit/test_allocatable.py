@@ -65,6 +65,7 @@ def azure_size(name: str, vcpus: int, memory_gib: int, disks: int) -> MachineTyp
         ultra_zones=frozenset(),
         ultra_regional=False,
         attach={AZURE_DISK: Slots(DATA_DISKS, disks)},
+        os_disk_gb=0,
         store=False,
         pods=None,
         lacks=frozenset(),

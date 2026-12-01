@@ -26,11 +26,11 @@ class PageOneTest(unittest.TestCase):
     """summary and saved_by, on the parts' results for made-up estates."""
 
     def test_today_is_the_machines_of_the_clusters_plus_the_disks(self) -> None:
-        """The cost today is the Kubernetes total plus DisksResult.today: $730 + $200, and $248 + $24 after."""
+        """The cost today is the Kubernetes total plus DisksResult.today: $830 + $200, and $288 + $24 after."""
         clusters, disks = clusters_of("aks-public"), disks_of("linux-vm")
         figures = summary(clusters, disks)
         self.assertEqual((figures.today, figures.after), (clusters.today + disks.today, clusters.after + disks.after))
-        self.assertEqual((figures.today, figures.after, figures.saving, figures.share), (930, 272, 658, 71))
+        self.assertEqual((figures.today, figures.after, figures.saving, figures.share), (1030, 312, 718, 70))
 
     def test_the_rows_add_up_to_the_saving(self) -> None:
         """Each row the steps count in, then disks: together exactly the saving."""
@@ -55,10 +55,10 @@ class PageOneTest(unittest.TestCase):
         self.assertEqual(
             figures.rows,
             (
-                Row(SHARED_ROW, 438, SHARED_ASSUMPTION),
+                Row(SHARED_ROW, 498, SHARED_ASSUMPTION),
                 Row("cheaper machine types", 0, ""),
                 Row(bare_pods.ROW, 0, bare_pods.ASSUMPTION),
-                Row(fewer_copies.ROW, 73, fewer_copies.ASSUMPTION),
+                Row(fewer_copies.ROW, 83, fewer_copies.ASSUMPTION),
                 Row(spot.ROW, 117, spot.ASSUMPTION),
                 Row(DISKS_ROW, 176, ""),
             ),
@@ -164,6 +164,15 @@ class NotInTheSavingTest(unittest.TestCase):
             "2 machines not priced: only Linux machines are priced; 3 GPU machines left as they are",
         )
 
+    def test_what_the_machines_costs_leave_out_is_named(self) -> None:
+        """Each reason, after the machines with no price."""
+        cluster = clusters_of("aks-public").clusters[0]
+        notes = ("machine disks not known for 1 machine", "machine disks not priced: no list price for P10 LRS in here")
+        self.assertEqual(
+            cluster_issues(replace(cluster, gpu_machines=1, cost_notes=notes)),
+            f"1 GPU machine left as it is; {notes[0]}; {notes[1]}",
+        )
+
     def test_nodes_that_are_not_machines_are_counted_with_why(self) -> None:
         """One node is named in the singular, and three in the plural."""
         cluster = clusters_of("aks-public").clusters[0]
@@ -181,10 +190,14 @@ class NotInTheSavingTest(unittest.TestCase):
         self.assertEqual(cluster_issues(two), f"cheaper machine types not counted: {capacity}; {listed}")
 
     def test_unread_autoscalers_and_machines_with_no_spot_price_are_named_with_why(self) -> None:
-        """Fewer copies weren't counted, as no autoscaler could be read, and apps' 3 machines have no spot price."""
+        """Fewer copies weren't counted, as no autoscaler could be read, and apps' 3 machines have no spot price.
+
+        The machines' disks couldn't be read either, so the row gives three reasons.
+        """
         cluster = clusters_of("aks-quiet-hours-not-counted").clusters[0]
         self.assertEqual(
             cluster_issues(cluster),
+            "machine disks not readable: access denied; "
             "fewer copies at quiet times not counted: cannot list horizontalpodautoscalers.autoscaling: "
             f"{ACCESS_DENIED}; 3 machines not on spot at quiet times: no spot price for Standard_D4s_v5 in westeurope",
         )

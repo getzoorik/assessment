@@ -1,0 +1,57 @@
+"""What a machine costs besides its price: its own disk, which goes when the machine goes.
+
+Each cloud reads it its own way. A removal counts what is known to go, and a new machine the most it can cost, so both
+can only understate. What exists and has no price here is uncounted, and no step leaves a cluster with more of it.
+"""
+
+from dataclasses import dataclass, replace
+from typing import Mapping, Optional, Protocol, Sequence, Tuple
+
+from zoorik.kubernetes.catalogue import MachineType
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
+
+# What a machine has uncounted when the run doesn't know its disk.
+UNKNOWN_DISK = (1, 0)
+
+
+@dataclass(frozen=True)
+class Extra:
+    """What one machine costs besides its price: its own disk a month, and what of its costs has no price here."""
+
+    disk: float = 0.0
+    uncounted: Tuple[int, int] = (0, 0)
+
+
+class Extras(Protocol):
+    """What the machines of one cluster cost besides their price."""
+
+    @property
+    def notes(self) -> Tuple[str, ...]:
+        """Name what couldn't be read, each once."""
+
+    def machine(self, machine: Machine) -> Extra:
+        """Give what goes when a machine goes, as far as the run knows it."""
+
+    def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
+        """Give what a new machine of a type would cost in a pool at most; None when the run can't tell."""
+
+
+class ExtraReader(Protocol):
+    """Reads what a cloud's machines cost besides their price."""
+
+    def read(
+        self, cluster: ClusterId, source: ClusterRead, state: ClusterState, types: Mapping[str, MachineType]
+    ) -> Extras:
+        """Read it for one cluster, whose region has types; what can't be read is in its notes, and raises nothing."""
+
+
+def dearest(each: Sequence[Optional[Extra]]) -> Optional[Extra]:
+    """Give the most a new machine costs in any of a part's pools; None when one of them doesn't tell.
+
+    It has uncounted what it has in each of them: it can be a machine of the pool that has the least.
+    """
+    known = [extra for extra in each if extra is not None]
+    if not known or len(known) < len(each):
+        return None
+    disks, vcpus = zip(*(extra.uncounted for extra in known))
+    return replace(max(known, key=lambda extra: extra.disk), uncounted=(min(disks), min(vcpus)))
