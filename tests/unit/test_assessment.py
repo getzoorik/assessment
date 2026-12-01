@@ -293,7 +293,7 @@ class AssessTest(unittest.TestCase):
         """Pods tied to their pools: seven of 0.5 cores on a2 (8 cores, $219), four of 1.1 on b1 (8 cores, $365).
 
         a1 (4 cores, $73) is empty. Spare machines packs a's 3.5 cores on a1, so a2 goes: $657 to $438. In one big pool
-        a2 comes back for what a1 doesn't hold of all 7.9 cores, and b1 goes: $292.
+        a2 comes back and holds all 7.9 cores, so a1 and b1 go: $219.
         """
         hourly = {"A1": 0.1, "A2": 0.3, "B1": 0.5}
         cores = {"A1": 4, "A2": 8, "B1": 8}
@@ -314,7 +314,7 @@ class AssessTest(unittest.TestCase):
             listed[(AZURE, REGION, name, Capacity.SPOT, System.LINUX)] = f"no spot price for {name} in westeurope"
         result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, Planned({}, ()), Costs())
         figures = [(each.name, each.before, each.after) for each in result.steps if each.saving]
-        self.assertEqual(figures, [("Spare machines", 657, 438), ("One big pool", 438, 292)])
+        self.assertEqual(figures, [("Spare machines", 657, 438), ("One big pool", 438, 219)])
 
     def test_each_machines_own_disk_goes_with_it_and_what_could_not_be_read_is_named(self) -> None:
         """Two machines at $0.20 with a P10 of $21.68, a pod of 1 core on each: 2 x 167.68 = $335 to $168.

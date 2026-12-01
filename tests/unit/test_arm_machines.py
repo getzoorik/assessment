@@ -36,7 +36,7 @@ from zoorik.kubernetes.catalogue import AZURE_DISK, NODE, PREMIUM, PROVISIONED_N
 from zoorik.kubernetes.manual import fleet_rows
 from zoorik.kubernetes.model import ONE_POOL, ClusterState, Machine, Pod, Rate
 from zoorik.kubernetes.one_pool import read_labels
-from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL
+from zoorik.kubernetes.placement import ARCH_LABEL, HONOR, HOSTNAME, IGNORE, OS_LABEL
 from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.arm_machines import ARM, ArmMachines, arm_plans, less_room, unread_arm
 from zoorik.kubernetes.steps.cheaper_types import Candidate, CheaperTypes, Planned
@@ -457,6 +457,18 @@ class GatheredTest(unittest.TestCase):
         today = state([pool()], [*machines_of(2), other], pods)
         self.assertEqual(self.kept(today), ["m0", "m1", "u1"])
         self.assertEqual(self.kept(replace(today, machines=today.machines[:2])), ["m0"])
+
+    def test_the_new_machines_count_where_they_spread(self) -> None:
+        """With both on m0 and none on the new machine the skew is 2, over 1, when a spread counts every machine.
+
+        One that counts only those it may run on, the amd64 ones, has no skew.
+        """
+        web = LabelSelector({"app": "web"}, ())
+        for policy, kept in ((IGNORE, ["m0", "m1"]), (HONOR, ["m0"])):
+            with self.subTest(policy):
+                spread = (SpreadConstraint(1, HOSTNAME, DO_NOT_SCHEDULE, web, None, policy, None, ()),)
+                pods = self.pods(labels={"app": "web"}, spread=spread)
+                self.assertEqual(self.kept(state([pool()], machines_of(2), pods)), kept)
 
     def test_step_4_leaves_a_pod_that_fits_no_new_machine_where_it_is(self) -> None:
         """Two machines of 8 cores, a pod of 3 and three of 1 on each: those of 3, too large for it, keep both."""

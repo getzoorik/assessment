@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any, Dict, FrozenSet, List, Mapping, Sequence, Tuple
 from unittest import mock
 
-from tests.unit.fleet import APPS, GIB, TYPE, api_pod, disk, machine, placed, pool, state, taint
+from tests.unit.fleet import APPS, GIB, TYPE, api_pod, disk, local_volume, machine, placed, pool, state, taint
 from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import (
     AffinityTerm,
@@ -154,13 +154,17 @@ class WorkedFigureTest(unittest.TestCase):
         )
 
     def test_a_second_search_names_its_machines_apart(self) -> None:
-        """The machines of a first search stay under their names, and a second one's are numbered after them."""
+        """The machines of earlier searches stay under their names, and a search's are numbered after all of them."""
         before = state([pool()], on_b(2), one_each(2))
         first = cheaper(before, [offer(TYPE_A, 0.2, 4)]).apply(before)
         second = cheaper(before, [offer(TYPE_C, 0.15, 4)]).apply(first)
         self.assertEqual([each.name for each in first.machines], [f"new/1/a.xlarge/zone-1/1/{n}" for n in (1, 2)])
         self.assertEqual([each.name for each in second.machines], [f"new/2/c.xlarge/zone-1/1/{n}" for n in (1, 2)])
         self.assertEqual(second.pools, (pool(), ONE_POOL))
+        machines = (first.machines[0], second.machines[1])
+        pods = tuple(replace(pod, node=each.name) for pod, each in zip(second.pods, machines))
+        third = cheaper(before, [offer("d.xlarge", 0.1, 4)]).apply(replace(second, machines=machines, pods=pods))
+        self.assertEqual([each.name for each in third.machines], [f"new/3/d.xlarge/zone-1/1/{n}" for n in (1, 2)])
 
     def test_a_part_with_no_cheaper_type_stays_as_it_is(self) -> None:
         """An offer at the same price saves nothing, and no pool is added for it."""
@@ -274,6 +278,15 @@ class MisfitTest(unittest.TestCase):
         after = moved_to(before, *offers)
         self.assertEqual((month(before), month(after)), (438, 256))
         self.assertEqual(on_types(after), {"p0": TYPE_C, "p1": TYPE_A})
+
+    def test_a_pod_that_allows_one_type_is_asked_about_each(self) -> None:
+        """P0 allows a.xlarge and b.xlarge: c.xlarge, in the same zones, takes it no more for that: $219 to $146."""
+        either = (NodeSelectorTerm((Requirement(TYPE_LABEL, "In", (TYPE_A, TYPE_B)),), ()),)
+        before = state([pool()], on_b(1), one_each(1, node_affinity=either))
+        first, second = offer(TYPE_A, 0.2, 4), offer(TYPE_C, 0.15, 4)
+        for offers in ((first, second), (second, first)):
+            with self.subTest([each.machine_type for each in offers]):
+                self.assertEqual(month(moved_to(before, *offers)), 146)
 
     def test_a_pod_that_asks_for_what_comes_with_its_type_stays_on_it(self) -> None:
         """P1 asks for 1 GiB of hugepages, which no new machine gives: $657 to 2 x 146 + 219 = $511."""
@@ -468,33 +481,85 @@ class UnsureLabelTest(unittest.TestCase):
         self.assertEqual([each.name for each in after.machines], ["m1"])
         self.assertEqual({pod.node for pod in after.pods}, {"m1"})
 
-    def test_each_zone_has_the_labels_its_machines_share(self) -> None:
-        """A label of one value is the zone's; names, the type's labels and what only some machines carry are not.
+    def test_a_pod_joins_no_rack_when_one_it_keeps_off_is_on_a_machine_whose_rack_is_not_known(self) -> None:
+        """V is on a new machine, which may be on rack 1, and w keeps off v's rack: from m3, on none, it can't join u.
 
-        A pool's name that only some of the part's machines carry is unsure in every zone. The architecture is the new
+        U stays on m1, on rack 1. Without the term w goes there, $438 to 146 + 36.5 = $183; with it m3 stays, $329.
+        """
+        away = AffinityTerm(LabelSelector({"app": "v"}, ()), (), None, "example.test/rack", (), ())
+        for terms, expected in (((away,), 329), ((), 183)):
+            with self.subTest(terms):
+                pods = [
+                    placed(api_pod("u", 1000, controller=None), "m1", stays=NO_CONTROLLER),
+                    placed(api_pod("v", 3500, labels={"app": "v"}), "m2"),
+                    placed(api_pod("w", 2000, anti_affinity=terms), "m3"),
+                ]
+                racks = {"m1": {"example.test/rack": "1"}, "m2": {"example.test/rack": "2"}, "m3": {}}
+                machines = [machine(name, labels=labels) for name, labels in racks.items()]
+                machines[2] = replace(machines[2], allocatable={"cpu": 3000, "memory": 16 * GIB, "pods": 110})
+                before = one_pool(state([pool()], machines, pods), {})
+                after = OneBigPool([]).apply(cheaper(before, [offer("S", 0.05, 4)]).apply(before))
+                self.assertEqual((month(before), month(after)), (438, expected))
+
+    def test_a_new_machine_has_the_labels_all_of_its_part_carry_and_its_zones(self) -> None:
+        """It is unsure of the others: a hand-set label, a pool's, a rack, a type's that its machines or pods name.
+
+        A label of the platform's topology is the zone's when it tells a zone or a region. The architecture is the new
         machines' own, by both labels.
         """
         type_key, pool_key = "karpenter.k8s.aws/instance-family", "karpenter.sh/nodepool"
-        own = {TYPE_LABEL: TYPE, type_key: "m5", "kubernetes.azure.com/sku-cpu": "4"}
+        disks, layer = "topology.disk.csi.azure.com/zone", "topology.k8s.aws/network-node-layer-1"
+        own = {TYPE_LABEL: TYPE, type_key: "m5", "env": "test"}
         machines = [
-            machine("m1", "zone-1", labels={**own, "team": "shop", "rack": "1", pool_key: "a"}),
-            machine("m2", "zone-1", labels={**own, "team": "shop", "rack": "2", pool_key: "a"}),
-            machine("m3", "zone-2", labels={"team": "pay", "ssd": "yes"}),
+            machine("m1", "zone-1", labels={**own, "team": "shop", "rack": "1", pool_key: "a", disks: "eastus-1"}),
+            machine("m2", "zone-1", labels={**own, "team": "shop", "rack": "2", pool_key: "a", disks: "eastus-1"}),
+            machine("m3", "zone-2", labels={"env": "test", "ssd": "yes", disks: "eastus-2", layer: "nn-1"}),
         ]
-        shared = {"kubernetes.io/os": "linux", ARCH_LABEL: "arm64", "beta.kubernetes.io/arch": "arm64"}
+        shared = {"kubernetes.io/os": "linux", ARCH_LABEL: "arm64", "beta.kubernetes.io/arch": "arm64", "env": "test"}
+        reads = frozenset({"karpenter.k8s.aws/instance-size", TYPE_LABEL, "kubernetes.azure.com/accelerator"})
+        unsure = frozenset({"team", "rack", "ssd", layer, pool_key, type_key, "karpenter.k8s.aws/instance-size"})
         self.assertEqual(
-            zones_of(machines, frozenset({type_key, TYPE_LABEL, "kubernetes.azure.com/accelerator"}), "arm64"),
+            zones_of(machines, reads, "arm64"),
             (
-                Zone(
-                    "zone-1", {**shared, ZONE_LABEL: "zone-1", "team": "shop"}, frozenset({"rack", pool_key, type_key})
-                ),
-                Zone(
-                    "zone-2",
-                    {**shared, ZONE_LABEL: "zone-2", "team": "pay", "ssd": "yes"},
-                    frozenset({pool_key, type_key}),
-                ),
+                Zone("zone-1", {**shared, ZONE_LABEL: "zone-1", disks: "eastus-1"}, unsure),
+                Zone("zone-2", {**shared, ZONE_LABEL: "zone-2", disks: "eastus-2"}, unsure),
             ),
         )
+
+    def test_a_label_set_by_hand_on_the_one_machine_of_a_zone_is_no_new_machines(self) -> None:
+        """One pool in two zones; only m0 carries the label that p0 asks for, so p0 and m0 stay: 219 + 146 = $365.
+
+        Without the rule two new machines, at 2 x 146 = $292, hold the pods, and p0's runs where the label isn't.
+        """
+        machines = on_b(2)
+        machines[0] = replace(machines[0], labels={**machines[0].labels, "disktype": "ssd"})
+        machines[1] = replace(machines[1], zone="zone-2", labels={**machines[1].labels, ZONE_LABEL: "zone-2"})
+        pods = one_each(2)
+        pods[0] = with_rules(pods[0], node_selector={"disktype": "ssd"})
+        after = moved_to(state([pool()], machines, pods), offer(TYPE_A, 0.2, 4, zones=("zone-1", "zone-2")))
+        self.assertEqual(month(after), 365)
+        self.assertEqual(on_types(after), {"p0": TYPE_B, "p1": TYPE_A})
+
+    def test_a_label_that_holds_a_machines_name_is_not_another_machines(self) -> None:
+        """Each machine is the only one of its zone, and a local volume driver's label holds its name.
+
+        p0 stays with its volume on m0, at $219, and p1 goes to a new machine in zone 1: 219 + 146 = $365. Two new
+        ones, at 2 x 146 = $292, hold the pods once p0 has no volume.
+        """
+        key = "topology.example.test/node"
+        names = {"m0": "zone-1", "m1": "zone-2"}
+        machines = [
+            machine(name, zone, labels={key: name}, hourly=0.3, machine_type=TYPE_B) for name, zone in names.items()
+        ]
+        pods = one_each(2)
+        pods[0] = replace(pods[0], volumes=(replace(local_volume("data", "m0", key), driver=None),))
+        in_zone_1 = offer(TYPE_A, 0.2, 4)
+        self.assertEqual(month(moved_to(state([pool()], machines, pods), in_zone_1)), 365)
+        pods[0] = replace(pods[0], volumes=())
+        self.assertEqual(month(moved_to(state([pool()], machines, pods), in_zone_1)), 292)
+        [zone] = zones_of(machines[:1], frozenset(), "amd64")
+        self.assertNotIn(key, zone.labels)
+        self.assertEqual(zone.unsure, frozenset({key}))
 
 
 class ZoneTest(unittest.TestCase):
@@ -523,6 +588,17 @@ class ZoneTest(unittest.TestCase):
         before = state([pool()], machines, pods)
         found = [month(moved_to(before, offer(TYPE_A, 0.2, 4, zones=each))) for each in (zones[:1], zones)]
         self.assertEqual((month(before), found), (657, [657, 438]))
+
+    def test_a_pod_that_must_spread_over_no_zones_takes_a_type_of_one(self) -> None:
+        """The same three copies, spread over machines or over zones where that can be: one a.xlarge, $146."""
+        zones = ("zone-1", "zone-2", "zone-3")
+        machines = [machine(f"m{n}", zone, hourly=0.3, machine_type=TYPE_B) for n, zone in enumerate(zones)]
+        soft = replace(spread_over(ZONE_LABEL), when_unsatisfiable="ScheduleAnyway")
+        for constraint in (spread_over(HOSTNAME), soft):
+            with self.subTest(constraint):
+                pods = one_each(3, 1000, labels={"app": "web"}, spread=(constraint,))
+                before = state([pool()], machines, pods)
+                self.assertEqual((month(before), month(moved_to(before, offer(TYPE_A, 0.2, 4)))), (657, 146))
 
     def test_no_machine_is_made_in_a_zone_no_pod_may_run_in(self) -> None:
         """Two of web, spread over zones, have disks of zone 1, so zone 2 isn't one in their spread: one new machine.
@@ -730,6 +806,23 @@ class MixTest(unittest.TestCase):
         first = f"new/1/{TYPE}/zone-1/1"
         self.assertEqual(homes, [["m0", "m1", "m2"], [f"{first}/2", f"{first}/3"]])
 
+    def test_a_mix_keeps_the_spread_of_the_pods_an_earlier_step_moved(self) -> None:
+        """Web, spread over machines, has w0 and w1 on m0 at $0.05, beside p0, and w2 on m1 at $0.30, beside p1.
+
+        Two machines of 3 cores at $0.12, 2 x 87.6, for p1 (3 cores) and w2 make $256 into 36.5 + 175.2 = $212. One of
+        them has none of web, so w0 and w1 couldn't both be started on m0: they are there today, or it stays $256.
+        """
+        web: Dict[str, Any] = {"labels": {"app": "web"}, "spread": (spread_over(HOSTNAME),)}
+        machines = [machine("m0", hourly=0.05, machine_type="small"), *on_b(2)[1:]]
+        others = [placed(api_pod("p0", 2000), "m0"), placed(api_pod("p1", 3000), "m1")]
+        for node, expected in (("m0", 212), ("gone", 256)):
+            with self.subTest(node):
+                pods = [placed(api_pod(f"w{n}", 1000, **web), f"m{n // 2}") for n in range(3)]
+                pods[:2] = [with_rules(pod, node=node) for pod in pods[:2]]
+                before = state([pool()], machines, [*others, *pods])
+                after = cheaper(before, [offer("x", 0.12, 3)]).apply(before)
+                self.assertEqual((month(before), month(after)), (256, expected))
+
     def test_a_pod_that_finds_no_machine_keeps_the_one_it_has(self) -> None:
         """V needs to be on h's rack, and no new machine has one: v keeps m2, w joins it there, and m3 goes: $292.
 
@@ -829,6 +922,7 @@ class CoverTest(unittest.TestCase):
         }
         found = {name: covers(replace(other, **change), other) for name, (change, _) in changes.items()}
         self.assertEqual(found, {name: expected for name, (_, expected) in changes.items()})
+        self.assertFalse(covers(other, replace(other, zones={**other.zones, "zone-2": frozenset()})))
 
     def test_an_offer_covers_none_that_has_less_uncounted(self) -> None:
         """One that has more of a disk or of vCPUs the run can't price may not be taken where the other one may."""
@@ -925,12 +1019,32 @@ class SystemTest(unittest.TestCase):
         after = moved_to(before, offer("Standard_D4as_v5", 0.1, 4, zones=("zone-2",)))
         self.assertEqual([(each.zone, each.system) for each in after.machines], [("zone-2", True)])
 
+    def test_a_type_offered_only_where_the_part_has_no_priced_machine_is_not_searched(self) -> None:
+        """Zone 2 has one machine, with no price; an empty System machine in zone 1 stays, at $146."""
+        before = state([pool()], [machine("m1", system=True), machine("m2", "zone-2", hourly=None)], [])
+        after = moved_to(before, offer("Standard_D4as_v5", 0.1, 4, zones=("zone-2",)))
+        self.assertEqual((month(after), types_of(after)), (146, [TYPE, TYPE]))
+
     def test_a_kept_system_machine_is_enough(self) -> None:
         """M0, System, keeps its pod that stays and takes the other: $146 and no machine is added."""
         stays = placed(api_pod("stays", 500, controller=None), "m0", stays=NO_CONTROLLER)
         machines = [machine("m0", system=True), machine("m1")]
         before = state([pool()], machines, [stays, placed(api_pod("p", 500), "m1")])
         self.assertEqual(types_of(moved_to(before, offer("Standard_D4as_v5", 0.1, 4))), [TYPE])
+
+    def test_the_kept_system_machine_is_one_of_those_a_spread_counts(self) -> None:
+        """Web's four pods of 0.9 cores, spread over machines, are on m0, System, and on m1, with a pod that stays.
+
+        M1 has the room for all four, but the System machine of 1 core that the cluster keeps then has none of them. So
+        it has one, and one more new machine another: $292 to 146 + 2 x 36.5 = $219, where 146 + 36.5 is $183.
+        """
+        web: Dict[str, Any] = {"labels": {"app": "web"}, "spread": (spread_over(HOSTNAME),)}
+        stays = placed(api_pod("stays", 100, controller=None), "m1", stays=NO_CONTROLLER)
+        pods = [placed(api_pod(f"w{n}", 900, **web), f"m{n % 2}") for n in range(4)]
+        before = state([pool()], [machine("m0", system=True), machine("m1")], [*pods, stays])
+        after = moved_to(before, offer("small", 0.05, 1))
+        self.assertEqual((month(before), month(after)), (292, 219))
+        self.assertEqual(types_of(after), [TYPE, "small", "small"])
 
     def test_new_spot_machines_are_not_system_machines(self) -> None:
         """A System pool can't run spot, so the regular System machine outside the part stays the one kept."""
@@ -986,6 +1100,35 @@ class OverheadTest(unittest.TestCase):
         plain = offer("T", 0.1, 4)
         stored = replace(plain, allocatable={**plain.allocatable, "ephemeral-storage": 50 * GIB})
         self.assertEqual([month(moved_to(before, each)) for each in (plain, stored)], [146, 73])
+
+    def test_a_rule_that_counts_a_daemonsets_pod_counts_it_on_a_new_machine(self) -> None:
+        """P0 needs the agent beside it, or keeps off it: the agent surely runs on a new machine, or it may.
+
+        Where it surely does, p0 goes to one beside it, $438 to $292. Where it selects the type of m0 and m1, or m1 has
+        none, p0 stays, 219 + 146 = $365. So does a p0 that keeps off an agent that m1 alone runs.
+        """
+        near = AffinityTerm(LabelSelector({"app": "agent"}, ()), (), None, HOSTNAME, (), ())
+        everywhere: Mapping[str, str] = {}
+        cases: Tuple[Tuple[Dict[str, Any], Mapping[str, str], Sequence[int], int], ...] = (
+            ({"affinity": (near,)}, everywhere, (0, 1), 292),
+            ({"affinity": (near,)}, {TYPE_LABEL: TYPE_B}, (0, 1), 365),
+            ({"affinity": (near,)}, everywhere, (0,), 365),
+            ({"anti_affinity": (near,)}, {"disktype": "ssd"}, (1,), 365),
+        )
+        for rules, selector, nodes, expected in cases:
+            with self.subTest(rules=sorted(rules), nodes=nodes):
+                machines = on_b(2)
+                agents = []
+                for n in nodes:
+                    machines[n] = replace(machines[n], labels={**machines[n].labels, **selector})
+                    by_name = NodeSelectorTerm((), (Requirement("metadata.name", "In", (f"m{n}",)),))
+                    source = api_pod("agent", labels={"app": "agent"}, controller=("DaemonSet", "agent"))
+                    source = replace(source, node_selector=selector, node_affinity=(by_name,))
+                    agents.append(placed(source, f"m{n}"))
+                pods = one_each(2)
+                pods[0] = with_rules(pods[0], **rules)
+                before = state([pool()], machines, [*pods, *agents])
+                self.assertEqual((month(before), month(moved_to(before, offer(TYPE_A, 0.2, 4)))), (438, expected))
 
     def test_a_host_port_the_daemonsets_take_is_taken_on_a_new_machine(self) -> None:
         """P0's host port is the agent's on every new machine, so p0 stays on m0, where no agent runs."""

@@ -2,7 +2,7 @@
 
 import unittest
 from dataclasses import replace
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence, Tuple
 from unittest import mock
 
 from tests.unit.fleet import GIB, TYPE, api_pod, disk, local_volume, machine, peaks, placed, pool, state, taint
@@ -24,7 +24,7 @@ from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONT
 from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, Rate, StepResult, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, BUILD_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month, packed
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.pricing.machines import Capacity
@@ -99,6 +99,71 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual(shares, {("a", 3120, 5696 * MEBIBYTE, 142), ("b", 1560, 13088 * MEBIBYTE, 150)})
 
 
+def large(name: str) -> Machine:
+    """Make a machine of 8 cores at $0.30, $219 a month."""
+    return machine(name, hourly=0.3, machine_type="large", allocatable={"cpu": 8000, "memory": 16 * GIB, "pods": 110})
+
+
+class OrderTest(unittest.TestCase):
+    """The machine that opens first, and the packings again with one that opened as the last to open."""
+
+    @staticmethod
+    def six_machines() -> ClusterState:
+        """Make four machines of 3 cores at $0.13, $94.90, and two large ones, with two pods of 3 cores on each."""
+        three = {"cpu": 3000, "memory": 16 * GIB, "pods": 110}
+        machines = [machine(f"s{n}", hourly=0.13, machine_type="small", allocatable=three) for n in range(4)]
+        machines += [large("l0"), large("l1")]
+        return state([pool()], machines, [placed(api_pod(f"p{n}", 3000), f"l{n % 2}") for n in range(4)])
+
+    def test_room_for_more_than_the_pods_ask_for_is_worth_nothing(self) -> None:
+        """One pod of 2 cores: 4 cores at $146 open before 8 at $219, which cost less a core: $365 to $146."""
+        before = state([pool()], [large("large"), machine("m")], [placed(api_pod("p", 2000), "large")])
+        with mock.patch.object(packed, "WORK", 1):
+            after = SpareMachines().apply(before)
+        self.assertEqual((month(before), month(after)), (365, 146))
+
+    def test_a_machine_goes_that_the_others_can_do_without(self) -> None:
+        """Six pods of 1 core: a small machine (4 cores, $73) and a large one (8 cores, $219), which holds them all.
+
+        The small one has 4/6 of their room, 73 / (4/6) = 109.5, and opens first; with it last, $292 becomes $219.
+        """
+        pods = [placed(api_pod(f"p{n}", 1000), "large" if n else "small") for n in range(6)]
+        before = state([pool()], [large("large"), machine("small", hourly=0.1, machine_type="small")], pods)
+        for work, expected in ((1, 292), (packed.WORK, 219)):
+            with self.subTest(work), mock.patch.object(packed, "WORK", work):
+                after = SpareMachines().apply(before)
+                self.assertEqual((month(before), month(after)), (292, expected))
+
+    def test_the_machines_of_a_type_go_one_by_one(self) -> None:
+        """Four pods of 3 cores on two large machines at $219, and four machines of 3 cores at $0.13, $94.90: $818.
+
+        A large one costs the least a core, 219 / 8, but holds two pods: 2 x 219 = $438. With one of them last it is
+        219 + 2 x 94.9 = $408.80, and with the other last too 4 x 94.9, $380.
+        """
+        before = self.six_machines()
+        after = SpareMachines().apply(before)
+        self.assertEqual((month(before), month(after), names(after)), (818, 380, ["s0", "s1", "s2", "s3"]))
+
+    def test_no_packing_starts_past_the_bound(self) -> None:
+        """Those four pods and six machines: a packing takes 40 x 4 + 4 x 6 = 184 checks of a pod against a machine.
+
+        The first leaves $438, the second 219 + 2 x 94.9 = $408.80 and the third $380: a bound lets the next one start
+        only where those before it have made fewer.
+        """
+        before = self.six_machines()
+        for work, expected in ((1, 438), (184, 438), (185, 409), (368, 409), (369, 380)):
+            with self.subTest(work), mock.patch.object(packed, "WORK", work):
+                self.assertEqual(month(SpareMachines().apply(before)), expected)
+
+    def test_no_machine_goes_for_more_of_a_cost_with_no_price(self) -> None:
+        """Two large machines, $438 and two disks with no price, or four small ones, $380 and four: the large two."""
+        three = {"cpu": 3000, "memory": 16 * GIB, "pods": 110}
+        machines = [machine(f"s{n}", rate=Rate(0.13, uncounted=(1, 0)), allocatable=three) for n in range(4)]
+        machines += [replace(large(name), rate=Rate(0.3, uncounted=(1, 0))) for name in ("l0", "l1")]
+        before = state([pool()], machines, [placed(api_pod(f"p{n}", 3000), f"l{n % 2}") for n in range(4)])
+        self.assertEqual(names(SpareMachines().apply(before)), ["l0", "l1"])
+
+
 class FitAndPinningTest(unittest.TestCase):
     """What keeps a machine: resources a pod needs, attach limits, and pods that stay on their node."""
 
@@ -127,6 +192,21 @@ class FitAndPinningTest(unittest.TestCase):
         self.assertEqual(SpareMachines().apply(today), today)
         unlimited = state([pool()], [replace(each, attach={AZURE_DISK: UNBOUNDED}) for each in machines], pods)
         self.assertEqual(names(SpareMachines().apply(unlimited)), ["m1"])
+
+    def test_a_daemonsets_disks_take_attach_slots(self) -> None:
+        """Both machines have a db with a disk and the DaemonSet's pod with its own: one needs slots for 3 to hold all.
+
+        With 2 slots a machine both stay, at $292; with 3 one goes: $146.
+        """
+        pods = [
+            placed(api_pod(f"{app}-{number}", controller=(kind, app)), f"m{number}", volumes=(disk(f"{app}-{number}"),))
+            for app, kind in (("db", "StatefulSet"), ("cache", "DaemonSet"))
+            for number in (1, 2)
+        ]
+        for slots, expected in ((2, 292), (3, 146)):
+            with self.subTest(slots):
+                machines = [machine(name, attach={AZURE_DISK: slots}) for name in ("m1", "m2")]
+                self.assertEqual(month(SpareMachines().apply(state([pool()], machines, pods))), expected)
 
     def test_a_driver_only_one_machine_has_keeps_it(self) -> None:
         """m1 (2 cores) has the driver of x's volume, m2 (4 cores) doesn't: x (1 core) and y (3) keep both: 2 x $146.
@@ -184,6 +264,61 @@ class SpreadAndAffinityTest(unittest.TestCase):
         self.assertEqual(len({after_machine.zone for after_machine in after.machines}), 2)
         self.assertEqual(len(after.machines), 2)
 
+    def test_a_pools_packing_keeps_the_spread_of_the_pods_another_pools_moved(self) -> None:
+        """Web's w1 is on a1 in zone 1, w2 on b2 in zone 2 and w3 on a3 in zone 3; v, of web too, spreads over nothing.
+
+        V is on b3 in zone 3. A1, b2, and a5 in zone 3 have a pod that stays. The first pool's packing puts w3 on a1:
+        two of web in zone 1, and one in zones 2 and 3. The second's, v on b2, would leave none in zone 3, where a5 is:
+        so $730 becomes 4 x 146 = $584, and not $438.
+        """
+        zones = {"a1": "zone-1", "a3": "zone-3", "a5": "zone-3", "b2": "zone-2", "b3": "zone-3"}
+        pools = {"a": pool(), "b": pool("other")}
+        rules: Dict[str, Any] = {"labels": {"app": "web"}, "spread": (spread(ZONE_LABEL),)}
+        nodes = {"w1": "a1", "w2": "b2", "w3": "a3"}
+        pods = [placed(api_pod(name, **rules), node, pools[node[0]].id) for name, node in nodes.items()]
+        pods.append(placed(api_pod("v", labels=rules["labels"]), "b3", pools["b"].id))
+        pods += [
+            placed(api_pod(f"stays-{node}", controller=None), node, pools[node[0]].id, stays=NO_CONTROLLER)
+            for node in ("a1", "a5", "b2")
+        ]
+        machines = [machine(name, zone, pools[name[0]].id) for name, zone in zones.items()]
+        before = state(list(pools.values()), machines, pods)
+        after = SpareMachines().apply(before)
+        self.assertEqual((month(before), month(after), names(after)), (730, 584, ["a1", "a5", "b2", "b3"]))
+
+    def test_the_skew_of_a_moved_pod_may_grow_up_to_its_maximum(self) -> None:
+        """Web-1 is on m1, in zone 1, and web-2 and web-3 on m2 and m3, in zone 2; web-2 joins web-1.
+
+        When m2 goes, m1 has 2 and m3 1, a skew of 1: within the maximum. When m2 stays it has none, so m1's skew is 2:
+        that breaks web-1's spread, over machines too, and not web-3's, over zones alone: 2 in zone 1 and 1 in zone 2.
+        """
+        both = (spread(ZONE_LABEL), spread(HOSTNAME))
+        rules = {"web-1": both, "web-2": both, "web-3": both[:1]}
+        machines = {"m1": machine("m1"), "m2": machine("m2", "zone-2"), "m3": machine("m3", "zone-2")}
+
+        def webs(source: str, names: Sequence[str], nodes: Sequence[str]) -> ClusterState:
+            """Place the webs, which came from source, on nodes, with the machines of names."""
+            pods = [
+                replace(placed(api_pod(name, labels={"app": "web"}, spread=rules[name]), source or node), node=node)
+                for name, node in zip(rules, nodes)
+            ]
+            return state([pool()], [machines[name] for name in names], pods)
+
+        left = ("m1", "m3")
+        for source, names, kept, expected in (
+            ("gone", left, ("web-1", "web-3"), True),
+            ("gone", tuple(machines), ("web-1",), False),
+            ("gone", tuple(machines), ("web-3",), True),
+            ("gone", tuple(machines), ("web-1", "web-3"), False),
+            ("gone", tuple(machines), (), True),
+            ("", tuple(machines), ("web-1", "web-3"), True),
+        ):
+            with self.subTest(source=source, names=names, kept=kept):
+                before = webs(source, tuple(machines), ("m1", "m2", "m3"))
+                after = webs(source, names, ("m1", "m1", "m3"))
+                since = {pod.key for pod in before.pods if pod.source.name not in kept}
+                self.assertEqual(packed.keeps_spread(before, after, since), expected)
+
     def test_required_affinity_places_a_pod_after_its_target(self) -> None:
         """The larger pod needs the cache's machine, so it is placed after the cache, and lands beside it."""
         near = AffinityTerm(LabelSelector({"app": "cache"}, ()), (), None, HOSTNAME, (), ())
@@ -240,6 +375,45 @@ def zonal(name: str, zone: str) -> PersistentVolume:
     return replace(disk(name), node_affinity=(NodeSelectorTerm((Requirement(ZONE_LABEL, "In", (zone,)),), ()),))
 
 
+class DaemonSetTest(unittest.TestCase):
+    """The pods of DaemonSets, which the rules of the other pods count on the machines they run on."""
+
+    TERM = AffinityTerm(LabelSelector({"app": "agent"}, ()), (), None, HOSTNAME, (), ())
+
+    def agent(self, node: str, **changes: Any) -> Pod:
+        """Place the agent's pod on node."""
+        return placed(api_pod("agent", labels={"app": "agent"}, controller=("DaemonSet", "agent"), **changes), node)
+
+    def test_a_pod_goes_beside_the_daemonsets_pod_that_it_needs(self) -> None:
+        """P needs the agent beside it: from m2, at $146, it goes to m1, at $73, when the agent runs there: $219."""
+        machines = [machine("m1", hourly=0.1), machine("m2")]
+        for nodes, expected in ((("m1", "m2"), 73), (("m2",), 146)):
+            with self.subTest(nodes):
+                pods = [placed(api_pod("p", affinity=(self.TERM,)), "m2"), *map(self.agent, nodes)]
+                before = state([pool()], machines, pods)
+                self.assertEqual((month(before), month(SpareMachines().apply(before))), (219, expected))
+
+    def test_a_daemonsets_pod_keeps_a_pod_off_its_machine(self) -> None:
+        """P keeps off the agent, the agent off p, or p spreads over machines with it: p stays on m2, at $146.
+
+        The agent is on m1, at $73, and m3, which is closed, has none. P on m1 would be $146 + 73, and not 146 + 146.
+        """
+        machines = [machine("m1", hourly=0.1), machine("m2"), machine("m3", open=False)]
+        off_p = replace(self.TERM, label_selector=LabelSelector({"app": "p"}, ()))
+        cases: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {
+            "p keeps off": ({"anti_affinity": (self.TERM,)}, {}),
+            "the agent keeps off": ({}, {"anti_affinity": (off_p,)}),
+            "spread": ({"labels": {"app": "agent"}, "spread": (spread(HOSTNAME, "agent"),)}, {}),
+            "no rule": ({}, {}),
+        }
+        for name, (rules, own) in cases.items():
+            with self.subTest(name):
+                pods = [placed(api_pod("p", **{"labels": {"app": "p"}, **rules}), "m2"), self.agent("m1", **own)]
+                before = state([pool()], machines, pods)
+                expected = 219 if name == "no rule" else 292
+                self.assertEqual((month(before), month(SpareMachines().apply(before))), (365, expected))
+
+
 class StayingTest(unittest.TestCase):
     """A pod that finds no machine keeps its own, and the rest of the pool is packed again."""
 
@@ -286,6 +460,24 @@ class StayingTest(unittest.TestCase):
                 ]
                 after = SpareMachines().apply(state([pool()], [machine(f"m{n}") for n in (1, 2, 3)], pods))
                 self.assertEqual((names(after), month(after), where(after)["v"]), (["m1", "m2"], 292, expected))
+
+    def test_a_staying_pod_is_not_the_one_its_own_affinity_needs(self) -> None:
+        """An earlier step moved x (2.5 cores), a db that keeps beside a db and off guard, beside d (1 core) on m1.
+
+        D goes first and joins guard (3 cores) on m2, so x finds no machine and stays, and d with it: m1 has half a core
+        left and m2 one, and p (1.2) keeps m3 at $438. Were d on m2, p would join x, at $292: nothing starts x there.
+        """
+        near = AffinityTerm(LabelSelector({"app": "db"}, ()), (), None, HOSTNAME, (), ())
+        off = replace(near, label_selector=LabelSelector({"app": "guard"}, ()))
+        x = placed(api_pod("x", 2500, labels={"app": "db"}, affinity=(near,), anti_affinity=(off,)), "gone")
+        pods = [
+            replace(x, node="m1"),
+            placed(api_pod("d", 1000, labels={"app": "db"}), "m1"),
+            placed(api_pod("guard", 3000, controller=None, labels={"app": "guard"}), "m2", stays=NO_CONTROLLER),
+            placed(api_pod("p", 1200), "m3"),
+        ]
+        after = SpareMachines().apply(state([pool()], [machine(f"m{n}") for n in (1, 2, 3)], pods))
+        self.assertEqual((month(after), where(after)), (438, {"x": "m1", "d": "m1", "guard": "m2", "p": "m3"}))
 
     def test_a_machine_the_last_pass_leaves_with_no_pod_goes(self) -> None:
         """Two of web's pods stay on m1 (zone 1), one on m2 (zone 2), which is full: $584 for the four machines.
@@ -651,7 +843,7 @@ class BlockedMoveTest(unittest.TestCase):
                 self.assertEqual((month(before), month(big_pool(before))), (219, expected))
 
     def test_a_pod_that_selects_a_type_label_moves_only_to_that_type(self) -> None:
-        """q-1 selects D: it moves to r's D machine at $0.15, not to p's E at $0.10, and q's machine goes."""
+        """q-1 selects D, so r's D machine at $0.15 holds all three, $110, and not p's E at $0.10, $73."""
         r = pool("r")
         other = "Standard_E4s_v5"
         p1 = machine("p1", pool=CHEAP.id, labels={TYPE_LABEL: other}, hourly=0.1, machine_type=other)
@@ -660,8 +852,8 @@ class BlockedMoveTest(unittest.TestCase):
         pods = [on("p-1", p1, {}), on("q-1", q1, {"node_selector": {TYPE_LABEL: TYPE}}), on("r-1", r1, {})]
         before = state([CHEAP, DEAR, r], [p1, q1, r1], pods)
         after = big_pool(before)
-        self.assertEqual((month(before), month(after)), (329, 110 + 73))
-        self.assertEqual(where(after), {"p-1": "p1", "q-1": "r1", "r-1": "p1"})
+        self.assertEqual((month(before), month(after)), (329, 110))
+        self.assertEqual(where(after), {"p-1": "r1", "q-1": "r1", "r-1": "r1"})
 
 
 class StepThatAddsMachines:

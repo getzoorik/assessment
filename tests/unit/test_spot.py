@@ -11,7 +11,7 @@ from zoorik.kubectl.objects import AffinityTerm, LabelSelector, NodeSelectorTerm
 from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.collect import DEVICE_CLAIM, LOCAL_VOLUME, NO_CONTROLLER, NODE_GROUP, VOLUME_UNKNOWN
 from zoorik.kubernetes.model import ClusterState, Machine, Phase, Pod, Rate, Workload
-from zoorik.kubernetes.placement import HOSTNAME, empty_room, overheads
+from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL, empty_room, overheads
 from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.gp3_disks import Gp3Disks
@@ -267,6 +267,14 @@ class PodsTest(unittest.TestCase):
         self.assertTrue(self.moves_past(local))
         self.assertFalse(self.moves_past(on("m01", NO_CONTROLLER)))
 
+    def test_a_local_volume_bound_by_its_drivers_own_label_keeps_its_machine(self) -> None:
+        """The label holds the machine's name, so the spot machine in its place has another value; a zone's stays."""
+        key = "topology.example.test/node"
+        pod = replace(on("m01"), volumes=(local_volume("data", "m01", key),))
+        named = [machine(name, labels={key: name}, rate=RATE) for name in ("m01", "m02")]
+        self.assertEqual(moved(state([pool()], named, [pod])), ["m02"])
+        self.assertFalse(self.moves_past(replace(pod, volumes=(local_volume("data", "zone-1", ZONE_LABEL),))))
+
     def test_a_pod_that_no_pod_meets_the_affinity_of_keeps_its_machine(self) -> None:
         """Nothing would put it on the machine in its machine's place, unless what it wants to join is there too."""
         term = AffinityTerm(LabelSelector({"app": "cache"}, ()), (), None, HOSTNAME, (), ())
@@ -275,12 +283,18 @@ class PodsTest(unittest.TestCase):
         self.assertFalse(self.moves_past(on("m01", affinity=(term,), labels={"app": "cache"})))
         cache = placed(api_pod("cache", labels={"app": "cache"}), "m01")
         self.assertEqual(moved(replace(fleet(2), pods=(pod, cache))), ["m01"])
+        itself = on("m01", affinity=(term,), labels={"app": "cache"})
+        self.assertEqual(moved(replace(fleet(2), pods=(itself, replace(cache, node="m02")))), ["m02"])
+        self.assertEqual(moved(replace(fleet(2), pods=(itself, cache))), ["m01"])
         self.assertEqual(moved(replace(fleet(2), pods=(pod, replace(cache, node="m02")))), ["m02"])
         by_zone = replace(term, topology_key="topology.kubernetes.io/zone")
         zoned = (on("m01", affinity=(by_zone, term)), replace(cache, node="m02"))
         self.assertEqual(moved(replace(fleet(2), pods=zoned)), ["m02"])
         zoned = (on("m01", affinity=(by_zone,)), replace(cache, node="m02"))
         self.assertEqual(moved(replace(fleet(2), pods=zoned)), ["m01"])
+        agent = replace(cache, workload=Workload("DaemonSet", "shop", "cache"))
+        self.assertEqual(moved(replace(fleet(2), pods=(pod, agent))), ["m01"])
+        self.assertEqual(moved(replace(fleet(2), pods=(pod, replace(agent, node="m02")))), ["m02"])
 
     def test_a_pod_that_comes_at_quiet_times_keeps_the_machine_too(self) -> None:
         """The pod is on m02 in the busy hours and on m01 at quiet times, which run 84 hours each on both machines."""

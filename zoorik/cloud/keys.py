@@ -19,8 +19,8 @@ PLATFORM_DOMAINS = (
     "amd.com",
     "intel.com",
 )
-# So is one of a CSI driver's own topology keys, such as topology.example.test/zone.
-TOPOLOGY_DOMAINS = "topology."
+# So is one of a machine's topology, a CSI driver's own among them, such as topology.example.test/zone.
+TOPOLOGY_DOMAINS = ("topology.", "failure-domain.beta.kubernetes.io")
 # The platform's labels that only name the pool a machine is in.
 POOL_LABELS = frozenset(
     {

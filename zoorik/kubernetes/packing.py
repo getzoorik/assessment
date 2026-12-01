@@ -16,6 +16,7 @@ from zoorik.kubernetes.model import Machine, Pod, Resources
 from zoorik.kubernetes.placement import (
     HOSTNAME,
     Board,
+    Daemons,
     Mark,
     Overhead,
     Placed,
@@ -30,6 +31,8 @@ from zoorik.kubernetes.placement import (
 
 # The most rounds one packing runs; one that needs more isn't applied.
 ROUNDS = 100
+# What placing a pod on a packing's board costs, in checks of a pod against a machine.
+PLACING = 40
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,7 @@ class Job:
     # The cluster's other machines, which stay as they are and count in spread.
     others: Tuple[Machine, ...]
     overheads: Mapping[str, Overhead]
+    daemons: Daemons
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,8 @@ class Packing:
 
     machines: Tuple[Machine, ...]
     where: Mapping[str, str]
+    # The pods it placed; the others stay on their machines.
+    placed: FrozenSet[str]
     rounds: int
 
 
@@ -68,9 +74,12 @@ def largest_share(request: Resources, room: Resources) -> float:
 
 def limited(pod: Pod) -> bool:
     """Tell whether other pods limit where the pod may go: by its anti-affinity, or by a spread it must keep."""
-    return bool(pod.source.anti_affinity) or any(
-        constraint.when_unsatisfiable == DO_NOT_SCHEDULE for constraint in pod.source.spread
-    )
+    return bool(pod.source.anti_affinity) or spreads(pod)
+
+
+def spreads(pod: Pod) -> bool:
+    """Tell whether the pod must keep a spread."""
+    return any(constraint.when_unsatisfiable == DO_NOT_SCHEDULE for constraint in pod.source.spread)
 
 
 def by_mark(pods: Sequence[Pod]) -> Dict[Mark, List[Pod]]:
@@ -157,9 +166,16 @@ def pack(job: Job) -> Optional[Packing]:
         attempt = Round(job, pods, stuck)
         found = attempt.run()
         if not found:
-            return Packing(attempt.machines(), attempt.where, rounds)
+            placed = frozenset(pod.key for pod in pods) - {pod.key for pod in stuck}
+            return Packing(attempt.machines(), attempt.where, placed, rounds)
         stuck += found
     return None
+
+
+def checks(job: Job, packing: Optional[Packing], machines: int) -> int:
+    """Count the checks of a pod against a machine that packing a job took, with so many machines to pack onto."""
+    rounds = ROUNDS if packing is None else packing.rounds
+    return rounds * (PLACING * (len(job.pods) + len(job.fixed)) + len(job.pods) * machines)
 
 
 class Round:
@@ -200,7 +216,10 @@ class Round:
 
     def _board(self, machines: Sequence[Machine], waiting: AbstractSet[str]) -> Board:
         """Make a pass's board over machines and the cluster's others, with the pods that stay placed."""
-        board = Board((*self._job.others, *machines), self._job.overheads, waiting)
+        job = self._job
+        board = Board((*job.others, *machines), job.overheads, waiting)
+        for machine in (*job.others, *machines, *job.candidates, *job.templates):
+            board.start(machine, job.daemons)
         for machine in self._opened:
             board.open(machine)
         for placed in self._fixed:
@@ -221,6 +240,7 @@ class Round:
                 return False
             self._opened.append(machine)
             board.add(machine)
+            board.start(machine, self._job.daemons)
             board.open(machine)
         board.place(pod, machine)
         return True
@@ -234,12 +254,13 @@ def companions(board: Board, fixed: Sequence[Placed], pods: Sequence[Pod], homes
     """
     found: Dict[str, Pod] = {}
     marked = by_mark(sorted(pods, key=lambda pod: pod.key))
-    for placed in fixed:
+    for placed in (each for each in fixed if each.pod.source.affinity):
         source, labels = placed.pod.source, placed.machine.labels
         unsure = selects_namespaces_by_label(source)
         terms = tuple(term_of(item, source) for item in source.affinity)
+        met = board.affinity(source, placed.machine).pairs
         for key in sorted({term.key for term in terms} & labels.keys()):
-            if unsure or (key, labels[key]) not in board.met(terms):
+            if unsure or (key, labels[key]) not in met:
                 beside = [
                     pod
                     for pod in marked.get(mark_of(terms[0].selector), ())

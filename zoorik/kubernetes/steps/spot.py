@@ -15,7 +15,7 @@ from zoorik.kubectl.objects import DO_NOT_SCHEDULE
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.collect import NO_CONTROLLER
 from zoorik.kubernetes.model import JOBS_POOL, ClusterState, Machine, Pod
-from zoorik.kubernetes.placement import HOSTNAME, Board, node_selected, term_of
+from zoorik.kubernetes.placement import board_of, name_labels, node_selected, volumes_reach
 from zoorik.kubernetes.steps import everywhere
 from zoorik.pricing.machines import Capacity
 from zoorik.savings import DIRECT
@@ -24,8 +24,6 @@ ROW = "spot"
 ASSUMPTION = "20% of the machines, rounded up, run on spot: the ones where it saves the most"
 # One machine in so many runs on spot.
 SPOT_PART = 5
-# What a pod's node selection finds on the spot machine in its machine's place, besides its name, which it can't know.
-SPOT_MACHINE = {**SPOT_LABELS, HOSTNAME: ""}
 
 
 class Spot:
@@ -87,24 +85,33 @@ def kept(state: ClusterState) -> FrozenSet[str]:
         pods = [pod for pod in phase.pods if not pod.overhead]
         if any(goes_by_capacity(pod.source) for pod in pods):
             return frozenset(machine.name for machine in state.machines)
-        labels = {machine.name: {**machine.labels, **SPOT_MACHINE} for machine in phase.machines}
-        names.update(pod.node for pod in pods if stuck(pod) or not node_selected(pod.source, labels[pod.node], ""))
-        names.update(pod.node for pod in alone(pods, {machine.name: machine for machine in phase.machines}))
+        labels = {machine.name: in_its_place(machine) for machine in phase.machines}
+        names.update(pod.node for pod in pods if stuck(pod) or not follows(pod, labels[pod.node]))
+        names.update(pod.node for pod in alone(replace(state, machines=phase.machines, pods=phase.pods)))
     return frozenset(names)
 
 
-def alone(pods: Sequence[Pod], machines: Mapping[str, Machine]) -> Sequence[Pod]:
-    """Give the pods whose required affinity no pod meets where they are, so nothing would put them there again."""
-    joined = [pod for pod in pods if pod.source.affinity]
+def in_its_place(machine: Machine) -> Dict[str, str]:
+    """Give the labels a pod finds on the spot machine in a machine's place: its own, but the name can't be known."""
+    return {**machine.labels, **SPOT_LABELS, **{key: "" for key in name_labels(machine)}}
+
+
+def follows(pod: Pod, labels: Mapping[str, str]) -> bool:
+    """Tell whether a pod's node selection and its volumes allow the spot machine in its machine's place, by labels."""
+    return node_selected(pod.source, labels, "") and volumes_reach(pod.volumes, labels, "")
+
+
+def alone(state: ClusterState) -> Sequence[Pod]:
+    """Give the pods whose required affinity no other pod meets where they are: nothing would put them there again."""
+    joined = [pod for pod in state.pods if pod.source.affinity and not pod.overhead]
     if not joined:
         return []
-    board = Board(tuple(machines.values()), {}, frozenset())
-    for pod in pods:
-        board.place(pod, machines[pod.node])
+    machines = {machine.name: machine for machine in state.machines}
+    board = board_of(state)
 
     def met(pod: Pod) -> bool:
-        terms, labels = tuple(term_of(item, pod.source) for item in pod.source.affinity), machines[pod.node].labels
-        return all((term.key, labels.get(term.key)) in board.met(terms) for term in terms)
+        machine = machines[pod.node]
+        return board.affinity(pod.source, machine).allows(machine.labels)
 
     return [pod for pod in joined if not met(pod)]
 

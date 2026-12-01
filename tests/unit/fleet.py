@@ -177,9 +177,9 @@ def disk(name: str, tier: Optional[str] = None, in_tree: bool = False) -> Persis
     return PersistentVolume(name, AZURE_DISK, tier, None, in_tree, "")
 
 
-def local_volume(name: str, node: str) -> PersistentVolume:
-    """Make a local volume, bound to one node by its required node affinity."""
-    term = NodeSelectorTerm((Requirement(HOSTNAME, "In", (node,)),), ())
+def local_volume(name: str, node: str, key: str = HOSTNAME) -> PersistentVolume:
+    """Make a local volume, bound to one node by its required node affinity on a label that holds the node's name."""
+    term = NodeSelectorTerm((Requirement(key, "In", (node,)),), ())
     return PersistentVolume(name, "local.csi.example.test", None, (term,), False, "")
 
 
