@@ -21,11 +21,13 @@ from tests.replay.kubernetes import (
     VM_TYPES,
     WINDOW,
     KubernetesScenario,
+    aks_arm,
     aks_gpu,
     aks_node,
     aks_windows,
     azure_scenario,
     d4s_reads,
+    eks_arm,
     eks_gpu,
     eks_windows,
     own_steps,
@@ -304,6 +306,7 @@ class OwnStepsTest(unittest.TestCase):
                 ("Autoscalers in Git, Helm or KEDA", [api]),
                 ("Spare Windows machines", []),
                 ("Cheaper GPU machines", []),
+                ("ARM machines", []),
             ],
         )
 
@@ -311,7 +314,7 @@ class OwnStepsTest(unittest.TestCase):
         """Step 7's reason says why, and nothing is counted: old's 332 and report's 152 stay."""
         calls = d4s_reads("cluster-one", own_steps(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
         rows = run(azure_scenario("own", calls, D4S_PRICES)).result.manual
-        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), (0, ()), (0, ()), (0, ())])
+        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), *[(0, ())] * 4])
 
     def test_unread_cron_jobs_leave_the_scheduled_jobs_as_they_are_and_say_why(self) -> None:
         """Old's 332 stays, and the row has the reason. A cluster with no scheduled job's pods has none."""
@@ -411,6 +414,45 @@ class GpuTest(unittest.TestCase):
         self.assertEqual((cluster.today, cluster.after, cluster.gpu_machines), (890, 889, 1))
         found = [(item.name, item.change, item.dollars) for item in self.row(cluster).items]
         self.assertEqual(found, [("gpu", "1 machine to g5.xlarge", 150)])
+
+
+class ArmTest(unittest.TestCase):
+    """A cluster whose apps can move to ARM machines, after the customer's other steps."""
+
+    def row(self, cluster: ClusterResult) -> Tuple[List[float], Tuple[str, ...]]:
+        """Give what the row of ARM machines saves, and what couldn't be read for it."""
+        (row,) = [row for row in cluster.manual if row.row == "ARM machines"]
+        return [item.dollars for item in row.items], row.unread
+
+    def test_an_aks_cluster(self) -> None:
+        """The steps before leave $527: $166 for the System machine, 98 for two on spot, 14 and 3 x 83 for half a week.
+
+        The System machine stays. A D4ps v5 is 109.50 + 20 = 129.50 with its P10, or 21.90 + 20 = 41.90 on spot: two on
+        spot are 84, and three for half the week 194.25. So 166 + 84 + 194 + 14 = 458 is left, and $69 is saved.
+        """
+        for version in ("1.29.1", "1.30.4"):
+            with self.subTest(version):
+                outcome = run(aks_arm(version))
+                self.assertEqual(outcome.unused, [])
+                cluster = outcome.result.clusters[0]
+                self.assertEqual([row.month for row in cluster.manual], [484, 249, 0, 0, 69])
+                self.assertEqual(self.row(cluster), ([69], ()))
+
+    def test_an_aks_cluster_with_defender_on_an_old_kubernetes_takes_none(self) -> None:
+        """The other steps save what they do, and the row says why."""
+        cluster = run(aks_arm("1.29.0")).result.clusters[0]
+        self.assertEqual([row.month for row in cluster.manual], [484, 249, 0, 0, 0])
+        self.assertEqual(self.row(cluster)[1], ("ARM machines need Kubernetes 1.30 with Defender",))
+
+    def test_an_eks_cluster(self) -> None:
+        """An m6i.xlarge is 146 + 5 = $151, and on spot with its root on gp3, $4.12, 58.40 + 4.12 = 62.52: $63.
+
+        An m7g.xlarge is 132.79 + 5 without the two, and 43.80 + 4.12 = 47.92 with them, $48: $15.
+        """
+        outcome = run(eks_arm())
+        cluster = outcome.result.clusters[0]
+        self.assertEqual(outcome.unused, [])
+        self.assertEqual((cluster.today, cluster.after, self.row(cluster)), (151, 63, ([15], ())))
 
 
 class WindowsTest(unittest.TestCase):

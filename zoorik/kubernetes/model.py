@@ -50,6 +50,8 @@ class ClusterRead:
     instances: Union[Mapping[str, Ec2Instance], str]
     # Each vCPU of its machines has a fee that has no price here.
     vcpu_fee: bool = False
+    # Why the cluster takes no ARM machines; "" when it does.
+    no_arm: str = ""
     # An AKS cluster's Windows licence, such as Windows_Server for one of the customer's own; "" for none.
     licence: str = ""
 
@@ -149,9 +151,10 @@ class Pod:
     # The volumes its claims are bound to, and the kinds of Azure disk a machine must take for them.
     volumes: Tuple[PersistentVolume, ...]
     needs: FrozenSet[str]
-    # The operating system, CPU architecture and Windows build of its machine today, which its images run on.
+    # What its images run on: the operating system, CPU architecture and Windows build of its machine today, and any
+    # other architecture a step takes them to be built for.
     os: Optional[str]
-    arch: Optional[str]
+    archs: FrozenSet[Optional[str]]
     build: Optional[str]
     # Why it stays on its node, such as a pod nothing would recreate; None for a pod that may move.
     stays: Optional[str]

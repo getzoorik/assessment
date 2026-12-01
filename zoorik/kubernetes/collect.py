@@ -389,7 +389,7 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
                 volumes=known,
                 needs=disk_needs(known),
                 os=machine.labels.get(OS_LABEL),
-                arch=machine.labels.get(ARCH_LABEL),
+                archs=frozenset({machine.labels.get(ARCH_LABEL)}),
                 build=machine.labels.get(BUILD_LABEL),
                 stays=stays(source, bound),
                 sized=False,

@@ -18,7 +18,7 @@ from zoorik.cloud.fields import Unreadable
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
 from zoorik.errors import ApiUnreachable, AssessmentError
-from zoorik.kubectl.api import KubeApi
+from zoorik.kubectl.api import KubeApi, Snapshot
 from zoorik.kubectl.direct import UNREACHABLE, Kubeconfig
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.collect import not_read, unmarked
@@ -87,6 +87,11 @@ def unreadable_aks(subscription: str, found: Unreadable) -> NotAssessed:
     return NotAssessed(AZURE, subscription, region, name, found.reason)
 
 
+def aks_read(record: AksCluster, snapshot: Snapshot) -> ClusterRead:
+    """Give what was read of an AKS cluster: its API, and what its record says."""
+    return ClusterRead(snapshot, {}, vcpu_fee=record.automatic, licence=record.licence, no_arm=record.no_arm)
+
+
 @dataclass(frozen=True)
 class AksDirect:
     """An AKS cluster read with kubectl."""
@@ -104,7 +109,7 @@ class AksDirect:
         """Write the cluster's kubeconfig, then read the cluster with kubectl."""
         path = self.cli.write_kubeconfig(self.record)
         snapshot = self.readers.direct(Kubeconfig(path, self.record.entra_id)).read(window)
-        return ClusterRead(snapshot, {}, self.record.automatic, self.record.licence)
+        return aks_read(self.record, snapshot)
 
 
 @dataclass(frozen=True)
@@ -122,7 +127,7 @@ class AksInvoke:
     def read(self, window: SampleWindow) -> ClusterRead:
         """Read the cluster through command invoke."""
         snapshot = self.readers.invoke(self.record).read(window)
-        return ClusterRead(snapshot, {}, self.record.automatic, self.record.licence)
+        return aks_read(self.record, snapshot)
 
 
 class AksSource:

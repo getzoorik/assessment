@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Dict, FrozenSet, List, Optional, Tuple, Type
+from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple, Type
 
 from tests.replay.recording import Call
 from tests.unit.bills import COSTS_URL, DAYS, cost_page, cost_query
@@ -206,7 +206,9 @@ def cluster(**changes: object) -> Dict[str, object]:
         "resourceGroup": "group-one",
         "location": "westeurope",
         "powerState": {"code": "Running"},
-        "kubernetesVersion": "1.30.4",
+        "kubernetesVersion": "1.35",
+        "currentKubernetesVersion": "1.35.9",
+        "securityProfile": {"defender": {"securityMonitoring": {"enabled": True}}},
         "apiServerAccessProfile": {"enablePrivateCluster": True, "disableRunCommand": False},
         "aadProfile": {"managed": True},
         "agentPoolProfiles": NAP_POOLS[:2],
@@ -375,6 +377,8 @@ class ClusterTest(CloudTestCase):
                     stopping_pools=frozenset(),
                     spot_pools=frozenset(),
                     licence="Windows_Server",
+                    defender=True,
+                    version="1.35.9",
                 )
             ],
         )
@@ -397,7 +401,8 @@ class ClusterTest(CloudTestCase):
         """A field of it of another type says nothing, and so does a pool that isn't one; the cluster still reads."""
         for odd in (True, 3, "odd", ["odd"], {"name": ["odd"], "tier": 1}):
             texts = ("provisioningState", "nodeResourceGroup", "supportPlan")
-            fields = ("sku", *texts, "agentPoolProfiles", "tags", "windowsProfile")
+            objects = ("agentPoolProfiles", "tags", "windowsProfile", "securityProfile")
+            fields = ("sku", *texts, *objects, "currentKubernetesVersion")
             with self.subTest(odd):
                 self.read(cluster(**{field: odd for field in fields}))
                 self.read(cluster(agentPoolProfiles=[odd, {key: odd for key in NAP_POOLS[0]}]))
@@ -461,6 +466,24 @@ class ClusterTest(CloudTestCase):
         skus = [{"name": "Automatic", "tier": "Standard"}, {"name": "Base", "tier": "Free"}, {"name": None}, {}, None]
         records = [*(cluster(sku=sku) for sku in skus), cluster()]
         self.assertEqual([each.automatic for each in self.read(*records)], [True, False, False, False, False, False])
+
+    def test_a_cluster_with_defender_takes_arm_machines_from_kubernetes_1_29_1(self) -> None:
+        """One on 1.29.0 or lower takes none, nor does one whose version isn't given; without Defender any does."""
+        sensor: Dict[str, object] = {"defender": {"securityMonitoring": {"enabled": True}}}
+        off: List[object] = [None, {}, {"defender": None}, {"defender": {"securityMonitoring": None}}]
+        off += [{"defender": {"securityMonitoring": {"enabled": False}}}, "odd", {"defender": ["odd"]}]
+        old, new = ("1.29.0", "1.28.15", "1.9.11", None, 1.29), ("1.29.1", "1.29.10", "1.30.0", "2.0.0")
+
+        def reasons(profile: object, versions: Sequence[object]) -> List[str]:
+            records = [cluster(securityProfile=profile, currentKubernetesVersion=version) for version in versions]
+            return [each.no_arm for each in self.read(*records)]
+
+        reason = "ARM machines need Kubernetes 1.30 with Defender"
+        self.assertEqual(reasons(sensor, old), [reason] * 5)
+        self.assertEqual(reasons(sensor, new), [""] * 4)
+        for profile in off:
+            with self.subTest(profile):
+                self.assertEqual(reasons(profile, (*old, *new)), [""] * 9)
 
     def test_a_cluster_is_read_whatever_its_pools_hold(self) -> None:
         """Node auto-provisioning's pool has no size, count or max pods, a pool needs only a name, and none may be."""

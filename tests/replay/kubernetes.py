@@ -686,6 +686,28 @@ def aks_gpu() -> KubernetesScenario:
     return azure_scenario("aks-gpu", calls, (machine_prices(*D4S_ITEMS, *prices), AZURE_PRICES))
 
 
+def aks_arm(version: str) -> KubernetesScenario:
+    """Read the cluster with the customer's own steps, on a Kubernetes version with Defender for Containers's sensor.
+
+    The region also has the D4ps v5, at $0.15 an hour, or $0.03 on spot.
+    """
+    name, arm = "cluster-steps", "Standard_D4ps_v5"
+    calls = d4s_reads(name, own_steps(), None)
+    sensor = {"defender": {"securityMonitoring": {"enabled": True}}}
+    public = {"enablePrivateCluster": False}
+    record = aks_record(name, apiServerAccessProfile=public, currentKubernetesVersion=version, securityProfile=sensor)
+    sizes = skus(VM_TYPES[0], *(each for each in VM_TYPES if each["name"] == arm))
+    prices = [
+        machine_item(arm, "Virtual Machines Dpsv5 Series", meter, hourly)
+        for meter, hourly in (("D4ps v5", 0.15), ("D4ps v5 Spot", 0.03))
+    ]
+    return azure_scenario(
+        "aks-arm",
+        with_answers(calls, aks_list(record), sizes),
+        (machine_prices(*D4S_ITEMS, *prices), AZURE_PRICES),
+    )
+
+
 def aks_private() -> KubernetesScenario:
     """Read a private cluster through command invoke."""
     return invoked("aks-private", "cluster-private", PRIVATE, "Base")
@@ -862,6 +884,13 @@ def spot_price(machine_type: str, zone: str, price: str) -> Json:
     }
 
 
+def spot_history(*prices: Json) -> Call:
+    """Make the region's spot price history."""
+    spot = ["describe-spot-price-history", "--product-descriptions", "Linux/UNIX"]
+    at = ["--start-time", "2026-01-05T09:30:00Z", "--region", EU]
+    return aws_call(["ec2", *spot, *at], {"SpotPriceHistory": list(prices)})
+
+
 def ec2_type(name: str, size: Tuple[int, int], network: Tuple[int, int], **fields: object) -> Json:
     """Make an x86_64 Nitro instance type as describe-instance-types gives it, with fields added or replaced.
 
@@ -950,18 +979,13 @@ def ec2_prices() -> List[Call]:
         ("operation", "RunInstances"),
     ]
     products = [product("m6i.large", "0.1000000000"), product("m6i.xlarge", "0.2000000000")]
-    spot = ["describe-spot-price-history", "--product-descriptions", "Linux/UNIX"]
-    at = ["--start-time", "2026-01-05T09:30:00Z", "--region", EU]
     history = [
         spot_price("m6i.large", "eu-west-1a", "0.030000"),
         spot_price("m6i.large", "eu-west-1b", "0.050000"),
         spot_price("m6i.xlarge", "eu-west-1a", "0.070000"),
         spot_price("m6i.xlarge", "eu-west-1b", "0.090000"),
     ]
-    return [
-        price_list("AmazonEC2", terms, products),
-        aws_call(["ec2", *spot, *at], {"SpotPriceHistory": history}),
-    ]
+    return [price_list("AmazonEC2", terms, products), spot_history(*history)]
 
 
 def aws_scenario(name: str, calls: Sequence[Call], regions: Sequence[str] = (EU,)) -> KubernetesScenario:
@@ -1157,6 +1181,37 @@ def eks_gpu() -> KubernetesScenario:
         spot,
     ]
     return aws_scenario("eks-gpu", calls)
+
+
+def eks_arm() -> KubernetesScenario:
+    """Read a cluster of one m6i.xlarge at $0.20, or $0.08 on spot; an m7g.xlarge costs $0.1819, or $0.06."""
+    name, zone = "cluster-arm", "eu-west-1a"
+    labels = {
+        TYPE_LABEL: "m6i.xlarge",
+        "eks.amazonaws.com/nodegroup": "apps",
+        "eks.amazonaws.com/capacityType": "ON_DEMAND",
+    }
+    cluster = sites([eks_node("apps-1", zone, f"aws:///{zone}/i-01", labels)], {"apps-1": "web-1"})
+    arm64 = {"SupportedArchitectures": ["arm64"]}
+    kinds = [EC2_TYPES[1], ec2_type("m7g.xlarge", (4, 16384), (4, 15), ProcessorInfo=arm64)]
+    calls = [
+        cluster_list([name]),
+        eks_cluster(name),
+        update_kubeconfig(name),
+        *direct_calls(cluster, kubeconfig=kubeconfig("eks", EU, name)),
+        aws_call(instances_args(EU), {"Reservations": [{"Instances": [instance(1, "m6i.xlarge", [])]}]}),
+        region_volumes(),
+        *ebs_prices(),
+        instance_types(*kinds),
+        type_offerings(kinds[1]),
+        price_list(
+            "AmazonEC2",
+            [("regionCode", EU), *ON_DEMAND_TERMS[System.LINUX]],
+            [product("m6i.xlarge", "0.2000000000"), product("m7g.xlarge", "0.1819000000")],
+        ),
+        spot_history(spot_price("m6i.xlarge", zone, "0.080000"), spot_price("m7g.xlarge", zone, "0.060000")),
+    ]
+    return aws_scenario("eks-arm", calls)
 
 
 def eks_instances_refused() -> KubernetesScenario:

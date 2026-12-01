@@ -209,6 +209,10 @@ class Record:
         value = self._fields.get(key)
         return value if isinstance(value, int) and _is_number(value) else 0
 
+    def known_flag(self, key: str) -> bool:
+        """Read a known true or false; False when the record gives none."""
+        return self._fields.get(key) is True
+
     def known_record(self, key: str) -> "Record":
         """Read a known object; an empty one when the record gives none."""
         value = self._fields.get(key)

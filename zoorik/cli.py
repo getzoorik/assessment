@@ -79,7 +79,8 @@ STEPS = (
     "  - scheduled jobs: run each in a pool that scales to 0 between its runs\n"
     "  - autoscalers in Git, Helm or KEDA: set each minimum to 2 where it is kept\n"
     "  - spare Windows machines: scale each pool down to what holds its apps\n"
-    "  - cheaper GPU machines: the cheapest type with the same GPUs, for each"
+    "  - cheaper GPU machines: the cheapest type with the same GPUs, for each\n"
+    "  - ARM machines: move the apps there, with images built for arm64"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78

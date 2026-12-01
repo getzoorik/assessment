@@ -46,6 +46,7 @@ from zoorik.kubernetes.model import (
 from zoorik.kubernetes.one_pool import has_gpu, one_pool
 from zoorik.kubernetes.shares import workload_results
 from zoorik.kubernetes.steps import SHARED_ROW, Pipeline, Step, line_months
+from zoorik.kubernetes.steps.arm_machines import ARM, ArmMachines, arm_plans, unread_arm
 from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.broken_apps import BrokenApps, broken_apps
 from zoorik.kubernetes.steps.cheaper_types import Candidate, CheaperTypes, Planned, plans
@@ -205,7 +206,9 @@ class KubernetesAssessment:
                 unreadable.setdefault(cluster.cloud, []).append(str(types))
             elif types is not None:
                 nodes = cluster_nodes(each)
-                planned[cluster] = replace(plans(nodes, types), gpus=gpu_plans(nodes, types))
+                planned[cluster] = replace(
+                    plans(nodes, types), gpus=gpu_plans(nodes, types), arm=arm_plans(nodes, types)
+                )
         for cloud in self._clouds:
             if cloud in unreadable:
                 self._console.line(f"Machine types: {min(unreadable[cloud])}")
@@ -355,8 +358,9 @@ def candidate_keys(cluster: ClusterId, planned: Planned) -> Set[PriceKey]:
     """Give what each planned candidate is priced by: its type, bought as its part's machines are."""
     return {
         (cluster.cloud, cluster.region, each.kind.name, part.capacity, System.LINUX)
-        for part, candidates in planned.candidates.items()
-        for each in candidates
+        for candidates in (planned.candidates, planned.arm)
+        for part, found in candidates.items()
+        for each in found
     }
 
 
@@ -398,14 +402,18 @@ def rate(key: PriceKey, prices: Mapping[PriceKey, Price], extra: Extra) -> Union
 
 
 def offers_of(
-    cluster: ClusterId, today: ClusterState, planned: Planned, prices: Mapping[PriceKey, Price], extras: Extras
+    cluster: ClusterId,
+    today: ClusterState,
+    planned: Mapping[Part, Sequence[Candidate]],
+    prices: Mapping[PriceKey, Price],
+    extras: Extras,
 ) -> Dict[Part, List[Offer]]:
     """Give each part's offers: its candidates that have a price, at the price its machines are bought at.
 
     Each costs what it would in the part's pool where it costs most.
     """
     found: Dict[Part, List[Offer]] = {}
-    for part, candidates in planned.candidates.items():
+    for part, candidates in planned.items():
         pools = sorted({machine.pool for machine in today.machines if part.has(machine)})
         found[part] = []
         for each in candidates:
@@ -536,7 +544,7 @@ def assess(
     snapshot = reading.source.snapshot
     today = one_pool(rated(reading.cluster, equipped(reading.collected.state, types), prices, extras), types)
     one_big_pool = OneBigPool(today.machines)
-    cheaper_types = CheaperTypes(today, offers_of(reading.cluster, today, planned, prices, extras))
+    cheaper_types = CheaperTypes(today, offers_of(reading.cluster, today, planned.candidates, prices, extras))
     again: List[Step] = [one_big_pool, cheaper_types, one_big_pool]
     smaller_pods = SmallerPods(snapshot.usage.peaks, snapshot.limit_ranges)
     first = Pipeline(
@@ -555,12 +563,15 @@ def assess(
     after, last_steps = Pipeline(tail).run(fleet)
     search = Pipeline(again, tail)
     windows = windows_machines(today, types)
+    arm = {} if reading.source.no_arm else offers_of(reading.cluster, today, planned.arm, prices, extras)
+    arm_types = CheaperTypes(today, arm, ARM)
     own_steps: List[ManualStep] = [
         BrokenApps(broken_apps(snapshot), search),
         ScheduledJobs(job_hours(snapshot), unread_jobs(snapshot), search),
         ManagedAutoscalers(held),
         WindowsMachines(windows, unread_windows(today)),
         GpuMachines(gpu_offers(reading.cluster, today, planned, prices, extras), unread_gpus(today, types)),
+        ArmMachines(Pipeline([arm_types, *again], tail), unread_arm(reading.source, planned)),
     ]
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)

@@ -579,7 +579,7 @@ class PodsTest(unittest.TestCase):
         collected = collect(AKS_CLUSTER, aks_read(nodes, pods))
         self.assertEqual([pod.source.name for pod in collected.state.pods], ["web-1"])
         self.assertEqual(
-            (collected.state.pods[0].os, collected.state.pods[0].arch, collected.not_machines), ("linux", "amd64", 1)
+            (collected.state.pods[0].os, collected.state.pods[0].archs, collected.not_machines), ("linux", {"amd64"}, 1)
         )
 
     def test_a_pods_platform_is_its_machines(self) -> None:
@@ -590,8 +590,8 @@ class PodsTest(unittest.TestCase):
         pods = [api_pod(f"on-{each.name}", node=each.name) for each in nodes]
         found = collect(AKS_CLUSTER, aks_read(nodes, pods)).state.pods
         self.assertEqual(
-            [(pod.os, pod.arch, pod.build) for pod in found],
-            [("linux", "amd64", None), ("windows", "amd64", "10.0.20348")],
+            [(pod.os, pod.archs, pod.build) for pod in found],
+            [("linux", {"amd64"}, None), ("windows", {"amd64"}, "10.0.20348")],
         )
 
     def test_a_node_that_gives_pods_no_room_is_not_a_machine(self) -> None:

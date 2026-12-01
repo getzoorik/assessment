@@ -242,6 +242,16 @@ class FitTest(unittest.TestCase):
         self.assertFalse(fits(pod, machine("m2", labels={OS_LABEL: "windows"})))
         self.assertFalse(fits(pod, machine("m3", labels={"kubernetes.io/arch": "arm64"})))
 
+    def test_a_pod_that_a_step_takes_to_run_on_either_goes_on_either(self) -> None:
+        """On an amd64 machine or an arm64 one, and still not on a Windows one or one of a third architecture."""
+        pod = placed(api_pod("a"), "m1", archs=frozenset({"amd64", "arm64"}))
+        for arch, taken in (("amd64", True), ("arm64", True), ("s390x", False)):
+            with self.subTest(arch):
+                self.assertIs(fits(pod, machine("m2", labels={"kubernetes.io/arch": arch})), taken)
+                windows = {OS_LABEL: "windows", "kubernetes.io/arch": arch}
+                self.assertFalse(fits(pod, machine("m3", labels=windows)))
+        self.assertFalse(fits(pod, replace(machine("m2"), labels={HOSTNAME: "m2", OS_LABEL: "linux"})))
+
     def test_a_machine_unsure_of_a_label_takes_no_pod_whose_rules_read_it(self) -> None:
         """Even where the pod must be kept off the label, which the machine's labels don't hold."""
         absent = (NodeSelectorTerm((Requirement("disktype", "DoesNotExist", ()),), ()),)

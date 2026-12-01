@@ -95,6 +95,9 @@ PLAN_ON = "Standard"
 NO_TRIAL = "PT0S"
 # The SKU of a cluster of AKS Automatic.
 AUTOMATIC = "Automatic"
+# The last Kubernetes version on which a cluster with Defender for Containers takes no ARM machines, and what says so.
+LAST_WITHOUT_ARM = (1, 29, 0)
+NO_ARM = "ARM machines need Kubernetes 1.30 with Defender"
 # Where each Azure cloud, by its name in az, answers Azure Monitor's batch reads, a region's name before it.
 METRICS_HOSTS = {
     "AzureCloud": "metrics.monitor.azure.com",
@@ -390,6 +393,16 @@ class AksCluster:
     spot_pools: FrozenSet[str]
     # Its Windows machines', such as Windows_Server for one of the customer's own; "" when not given.
     licence: str
+    # Defender for Containers watches it, with a sensor on its machines.
+    defender: bool
+    # The Kubernetes version it runs, such as 1.30.4; "" when not given.
+    version: str
+
+    @property
+    def no_arm(self) -> str:
+        """Say why it takes no ARM machines, with Defender on an old Kubernetes or one not given; "" when it does."""
+        number = tuple(map(int, re.findall(r"\d+", self.version)))
+        return NO_ARM if self.defender and number <= LAST_WITHOUT_ARM else ""
 
     @property
     def automatic(self) -> bool:
@@ -1292,6 +1305,7 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
     access = record.optional_record("apiServerAccessProfile")
     state = record.optional_record("powerState")
     pools = record.known_records("agentPoolProfiles")
+    sensor = record.known_record("securityProfile").known_record("defender").known_record("securityMonitoring")
     return AksCluster(
         subscription=subscription,
         name=record.text("name"),
@@ -1309,6 +1323,8 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         stopping_pools=frozenset(pool.known_text("name") for pool in pools if _keeps_stopped(pool)),
         spot_pools=frozenset(pool.known_text("name") for pool in pools if pool.known_text("scaleSetPriority") == SPOT),
         licence=record.known_record("windowsProfile").known_text("licenseType"),
+        defender=sensor.known_flag("enabled"),
+        version=record.known_text("currentKubernetesVersion"),
     )
 
 

@@ -12,6 +12,9 @@ the pods of its k least-full machines (ties: the last opened) move to new machin
 with the same stop, while its other machines keep their pods. The cheapest of these mixes is the next one's base, until
 none costs less. An offer that another covers, at least as much room in the same zones for no more, is never packed for
 the same pods. A search stops at a bound on the checks of a pod against a machine it makes, the same on every computer.
+
+Where the new machines are of another architecture than the part's, the single types are packed a second way too: an
+offer's misfits first, together, on as few of the part's machines as hold them.
 """
 
 from dataclasses import dataclass
@@ -22,7 +25,7 @@ from zoorik.cloud.keys import POOL_LABELS
 from zoorik.kubectl.objects import DO_NOT_SCHEDULE, Taint
 from zoorik.kubernetes.collect import TYPE_LABEL
 from zoorik.kubernetes.model import ONE_POOL, ClusterState, Machine, Pod, Rate, Resources
-from zoorik.kubernetes.packing import ROUNDS, Job, largest_share, pack
+from zoorik.kubernetes.packing import ROUNDS, Job, Packing, largest_share, pack
 from zoorik.kubernetes.placement import (
     ARCH_LABEL,
     HOSTNAME,
@@ -40,10 +43,12 @@ from zoorik.kubernetes.placement import (
     type_label,
 )
 from zoorik.kubernetes.steps import fleet_month, grows
-from zoorik.kubernetes.steps.packed import sides
+from zoorik.kubernetes.steps.packed import per_share, sides
 from zoorik.pricing.machines import Capacity
 
 BETA_TYPE_LABEL = "beta.kubernetes.io/instance-type"
+# The labels that give a machine's CPU architecture: every machine has both.
+ARCH_LABELS = (ARCH_LABEL, "beta.kubernetes.io/arch")
 # The labels that name a machine's type, and those that name it too: a new machine has its own of each.
 TYPE_NAME_LABELS = frozenset({TYPE_LABEL, BETA_TYPE_LABEL})
 NAME_LABELS = TYPE_NAME_LABELS | {HOSTNAME}
@@ -69,6 +74,14 @@ class Part:
 
 
 @dataclass(frozen=True)
+class Made:
+    """What a part's new machines are: their CPU architecture, and whether a new pool of them may be a System one."""
+
+    architecture: str
+    system: bool
+
+
+@dataclass(frozen=True)
 class Offer:
     """A machine type a part may move to: what it costs, what it gives pods, and the disks it takes in each zone."""
 
@@ -91,9 +104,10 @@ class Zone:
 
 @dataclass(frozen=True)
 class Search:
-    """What a part may move to: its offers, and the zones and taints of its new machines."""
+    """What a part may move to: its offers, and what its new machines are, with their zones and taints."""
 
     offers: Tuple[Offer, ...]
+    made: Made
     zones: Tuple[Zone, ...]
     taints: Tuple[Taint, ...]
 
@@ -118,6 +132,8 @@ class Split:
     closed: Tuple[Machine, ...]
     # The part's moving pods that stay on one of these.
     staying: Tuple[Placed, ...]
+    # Some of them moved there, so a pod that finds no machine has none to go back to.
+    gathered: bool
 
 
 @dataclass(frozen=True)
@@ -141,11 +157,11 @@ class Try:
 # ---------------------------------------------------------------- what new machines are like
 
 
-def search_of(today: ClusterState, part: Part, offers: Sequence[Offer]) -> Search:
+def search_of(today: ClusterState, part: Part, offers: Sequence[Offer], made: Made) -> Search:
     """Give what a part may move to: its offers, in the zones its machines are in, with the taints they all carry."""
     machines = [machine for machine in today.machines if part.has(machine)]
     reads = frozenset(key for pod in today.pods for key in pod.reads)
-    return Search(tuple(offers), zones_of(machines, reads), shared_taints(machines))
+    return Search(tuple(offers), made, zones_of(machines, reads, made.architecture), shared_taints(machines))
 
 
 def shared_taints(machines: Sequence[Machine]) -> Tuple[Taint, ...]:
@@ -158,12 +174,12 @@ def shared_labels(machines: Sequence[Machine]) -> Dict[str, str]:
     return dict(set(machines[0].labels.items()).intersection(*(machine.labels.items() for machine in machines)))
 
 
-def zones_of(machines: Sequence[Machine], reads: FrozenSet[str]) -> Tuple[Zone, ...]:
+def zones_of(machines: Sequence[Machine], reads: FrozenSet[str], architecture: str) -> Tuple[Zone, ...]:
     """Give a part's zones, each with the labels of a new machine there, for pods that read the labels reads.
 
-    A new machine has what the part's machines there all carry, less their names and their types' labels. It may have or
-    not what only some of them carry, a pool's name that only some machines of the part carry, and the labels of its
-    type that pods read, but those that tell of a GPU, which it has not.
+    A new machine has its architecture, and what the part's machines there all carry, less their names and their types'
+    labels. It may have or not what only some of them carry, a pool's name that only some machines of the part carry,
+    and the labels of its type that pods read, but those that tell of a GPU, which it has not.
     """
     carried = {key for machine in machines for key in machine.labels}
     pools = POOL_LABELS.intersection(carried - shared_labels(machines).keys())
@@ -176,6 +192,7 @@ def zones_of(machines: Sequence[Machine], reads: FrozenSet[str]) -> Tuple[Zone, 
         unsure = frozenset({*apart, *pools, *types} - NAME_LABELS)
         own = {key for key in shared if key in NAME_LABELS or type_label(key)}
         labels = {key: value for key, value in shared.items() if key not in unsure and key not in own}
+        labels.update(dict.fromkeys(ARCH_LABELS, architecture))
         found.append(Zone(name, labels, unsure))
     return tuple(found)
 
@@ -260,10 +277,14 @@ class PartSearch:
             }
             for offer in self._offers
         }
-        # A cluster with System machines keeps one, and a new pool may be a System one when it is regular.
+        # A cluster with System machines keeps one. A new pool may be a System one when it is regular; where no new one
+        # may be, and the part has the only ones, the cheapest of them stays, unless one does already.
         system = any(machine.system for machine in state.machines)
-        self._makes_system = system and part.capacity is Capacity.REGULAR
+        self._makes_system = system and search.made.system and part.capacity is Capacity.REGULAR
         self._keeps_system = system and not any(machine.system for machine in self._sides.others)
+        kept = [machine for machine in self._today if machine.system]
+        if self._keeps_system and not search.made.system and self._stays.isdisjoint(each.name for each in kept):
+            self._stays.add(min(kept, key=lambda each: (fleet_month([each]), each.name)).name)
         numbers = [int(machine.name.split("/")[1]) for machine in state.machines if machine.pool == ONE_POOL.id]
         self._number = 1 + max(numbers, default=0)
         self._named = any(not TYPE_NAME_LABELS.isdisjoint(pod.reads) for pod in self._sides.moving)
@@ -302,12 +323,20 @@ class PartSearch:
     def _singles(self) -> Iterator[Try]:
         """Give each offer that may hold the pods it can take with new machines of its type."""
         for stuck, offers in self._by_misfits(self._offers).items():
-            split = self._without(stuck)
-            demand, spare, kept = demand_of(split.pods), self._spare(split), fleet_month(split.opened)
-            for offer in front(offers):
-                needed = machines_needed(demand, spare, self._rooms[offer.machine_type])
-                if needed is not None:
-                    yield Try(0, lower_bound(kept, needed, offer), offer, needed, partial(self._without, stuck))
+            yield from self._moving(self._without(stuck), offers)
+            # What is tied to the part's architecture needn't keep every machine it is on today.
+            if stuck and self._search.made.architecture != self._part.architecture:
+                gathered = self._gathered(stuck)
+                if gathered is not None:
+                    yield from self._moving(gathered, offers)
+
+    def _moving(self, split: Split, offers: Sequence[Offer]) -> Iterator[Try]:
+        """Give each offer that may hold a split's pods, beside the room on its opened machines."""
+        demand, spare, kept = demand_of(split.pods), self._spare(split), fleet_month(split.opened)
+        for offer in front(offers):
+            needed = machines_needed(demand, spare, self._rooms[offer.machine_type])
+            if needed is not None:
+                yield Try(0, lower_bound(kept, needed, offer), offer, needed, lambda: split)
 
     def _without(self, stuck: FrozenSet[str]) -> Split:
         """Split the part: the stuck pods, and those that don't move, stay on their machines, which may take more."""
@@ -315,7 +344,38 @@ class PartSearch:
         staying = tuple(Placed(pod, self._machines[pod.node]) for pod in pods if pod.key in stuck)
         names = self._stays.union(placed.machine.name for placed in staying)
         opened = tuple(machine for machine in self._today if machine.name in names)
-        return Split(tuple(pod for pod in pods if pod.key not in stuck), opened, (), staying)
+        return Split(tuple(pod for pod in pods if pod.key not in stuck), opened, (), staying, False)
+
+    def _gathered(self, stuck: FrozenSet[str]) -> Optional[Split]:
+        """Split the part with the stuck pods on as few of its machines as hold them; None when that can't be found.
+
+        One that has to be beside another pod stays on its machine: that pod may be one that moves.
+        """
+        pods = [pod for pod in self._sides.moving if pod.key in stuck]
+        kept = tuple(Placed(pod, self._machines[pod.node]) for pod in pods if pod.source.affinity)
+        free = tuple(pod for pod in pods if not pod.source.affinity)
+        names = self._stays.union(placed.machine.name for placed in kept)
+        demand = demand_of(free)
+        ranked = sorted(
+            self._today, key=lambda each: per_share(each, empty_room(each, self._overheads[each.pool]).free, demand)
+        )
+        job = Job(
+            pods=free,
+            homes={pod.key: self._machines[pod.node] for pod in free},
+            fixed=(*self._sides.fixed, *kept),
+            opened=tuple(machine for machine in ranked if machine.name in names),
+            candidates=tuple(machine for machine in ranked if machine.name not in names),
+            templates=(),
+            others=self._sides.others,
+            overheads=self._overheads,
+        )
+        packing = self._packed(job, len(ranked))
+        if packing is None:
+            return None
+        on = {machine.name: machine for machine in packing.machines}
+        staying = (*kept, *(Placed(pod, on[packing.where[pod.key]]) for pod in free))
+        moving = tuple(pod for pod in self._sides.moving if pod.key not in stuck)
+        return Split(moving, packing.machines, (), staying, True)
 
     def _spare(self, split: Split) -> Dict[str, int]:
         """Total the room a split's opened machines have left after the pods that stay on them."""
@@ -391,11 +451,8 @@ class PartSearch:
             others=(*self._sides.others, *split.closed),
             overheads=self._overheads,
         )
-        packing = pack(job)
-        rounds = ROUNDS if packing is None else packing.rounds
-        placing = PLACING * (len(job.pods) + len(job.fixed))
-        self._work += rounds * (placing + len(job.pods) * (len(job.opened) + each.needed))
-        if packing is None:
+        packing = self._packed(job, len(job.opened) + each.needed)
+        if packing is None or (split.gathered and packing.rounds > 1):
             return None
         machines = (*split.closed, *packing.machines)
         if self._keeps_system and not any(machine.system for machine in machines):
@@ -405,6 +462,14 @@ class PartSearch:
             return None
         where = {**{placed.pod.key: placed.machine.name for placed in split.staying}, **packing.where}
         return Outcome(cost_of(machines), machines, where)
+
+    def _packed(self, job: Job, machines: int) -> Optional[Packing]:
+        """Run a packing, and count what it costs the search to check its pods against so many machines."""
+        packing = pack(job)
+        rounds = ROUNDS if packing is None else packing.rounds
+        placing = PLACING * (len(job.pods) + len(job.fixed))
+        self._work += rounds * (placing + len(job.pods) * machines)
+        return packing
 
     def _templates(self, offer: Offer, pods: Sequence[Pod]) -> Tuple[Machine, ...]:
         """Give the machine new ones of the offer are made after, in each zone where one may take one of the pods."""
@@ -511,4 +576,4 @@ def emptied(base: Outcome, movable: Sequence[Machine], k: int, on: Mapping[str, 
     names = {machine.name for machine in leaving}
     closed = tuple(machine for machine in base.machines if machine.name not in names)
     staying = tuple(Placed(pod, machine) for machine in closed for pod in on.get(machine.name, ()))
-    return Split(tuple(pod for machine in leaving for pod in on.get(machine.name, ())), (), closed, staying)
+    return Split(tuple(pod for machine in leaving for pod in on.get(machine.name, ())), (), closed, staying, False)

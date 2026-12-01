@@ -108,6 +108,13 @@
       "row": "Cheaper GPU machines",
       "todo": "Add a pool of the cheaper type and move the GPU apps to it.",
       "unread": []
+     },
+     {
+      "assumption": "every app's images have an arm64 build",
+      "items": [],
+      "row": "ARM machines",
+      "todo": "Build the images for arm64 too, and add an ARM pool.",
+      "unread": []
      }
     ],
     "not_machines": 0,

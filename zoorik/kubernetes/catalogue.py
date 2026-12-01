@@ -25,8 +25,10 @@ ULTRA = "Ultra Disk"
 PREMIUM_TIERS = frozenset({"premium_lrs", "premium_zrs", "premiumv2_lrs", "ultrassd_lrs"})
 ULTRA_TIER = "ultrassd_lrs"
 # The kubernetes.io/arch value of each cloud's CPU architecture name; a type of any other architecture is left out.
-AZURE_ARCHITECTURES = {"x64": "amd64", "Arm64": "arm64"}
-AWS_ARCHITECTURES = {"x86_64": "amd64", "arm64": "arm64"}
+AMD64 = "amd64"
+ARM64 = "arm64"
+AZURE_ARCHITECTURES = {"x64": AMD64, "Arm64": ARM64}
+AWS_ARCHITECTURES = {"x86_64": AMD64, "arm64": ARM64}
 # How a driver's slots are counted, which says what each node holds back from them: an Azure node holds back the
 # same slots on every size; an EBS slot on a Nitro type without a dedicated limit is shared with network interfaces.
 DATA_DISKS = "data disks"

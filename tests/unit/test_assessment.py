@@ -4,10 +4,10 @@ import unittest
 from dataclasses import replace
 from datetime import timedelta
 from fractions import Fraction
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.clusters import READ_AT
-from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, placed, pool, state
+from tests.unit.fleet import GIB, TYPE, Costs, api_pod, disk, machine, placed, pool, state
 from tests.unit.test_broken_apps import searched_twice
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
@@ -44,8 +44,8 @@ from zoorik.kubernetes.assessment import (
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import Extra
-from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
-from zoorik.kubernetes.placement import OS_LABEL
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterResult, KubernetesResult, Rate, StepResult
+from zoorik.kubernetes.placement import ARCH_LABEL, OS_LABEL
 from zoorik.kubernetes.steps.broken_apps import CRASHING
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
@@ -418,6 +418,87 @@ class AssessTest(unittest.TestCase):
         ]
         result = self.with_a_broken_app(pods, 0.05, {"T3": (3000, 0.15)})
         self.assertEqual((result.after, [item.dollars for item in result.manual[0].items]), (183, [146]))
+
+    def test_apps_move_to_arm_machines_and_the_rest_is_packed_again(self) -> None:
+        """A pod of 1 core on a regular machine, $146, and one of 3.9 on a spot one, $73: no machine holds both.
+
+        An arm64 machine of 8 cores at $0.15, 109.50, takes the first, and then holds both: 219 to 110.
+        """
+        spot = {"kubernetes.azure.com/agentpool": "spot", "kubernetes.azure.com/scalesetpriority": "spot"}
+        nodes = [node("r1", {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"})]
+        nodes.append(node("s1", {TYPE_LABEL: TYPE, **spot}))
+        pods = [api_pod("x", 1000, node="r1"), api_pod("y", 3900, node="s1")]
+        result = self.with_arm(aks_read(nodes, pods), {"D8ps": (8000, 0.15)}, spot=0.1)
+        self.assertEqual((result.after, self.arm(result)), (219, ((109,), ())))
+
+    def test_the_machines_that_apps_leave_are_searched_again(self) -> None:
+        """Two machines of $146 hold 3 cores that may move and 1 that asks for amd64 each.
+
+        An arm64 machine of 6 cores at $0.19, 138.70, takes the 3 and 3, and m1 the others, $146; then these move to an
+        amd64 machine of 2 cores at $0.05, 36.50. So 292 to 139 + 37 = 176.
+        """
+        nodes = [node(name, {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for name in ("m1", "m2")]
+        pods = [api_pod(f"any-{each.name}", 3000, node=each.name) for each in nodes]
+        amd64 = {ARCH_LABEL: "amd64"}
+        pods += [api_pod(f"amd-{each.name}", 1000, node=each.name, node_selector=amd64) for each in nodes]
+        result = self.with_arm(aks_read(nodes, pods), {"D6ps": (6000, 0.19)}, {"D2s": (2000, 0.05)})
+        self.assertEqual((result.after, self.arm(result)), (292, ((116,), ())))
+
+    def test_a_cluster_that_takes_no_arm_machines_says_why(self) -> None:
+        """One that would save $36, 146 to 110, saves none; one with no type to move to says nothing."""
+        nodes = [node("m1", {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"})]
+        source = aks_read(nodes, [api_pod("x", 3000, node="m1")])
+        takes_none = replace(source, no_arm="why")
+        offers = {"D4ps": (4000, 0.15)}
+        self.assertEqual(self.arm(self.with_arm(source, offers)), ((36,), ()))
+        self.assertEqual(self.arm(self.with_arm(takes_none, offers)), ((), ("why",)))
+        self.assertEqual(self.arm(self.with_arm(takes_none, {})), ((), ()))
+
+    def test_a_move_that_costs_more_after_the_steps_that_follow_is_not_made(self) -> None:
+        """An amd64 machine is $146, or 36.50 on spot, and an arm64 one 109.50, with no spot price: x 2 cores, y 4, z 2.
+
+        x and y are on two amd64 machines, one of them on spot after the tail, and z, of the cluster's own arm64
+        machine, on a third: 146 + 37 + 110 = 293. Two arm64 machines in place of the two would be 3 x 109.50 = $329.
+        But the arm64 machine has room for x, so y's goes on spot: 37 + 110 = $147.
+        """
+        pools = {"m1": ("amd64", TYPE), "m2": ("amd64", TYPE), "a1": ("arm64", "D4ps")}
+        nodes = [
+            node(name, {TYPE_LABEL: kind, ARCH_LABEL: arch, "kubernetes.azure.com/agentpool": arch})
+            for name, (arch, kind) in pools.items()
+        ]
+        cores = {"x": ("m1", 2000), "y": ("m2", 4000), "z": ("a1", 2000)}
+        pods = [api_pod(name, cpu, node=on) for name, (on, cpu) in cores.items()]
+        result = self.with_arm(aks_read(nodes, pods), {"D4ps": (4000, 0.15)}, spot=0.05)
+        self.assertEqual((result.after, self.arm(result)), (293, ((146,), ())))
+
+    def arm(self, result: ClusterResult) -> Tuple[Tuple[float, ...], Tuple[str, ...]]:
+        """Give what ARM machines save, and what couldn't be read for them."""
+        (row,) = [row for row in result.manual if row.row == "ARM machines"]
+        return tuple(item.dollars for item in row.items), row.unread
+
+    def with_arm(
+        self,
+        source: ClusterRead,
+        arm64: Mapping[str, Tuple[int, float]],
+        amd64: Optional[Mapping[str, Tuple[int, float]]] = None,
+        spot: Price = NO_SPOT_PRICE,
+    ) -> ClusterResult:
+        """Assess a cluster whose regular machines may move to arm64 types, and in step 4 to amd64 ones.
+
+        Each type is given by its name, its CPU and its price, with 15 GiB and no spot price.
+        """
+        regular, listed = Part(Capacity.REGULAR, "amd64"), dict(prices(0.2, spot))
+        found: List[Tuple[Candidate, ...]] = []
+        for types in (amd64 or {}, arm64):
+            candidates = []
+            for name, (cpu, price) in types.items():
+                listed[(AZURE, REGION, name, Capacity.REGULAR, System.LINUX)] = price
+                listed[(AZURE, REGION, name, Capacity.SPOT, System.LINUX)] = f"no spot price for {name} in westeurope"
+                room = TypeRoom({"cpu": cpu, "memory": 15 * GIB, "pods": 110}, {})
+                candidates.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
+            found.append(tuple(candidates))
+        planned = Planned({regular: found[0]}, (), arm={regular: found[1]})
+        return assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, planned, Costs())
 
     def with_a_broken_app(
         self, pods: Sequence[ApiPod], spot: Price, candidates: Mapping[str, Tuple[int, float]]

@@ -217,9 +217,12 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(names, ["cluster-one", "", "", ""])
 
     def test_a_known_field_is_read_whatever_the_record_holds(self) -> None:
-        """A number, an object or a list that is missing, null or of another type is empty; true is not a number."""
+        """A number, a flag, an object or a list that is missing, null or of another type is empty; true is none."""
         numbers = [self.record.known_integer(key) for key in ("count", "absent", "nothing", "private", "price", "name")]
         self.assertEqual(numbers, [3, 0, 0, 0, 0, 0])
+        flags = [self.record.known_flag(key) for key in ("private", "absent", "nothing", "count", "name", "profile")]
+        self.assertEqual(flags, [True, False, False, False, False, False])
+        self.assertFalse(Record({"private": False}, "cluster-one").known_flag("private"))
         self.assertEqual(self.record.known_record("profile").text("mode"), "System")
         for key in ("absent", "nothing", "pools", "name"):
             self.assertEqual(self.record.known_record(key).known_text("mode"), "")

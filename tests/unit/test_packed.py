@@ -612,7 +612,7 @@ class BlockedMoveTest(unittest.TestCase):
             "selector": (p1, team, on("p-1", p1, {}), on("q-1", team, {"node_selector": {"team": "q"}})),
             "taint": (tainted, q1, on("p-1", tainted, {"tolerations": tolerates}), on("q-1", q1, {})),
             "zone-bound volume": (with_driver, zoned, on("p-1", p1, {}), on("q-1", zoned, {}, volumes=(volume,))),
-            "architecture": (arm, q1, on("p-1", arm, {}, arch="arm64"), on("q-1", q1, {})),
+            "architecture": (arm, q1, on("p-1", arm, {}, archs=frozenset({"arm64"})), on("q-1", q1, {})),
             "build": (built, q1, on("p-1", built, {}, build="10.0.20348"), on("q-1", q1, {})),
         }
         for name, (p_machine, q_machine, p_pod, q_pod) in cases.items():

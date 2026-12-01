@@ -79,7 +79,7 @@ def placed(
         volumes=(),
         needs=disk_needs(changes.get("volumes", ())),
         os="linux",
-        arch="amd64",
+        archs=frozenset({"amd64"}),
         build=None,
         stays=None,
         sized=False,
