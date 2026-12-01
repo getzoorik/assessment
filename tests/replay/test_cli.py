@@ -445,7 +445,8 @@ class WholeEstateTest(unittest.TestCase):
         """The rows of the second table, each with its dollars, and their total.
 
         Nights and weekends 169, a commitment 139, load balancers 18, machines that never joined 219, disks attached to
-        nothing 30, cheaper disks 24 and 9, the stopped VM 146, a cheaper type 146 and ARM 29: $929 in all.
+        nothing 30, cheaper disks 24 and 9, the stopped VM 146, a cheaper type 146, ARM 29 and what nothing uses 59:
+        $988 in all.
         """
         second = finished(whole_estate()).pages[1]
         figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]

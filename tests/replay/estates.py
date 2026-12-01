@@ -39,20 +39,27 @@ from tests.replay.clusters import Cluster, direct_calls, top
 from tests.replay.disks import (
     AWS_KERNEL,
     AZURE_PRICES,
+    HOUR_ONE,
     LINUX_DISKS,
     LINUX_VM,
     NITRO_TYPE,
     XEN_TYPE,
+    attached,
     cloudwatch,
+    declined,
+    disk_row,
     ebs_prices,
     graph_args,
     guest_output,
+    hour,
     linux_vm,
+    monitor,
     root_volume,
     skus,
     ssm_online,
     ssm_read,
     types_call,
+    vm_row,
     volume,
 )
 from tests.replay.kubernetes import (
@@ -296,6 +303,16 @@ def disks_only(name: str = "disks-only") -> Estate:
     return Estate(scenario(name, calls, (*disks.fetches, prices), disks.answers))
 
 
+def nothing_to_save() -> Estate:
+    """Make a VM with a P30, $130 a month, in which a "no" reads nothing: it has no saving, and did nothing since."""
+    disks = declined()
+    vms, rows = [vm_row("vm-one", [attached(0, "data-one", 1024)])], [disk_row("data-one", 1024, "P30")]
+    busy = [hour(HOUR_ONE, (2500, 2000), (90e6, 60e6))]
+    calls = [aks_list(), *disks.calls, *monitor({"vm-one": {0: busy}}), vm_use({"vm-one": None})]
+    prices = (*disks.fetches, machine_prices(*D8S_ITEMS))
+    return Estate(scenario("nothing-to-save", azure_reads(calls, vms, rows), prices, disks.answers))
+
+
 def nothing_found() -> Estate:
     """Make a subscription with no cluster and no VM: nothing to report, and nothing failed."""
     return Estate(scenario("nothing-found", answered_once([*azure_signed_in(), aks_list()], azure_account())))
@@ -360,6 +377,7 @@ GOLDEN = (
     whole_estate(),
     clusters_only(),
     disks_only(),
+    nothing_to_save(),
     nothing_found(),
     nothing_readable(),
     manual_only(),
