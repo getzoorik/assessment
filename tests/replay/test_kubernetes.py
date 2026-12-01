@@ -7,7 +7,7 @@ from typing import Dict, List
 
 from tests.replay import golden
 from tests.replay.clusters import claim, container, owner, pod
-from tests.replay.disks import AZURE_PRICES, SKUS_ARGS
+from tests.replay.disks import AZURE_PRICES, SKUS_ARGS, skus
 from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
     D4S_PRICES,
@@ -16,6 +16,7 @@ from tests.replay.kubernetes import (
     REFUSED_AZURE,
     REFUSED_VOLUMES,
     SCENARIOS,
+    VM_TYPES,
     WINDOW,
     KubernetesScenario,
     aks_node,
@@ -168,6 +169,16 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual([(each.name, each.share) for each in cluster.workloads], [("a", 161), ("b", 171)])
         self.assertEqual([(each.name, each.copies, each.quiet) for each in cluster.apps], [("a", 8, 2), ("b", 4, 2)])
         self.assertEqual(cluster.cheaper_types, ())
+
+    def test_a_size_that_azure_has_no_spot_machines_of_stays_regular(self) -> None:
+        """The F4s v2 has a Spot price, but its SKU says it can't be bought so: the public cluster stays at $288."""
+        d4s, f4s, *others = VM_TYPES
+        f4s = {**f4s, "capabilities": [*f4s["capabilities"], {"name": "LowPriorityCapable", "value": "False"}]}
+        outcome = run(with_call(BY_NAME["aks-public"], skus(d4s, f4s, *others)))
+        (cluster,) = outcome.result.clusters
+        self.assertEqual(cluster.after, 288)
+        why = "fewer than 20% of the machines on spot: no spot machines of Standard_F4s_v2 in westeurope"
+        self.assertEqual(cluster.cost_notes, (why,))
 
     def test_the_pods_nothing_recreates_move_to_a_cheaper_machine(self) -> None:
         """node-one's two bare pods keep it, $166, until step 6 moves all its pods to an F4s v2, $144: $312 to $290.

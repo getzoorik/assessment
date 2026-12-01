@@ -24,7 +24,7 @@ from zoorik.kubernetes.allocatable import ClusterNodes
 from zoorik.kubernetes.autoscalers import autoscaled
 from zoorik.kubernetes.aws_extras import AwsExtras
 from zoorik.kubernetes.azure_extras import AzureExtras
-from zoorik.kubernetes.catalogue import AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
+from zoorik.kubernetes.catalogue import SPOT_NODE, AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
 from zoorik.kubernetes.collect import VOLUME_UNKNOWN, Collected, attach_counts, collect
 from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Readers, Target
 from zoorik.kubernetes.extras import Extra, ExtraReader, Extras, dearest
@@ -151,7 +151,7 @@ class KubernetesAssessment:
         listed = self._type_lists(assessed)
         planned = self._plans(assessed, listed)
         extras = self._extras(assessed, listed)
-        prices = self._prices(assessed, planned)
+        prices = offered(self._prices(assessed, planned), listed)
         return KubernetesResult(
             clusters=tuple(
                 assess(each, types_of(each.cluster, listed), prices, planned[each.cluster], extras[each.cluster])
@@ -300,6 +300,25 @@ def types_of(cluster: ClusterId, listed: TypeLists) -> Mapping[str, MachineType]
     """Give the machine types of a cluster's region by name in lowercase; none when they weren't read."""
     types = listed.get(region_key(cluster), {})
     return {} if isinstance(types, AssessmentError) else types
+
+
+def offered(prices: Mapping[PriceKey, Price], listed: TypeLists) -> Dict[PriceKey, Price]:
+    """Give the prices, with the reason in place of the spot price of a type that its region has no spot machines of."""
+    regular = {
+        (cloud, region, name)
+        for (cloud, _, region), types in listed.items()
+        if not isinstance(types, AssessmentError)
+        for name, kind in types.items()
+        if SPOT_NODE in kind.lacks
+    }
+
+    def of(key: PriceKey) -> Price:
+        cloud, region, machine_type, capacity = key
+        if capacity is Capacity.SPOT and (cloud, region, machine_type.lower()) in regular:
+            return f"no spot machines of {machine_type} in {region}"
+        return prices[key]
+
+    return {key: of(key) for key in prices}
 
 
 def equipped(state: ClusterState, types: Mapping[str, MachineType]) -> ClusterState:

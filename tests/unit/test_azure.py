@@ -804,7 +804,10 @@ class ComputeSkusTest(CloudTestCase):
         return read
 
     def test_a_size_says_what_its_machines_may_be(self) -> None:
-        """Encryption at host and fewer vCPUs are capabilities it lists; a DC- or EC-series size is confidential."""
+        """Encryption at host and fewer vCPUs are capabilities it lists; a DC- or EC-series size is confidential.
+
+        It has Spot machines unless it says it has none.
+        """
         capabilities = [
             {"name": "vCPUs", "value": "8"},
             {"name": "vCPUsAvailable", "value": "4"},
@@ -815,6 +818,9 @@ class ComputeSkusTest(CloudTestCase):
         whole = [{"name": "vCPUs", "value": "4"}, {"name": "vCPUsAvailable", "value": "4"}]
         size = self.size(capabilities=whole)
         self.assertEqual((size.encryption_at_host, size.constrained), (False, False))
+        for value, spot in {"True": True, "False": False, "": True}.items():
+            size = self.size(capabilities=[{"name": "LowPriorityCapable", "value": value}])
+            self.assertEqual(size.spot, spot)
         names = {
             "Standard_DC4as_v5": True,
             "standard_ec8ads_v5": True,

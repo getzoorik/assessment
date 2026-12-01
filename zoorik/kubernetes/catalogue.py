@@ -43,8 +43,10 @@ PREFIX_ADDRESSES = 16
 HOST_PODS = 2
 # The resources a machine's GPUs are to pods.
 GPU_RESOURCES = ("nvidia.com/gpu", "amd.com/gpu")
-# The nodes that a type may lack something to be: any, one that node auto-provisioning makes, one of EKS Auto Mode.
+# The nodes that a type may lack something to be: any, one on spot, one that node auto-provisioning makes, one of EKS
+# Auto Mode.
 NODE = "node"
+SPOT_NODE = "node on spot"
 PROVISIONED_NODE = "node that node auto-provisioning makes"
 AUTO_MODE_NODE = "node of EKS Auto Mode"
 # AKS refuses a node size below 2 vCPUs and 4 GiB.
@@ -215,13 +217,15 @@ def azure_lacks(sku: ComputeSku, vcpus: int, memory_mib: int) -> FrozenSet[str]:
     """Name the nodes a VM size can't be.
 
     AKS takes no size below its minimum, none without encryption at host for a pool that has it on, and no confidential
-    one for a pool with FIPS or Trusted Launch. The run doesn't read those settings, so such a size is no node. Node
-    auto-provisioning makes no constrained or isolated size.
+    one for a pool with FIPS or Trusted Launch. The run doesn't read those settings, so such a size is no node. Some
+    sizes have a Spot price and no Spot machines. Node auto-provisioning makes no constrained or isolated size.
     """
     lacks: Set[str] = set()
     small = vcpus < AKS_MIN_VCPUS or memory_mib < AKS_MIN_MEMORY_MIB
     if small or sku.confidential or not sku.encryption_at_host:
         lacks.add(NODE)
+    if not sku.spot:
+        lacks.add(SPOT_NODE)
     if sku.constrained or sku.name.lower() in ISOLATED_SIZES:
         lacks.add(PROVISIONED_NODE)
     return frozenset(lacks)

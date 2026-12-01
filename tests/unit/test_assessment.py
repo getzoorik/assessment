@@ -23,11 +23,12 @@ from zoorik.kubernetes.assessment import (
     equipped,
     line_results,
     not_on_spot,
+    offered,
     part_one,
     rated,
     types_of,
 )
-from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
+from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
@@ -154,6 +155,30 @@ class EquippedTest(unittest.TestCase):
         self.assertEqual(types_of(CLUSTER, {key: types}), types)
         self.assertEqual(types_of(CLUSTER, {key: AssessmentError("denied")}), {})
         self.assertEqual(types_of(CLUSTER, {}), {})
+
+
+class OfferedTest(unittest.TestCase):
+    """The spot prices of the types that a region has spot machines of."""
+
+    def test_a_type_with_no_spot_machines_has_the_reason_in_place_of_its_spot_price(self) -> None:
+        """Its regular price holds, and so do both in a region where the type has them, or whose types weren't read."""
+        types = {TYPE.lower(): kind(TYPE, lacks=frozenset({SPOT_NODE})), OTHER_TYPE.lower(): kind(OTHER_TYPE)}
+        before: Dict[PriceKey, Price] = {
+            (AZURE, region, name, capacity): hourly
+            for region in (REGION, "northeurope", "eastus")
+            for name in (TYPE, OTHER_TYPE)
+            for capacity, hourly in ((Capacity.REGULAR, 0.2), (Capacity.SPOT, 0.05))
+        }
+        found = offered(
+            before,
+            {
+                (AZURE, "sub-one", REGION): types,
+                (AZURE, "sub-one", "northeurope"): {TYPE.lower(): kind(TYPE)},
+                (AZURE, "sub-one", "eastus"): AssessmentError("denied"),
+            },
+        )
+        none = f"no spot machines of {TYPE} in westeurope"
+        self.assertEqual(found, {**before, (AZURE, REGION, TYPE, Capacity.SPOT): none})
 
 
 class AssessTest(unittest.TestCase):

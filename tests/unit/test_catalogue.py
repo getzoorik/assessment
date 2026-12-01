@@ -23,6 +23,7 @@ from zoorik.kubernetes.catalogue import (
     PREMIUM,
     PROVISIONED_NODE,
     SHARED,
+    SPOT_NODE,
     ULTRA,
     AwsCatalogue,
     AzureCatalogue,
@@ -163,7 +164,8 @@ class AzureTypeTest(unittest.TestCase):
     def test_a_size_that_aks_takes_for_no_node_lacks_it(self) -> None:
         """One below 2 vCPUs or 4 GiB, one without encryption at host, and a confidential one can be no node.
 
-        Node auto-provisioning makes no constrained size and no isolated one, and an agent pool takes both.
+        Node auto-provisioning makes no constrained size and no isolated one, and an agent pool takes both. A size that
+        says it has no Spot machines can be no node on spot.
         """
         cases: Mapping[str, Tuple[Mapping[str, str], Set[str]]] = {
             "Standard_D4s_v5": ({}, set()),
@@ -176,6 +178,8 @@ class AzureTypeTest(unittest.TestCase):
             "Standard_E16-4as_v5": ({"vCPUs": "16"}, {PROVISIONED_NODE}),
             "Standard_E64i_v3": ({}, {PROVISIONED_NODE}),
             "Standard_E64is_v3": ({}, {PROVISIONED_NODE}),
+            "Standard_M16ls_v4": ({"LowPriorityCapable": "False"}, {SPOT_NODE}),
+            "Standard_E16as_v5": ({"LowPriorityCapable": "True"}, set()),
         }
         for name, (capabilities, lacks) in cases.items():
             with self.subTest(name):

@@ -379,6 +379,11 @@ class ComputeSku:
         return self._integer("vCPUs") != self.vcpus
 
     @property
+    def spot(self) -> bool:
+        """Tell whether a machine of the size may be a Spot one, as it may when the SKU doesn't say."""
+        return self._flag("LowPriorityCapable") is not False
+
+    @property
     def ultra_ssd(self) -> bool:
         """Tell whether the size takes Ultra Disk in the region outside its zones (UltraSSDAvailable of the size)."""
         return self._flag("UltraSSDAvailable") is True
