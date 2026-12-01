@@ -143,6 +143,8 @@ class Prices:
 
     def committed(self, region: str, machine_type: str, system: System) -> Committed:
         """Give what a commitment lowers, or say that the type has none."""
+        if self._failing is not None:
+            raise self._failing
         special = "Windows " if system is System.WINDOWS else ""
         found = self._committed.get(f"{special}{machine_type}")
         if found is None:

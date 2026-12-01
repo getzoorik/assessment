@@ -73,6 +73,17 @@ class Committed:
     hourly: float
 
 
+@dataclass(frozen=True)
+class AllDay:
+    """Machines of one type and system in a region that run every hour of the month at their regular price."""
+
+    cloud: str
+    region: str
+    kind: str
+    count: int
+    system: System
+
+
 class MachinePrices(Protocol):
     """A cloud's machine list prices."""
 

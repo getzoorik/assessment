@@ -24,11 +24,13 @@ from tests.unit.account import (
     free,
     spec,
 )
+from tests.unit.bills import DAYS
 from tests.unit.clis import CloudTestCase
 from tests.unit.vms import Prices, Types, VmUses, machine, use, vm_type
 from zoorik.account.assessment import AccountAssessment, AccountCloud, aws_account, azure_account
 from zoorik.account.aws_disk_types import AwsDiskTypes
 from zoorik.account.azure_disk_types import AzureDiskTypes
+from zoorik.account.billing import Billing, Bills, Paid
 from zoorik.account.cheaper_disks import CloudDisks
 from zoorik.account.machines import CloudMachines
 from zoorik.account.model import AccountEstate, Held
@@ -39,6 +41,7 @@ from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.console import Console
 from zoorik.metrics.model import Average, Load, UseMetrics
+from zoorik.pricing.machines import AllDay, Committed, System
 from zoorik.savings import Saving
 
 P10 = spec("Premium_LRS", 128, "P10")
@@ -46,6 +49,8 @@ GP3 = spec("gp3", 100, iops=3000, mbps=125)
 
 
 NOTHING = Uses({})
+NO_BILLS = Bills(DAYS, {}, ())
+NOTHING_PAID = Paid(0.0, 0.0)
 # A VM of 8 vCPUs and 32 GiB, and the half as large type that does what it did: 28% of its CPU and 9.5 GiB.
 LARGE, SMALL = vm_type("large", 8, 32), vm_type("small", 4, 16)
 VM_PRICES = Prices({"large": 0.384, "small": 0.172})
@@ -77,10 +82,12 @@ class AccountAssessmentTest(CloudTestCase):
         clouds: Sequence[AccountCloud],
         taken: AbstractSet[str] = frozenset(),
         pooled_vms: AbstractSet[str] = frozenset(),
+        all_day: Sequence[AllDay] = (),
+        bills: Bills = NO_BILLS,
     ) -> List[Saving]:
         """Read and count the accounts of clouds, without the disks in taken, which are on the VMs in pooled_vms."""
         part = AccountAssessment(clouds, self.clock, CapturingConsole().part("Account"))
-        return list(part.count(part.read(), taken, pooled_vms))
+        return list(part.count(part.read(), taken, pooled_vms, all_day, bills))
 
     def test_both_clouds_disks_are_in_one_row(self) -> None:
         """19.71 + 8.00 = 27.71, $28. What couldn't be read comes first, then what isn't counted."""
@@ -121,6 +128,7 @@ class AccountAssessmentTest(CloudTestCase):
             ("Cheaper VM types", ("a VM not read",)),
             ("ARM VM types", ("a VM not read",)),
             ("Non-production VMs off at nights and weekends", ("a VM not read",)),
+            ("A 1-year commitment", ("a VM not read",)),
         ]
         self.assertEqual(rows, expected)
 
@@ -139,6 +147,19 @@ class AccountAssessmentTest(CloudTestCase):
         row = self.assessed([azure_cloud(azure, uses)])[6]
         self.assertEqual(row.row, "Non-production VMs off at nights and weekends")
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("one", 80.72)])
+
+    def test_a_vm_and_the_clusters_machines_are_committed_to_together(self) -> None:
+        """The VM at the type it takes: (0.172 - 0.1) x 730 = $52.56, three times; $125.56 covered is one of them."""
+        uses = VmUses({"one": use(28.0, 22.5)})
+        prices = Prices({"large": 0.384, "small": 0.172}, {"small": Committed(0.172, 0.1)})
+        cloud = azure_cloud(estate(machines=(machine("one", "large", EASTUS),)), uses)
+        cloud = replace(cloud, machines=replace(cloud.machines, prices=prices))
+        all_day = [AllDay(AZURE, EASTUS.region, "small", 2, System.LINUX)]
+        row = self.assessed([cloud], all_day=all_day)[7]
+        self.assertEqual([(item.name, item.dollars) for item in row.items], [("3 x small", 157.68)])
+        covered = replace(NO_BILLS, read={(AZURE, "one"): Billing(NOTHING_PAID, NOTHING_PAID, 125.56)})
+        row = self.assessed([cloud], all_day=all_day, bills=covered)[7]
+        self.assertEqual([item.dollars for item in row.items], [105.12])
 
     def test_the_disks_of_a_vm_are_known_whether_or_not_they_are_saved_on_elsewhere(self) -> None:
         """One came to it in the window, so what its disks did isn't known; 10,000 IOPS are what both types give.
@@ -172,7 +193,7 @@ class AccountAssessmentTest(CloudTestCase):
         )
         found = part.read()
         self.clock.sleep(3600)
-        part.count(found, frozenset(), frozenset())
+        part.count(found, frozenset(), frozenset(), (), NO_BILLS)
         self.assertEqual([asked[3] for asked in uses.asked], [found.window])
 
     def test_a_99_percent_promise_is_a_row_of_its_own(self) -> None:

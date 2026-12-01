@@ -9,8 +9,10 @@ from zoorik.account.aws_machines import AwsVmTypes
 from zoorik.account.azure_disk_types import AzureDiskTypes
 from zoorik.account.azure_inventory import AzureAccount
 from zoorik.account.azure_machines import AzureVmTypes
+from zoorik.account.billing import Bills
 from zoorik.account.cheaper_disks import CheaperDisks, CloudDisks
 from zoorik.account.cheaper_machines import CheaperMachines
+from zoorik.account.commitment import always_on, one_year
 from zoorik.account.disk_loads import DiskLoads
 from zoorik.account.free_disks import free_disks
 from zoorik.account.machines import CloudMachines
@@ -26,7 +28,7 @@ from zoorik.console import ConsolePart
 from zoorik.metrics.model import UseMetrics, metric_window
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.disks import DiskPrices
-from zoorik.pricing.machines import MachinePrices
+from zoorik.pricing.machines import AllDay, MachinePrices
 from zoorik.savings import Saving
 from zoorik.system.clock import Clock
 
@@ -84,12 +86,20 @@ class AccountAssessment:
         found = [cloud.inventory.read(window, self._console.progress(cloud.reads)) for cloud in self._clouds]
         return AccountRead(window, tuple(found))
 
-    def count(self, account: AccountRead, taken: AbstractSet[str], pooled_vms: AbstractSet[str]) -> Tuple[Saving, ...]:
+    def count(
+        self,
+        account: AccountRead,
+        taken: AbstractSet[str],
+        pooled_vms: AbstractSet[str],
+        all_day: Sequence[AllDay],
+        bills: Bills,
+    ) -> Tuple[Saving, ...]:
         """Give what the customer can save on what was read, row by row.
 
-        The disks in taken are saved on elsewhere, in pools of the VMs in pooled_vms: their ids, in lowercase.
+        The disks in taken are saved on elsewhere, in pools of the VMs in pooled_vms: their ids, in lowercase. The
+        machines of all_day are the clusters' that run all day, and bills say what today's commitments pay for.
         """
-        return (*self._on_disks(account, taken), *self._on_machines(account, pooled_vms))
+        return (*self._on_disks(account, taken), *self._on_machines(account, pooled_vms, all_day, bills))
 
     def _on_disks(self, account: AccountRead, taken: AbstractSet[str]) -> Iterable[Saving]:
         """Give what can be saved on the disks."""
@@ -101,8 +111,10 @@ class AccountAssessment:
         for row in CheaperDisks(clouds, account.window, self._console).savings(disks):
             yield lacking(unread, row)
 
-    def _on_machines(self, account: AccountRead, pooled: AbstractSet[str]) -> Iterable[Saving]:
-        """Give what can be saved on the VMs."""
+    def _on_machines(
+        self, account: AccountRead, pooled: AbstractSet[str], all_day: Sequence[AllDay], bills: Bills
+    ) -> Iterable[Saving]:
+        """Give what can be saved on the VMs, and on the clusters' machines that run all day."""
         machines = [machine for estate in account.estates for machine in estate.machines]
         clouds = {cloud.key: cloud.machines for cloud in self._clouds}
         unread = [text for estate in account.estates for text in estate.machines_unread]
@@ -115,6 +127,7 @@ class AccountAssessment:
         yield lacking(unread, cheaper)
         yield lacking(unread, on_arm)
         yield lacking(unread, scheduled_machines(after))
+        yield lacking(unread, one_year([*all_day, *always_on(after)], clouds, bills, self._console))
 
 
 def lacking(unread: Iterable[str], saving: Saving) -> Saving:

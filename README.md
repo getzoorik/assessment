@@ -431,6 +431,16 @@ A VM isn't production when its tags say so; where they say nothing, its name; on
 
 Not counted: a VM that is charged for while it is off (a dedicated host, reserved capacity), one that can't be stopped or may end with it (an OS disk on its host, a one-time spot request), and one that another service of the cloud manages.
 
+### A 1-year commitment
+
+The machines that run all day at their regular price, as every row above and every Kubernetes step leaves them, cost less with a 1-year commitment and nothing paid upfront. The report states the assumption beside the figure: these machines run all year.
+
+- **A VM** runs all day when it ran at least 333 of the last 336 hours. One that was made or resized in them isn't counted, nor is one on spot, on a dedicated host or on capacity with a price of its own, one that a schedule turns off, or one that another service of the cloud manages.
+- **The price** is, on Azure, the 1-year reservation's, or the 1-year savings plan's for a size that has none; neither pays for Windows. On AWS it is the 1-year standard Reserved Instance's with nothing upfront, which is also the EC2 Instance Savings Plan's, and it pays for Windows too.
+- **Today's commitments come first.** What each cloud's bills show that they pay for, at regular prices, is taken off before anything is counted, from the machines that a commitment saves the largest share of. A bill that can't be read counts as no commitments, and is named.
+
+Commitments are bought for a number of machines of a type and region, so the report lists them that way.
+
 ## What is not in the saving
 
 **Not counted:**
@@ -456,6 +466,7 @@ Not counted: a VM that is charged for while it is off (a dedicated host, reserve
 - how many disks, attached and attached to nothing, have no list price, and how many a cluster or another service may manage;
 - how many attached disks have no metrics the run could read, host caching and no metrics, or no list price for a type they could become or for its operations;
 - how many stopped VMs have no list price;
+- how many machines have no price on a 1-year commitment;
 - how many VMs that run have no CPU metrics, no list price or a type their cloud doesn't list, and how many keep today's memory, disk speed or all of today's figures, with the reason.
 
 ## Where the figures come from
