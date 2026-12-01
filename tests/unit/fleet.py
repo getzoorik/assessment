@@ -13,7 +13,18 @@ from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import ContainerKey, Peak
 from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType, disk_needs
 from zoorik.kubernetes.extras import Extra
-from zoorik.kubernetes.model import ClusterState, Hold, Machine, Pod, Pool, Rate, Workload
+from zoorik.kubernetes.model import (
+    ClusterId,
+    ClusterResult,
+    ClusterState,
+    Hold,
+    Machine,
+    Pod,
+    Pool,
+    Rate,
+    StepResult,
+    Workload,
+)
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL, pod_request, requests_of
 from zoorik.pricing.machines import Capacity, System
 
@@ -165,6 +176,11 @@ def pool(name: str = "apps", kind: str = "node pool") -> Pool:
 def state(pools: Sequence[Pool], machines: Sequence[Machine], pods: Sequence[Pod]) -> ClusterState:
     """Make a cluster state."""
     return ClusterState(tuple(pools), tuple(machines), tuple(pods))
+
+
+def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
+    """Give what the part found on a cluster that went through steps, and nothing else of it."""
+    return ClusterResult(where, (), steps, (), (), 0, 0, 0, None, None, (), None, (), (), ())
 
 
 def peaks(pods: Sequence[Pod], cpu: int, memory: int, container: str = "app") -> Mapping[ContainerKey, Peak]:

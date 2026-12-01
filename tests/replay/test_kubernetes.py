@@ -417,6 +417,7 @@ class UnusedTest(unittest.TestCase):
         ((item,),) = [row.items for row in result.unused]
         self.assertEqual((item.name, item.change, round(item.dollars, 2)), ("cluster-idle", "no apps", 239.0))
         self.assertEqual([row.items for row in result.fees], [(), ()])
+        self.assertEqual((result.manual, result.all_day), ((), ()))
 
     def test_the_clusters_with_apps_are_those_read_and_those_that_werent(self) -> None:
         """The one with no apps isn't among them, nor one that doesn't run; one of no known region is in no place."""

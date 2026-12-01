@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.clusters import READ_AT
 from tests.replay.fake_cloud import CapturingConsole
-from tests.unit.fleet import APPS, GIB, TYPE, Costs, api_pod, disk, machine, placed, pool, state
+from tests.unit.fleet import APPS, GIB, TYPE, Costs, api_pod, cluster_result, disk, machine, placed, pool, state
 from tests.unit.test_broken_apps import searched_twice
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import NO_VOLUMES, TYPE_LABEL, aks_read, node
@@ -365,7 +365,7 @@ class AssessTest(unittest.TestCase):
             )
             for name, each in types.items()
         ]
-        source = aks_read(nodes)
+        source = aks_read(nodes, [api_pod("train", node="linux")])
         listed = prices(0.2, 0.08)
         listed[(AZURE, REGION, TYPE, Capacity.REGULAR, System.WINDOWS)] = 0.4
         listed[(AZURE, REGION, TYPE, Capacity.SPOT, System.WINDOWS)] = 0.18
@@ -706,11 +706,6 @@ class ManualTest(unittest.TestCase):
             result.manual,
             (Saving("broken pods", "", "Delete them.", (*rows[1].items, *rows[0].items), ("not read",)),),
         )
-
-
-def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
-    """Give what the part found on a cluster that went through steps, and nothing else of it."""
-    return ClusterResult(where, (), steps, (), (), 0, 0, 0, None, None, (), None, (), (), ())
 
 
 class MayHavePricesTest(unittest.TestCase):

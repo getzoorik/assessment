@@ -492,6 +492,7 @@ def manual_rows(
 ) -> Tuple[Saving, ...]:
     """Give what the customer can save with steps of their own, row by row, in the order the report gives them."""
     return (
+        *kubernetes.manual,
         account.scheduled,
         commitment,
         *kubernetes.fees,

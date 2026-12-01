@@ -632,8 +632,9 @@ def assess(
         ArmMachines(Pipeline([arm_types, *again], tail), unread_arm(reading.source, planned)),
     ]
     manual, left = fleet_rows(reading.cluster, fleet, search, own_steps, tail)
-    # A cluster with no apps is one to delete, so no machine of it is committed to.
-    kept = left if no_apps(snapshot) is not True else ClusterState((), (), ())
+    if no_apps(snapshot) is True:
+        # It is one to delete, so nothing else is done about it, and no machine of it is committed to.
+        manual, left = (), ClusterState((), (), ())
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)
@@ -650,9 +651,9 @@ def assess(
         volumes=snapshot.storage.reason if unknown else None,
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
-        cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices), *may_be_on_host(kept)),
+        cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices), *may_be_on_host(left)),
         manual=manual,
-        all_day=all_day(reading.cluster, kept),
+        all_day=all_day(reading.cluster, left),
     )
 
 

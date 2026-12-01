@@ -30,6 +30,7 @@ from tests.replay.recording import Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayPrompt
 from tests.replay.scenarios import ACCOUNT, SUB
 from tests.unit.account import disk, spec
+from tests.unit.fleet import cluster_result
 from tests.unit.rows import parts_of, saving
 from tests.unit.vms import machine
 from zoorik import CONTACT, __version__
@@ -54,7 +55,8 @@ from zoorik.cli import (
 from zoorik.cloud.keys import AZURE
 from zoorik.console import RUN
 from zoorik.disks.model import DisksResult, Vm, VmResult
-from zoorik.kubernetes.model import KubernetesResult, NotAssessed
+from zoorik.kubernetes.model import ClusterId, KubernetesResult, NotAssessed
+from zoorik.report.parts import merged
 from zoorik.savings import Place
 from zoorik.system.process import Completed
 from zoorik.system.prompt import Prompt
@@ -516,14 +518,20 @@ class ManualRowsTest(unittest.TestCase):
     """The order of the rows that the customer can save with steps of their own."""
 
     def test_clusters_come_first_then_disks_then_vms(self) -> None:
-        """The rows of both, nights and weekends and a commitment, stand where those of the clusters do."""
-        kubernetes = KubernetesResult((), (), (), {}, (saving("fees", 1), saving("support", 1)), (saving("idle", 1),))
+        """The rows of both, nights and weekends and a commitment, stand where those of the clusters do, once each."""
+        cluster = cluster_result(ClusterId(AZURE, SUB, "westeurope", "cluster-one"))
+        cluster = replace(cluster, manual=(saving("broken pods", 1), saving("nights", 1)))
+        fees = (saving("fees", 1), saving("support", 1))
+        kubernetes = KubernetesResult((cluster,), (), (), {}, fees, (saving("idle", 1),))
         account = AccountRows(saving("nights", 1), (saving("free disks", 1),), (saving("stopped VMs", 1),), ())
         item = saving("unused", 2).items
         resources = [Resources((saving("balancers", 1),), Found(item, ())), Resources((), Found(item, ("not read",)))]
         rows = manual_rows(kubernetes, account, saving("commitment", 1), resources)
-        order = ["nights", "commitment", "fees", "support", "balancers", "idle", "free disks", "stopped VMs", ROW]
-        self.assertEqual([row.row for row in rows], order)
+        order = ["broken pods", "nights", "commitment", "fees", "support", "balancers", "idle"]
+        order += ["free disks", "stopped VMs", ROW]
+        found = merged(rows)
+        self.assertEqual([row.row for row in found], order)
+        self.assertEqual([row.month for row in found if row.row == "nights"], [2])
         self.assertEqual(([item.dollars for item in rows[-1].items], rows[-1].unread), ([2, 2], ("not read",)))
 
 
