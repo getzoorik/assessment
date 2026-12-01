@@ -13,7 +13,7 @@ from zoorik.environment import Labels
 from zoorik.errors import AccessDenied, PriceNotFound
 from zoorik.kubernetes.aws_facts import AwsFacts
 from zoorik.kubernetes.facts import Facts, Fee
-from zoorik.pricing.cluster_fees import EksFees
+from zoorik.pricing.fees import AwsFees
 
 NOW = datetime(2026, 12, 1, 9, 40, 7, tzinfo=timezone.utc)
 TIERS = {"tier-xl": 1.65, "tier-2xl": 3.4, "tier-4xl": 6.9, "tier-8xl": 13.9}
@@ -29,7 +29,7 @@ class FactsTestCase(unittest.TestCase):
         self.cli = mock.create_autospec(AwsCli, instance=True)
         self.cli.cluster_versions.return_value = VERSIONS
         self.cli.database_sizes.return_value = [0.0]
-        self.fees = mock.create_autospec(EksFees, instance=True)
+        self.fees = mock.create_autospec(AwsFees, instance=True)
         self.fees.cluster.return_value = 0.1
         self.fees.support.return_value = 0.5
         self.fees.tier.side_effect = lambda region, tier: TIERS[tier]

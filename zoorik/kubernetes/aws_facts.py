@@ -8,7 +8,7 @@ from zoorik.cloud.cli import Window
 from zoorik.environment import Labels, tag_texts
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.facts import Facts, Fee, fee_price
-from zoorik.pricing.cluster_fees import EksFees
+from zoorik.pricing.fees import AwsFees
 from zoorik.system.clock import Clock
 
 SETTLED = "ACTIVE"
@@ -29,7 +29,7 @@ NO_DATABASE_SIZE = "control plane database size not read"
 class AwsFacts:
     """The facts of an account's clusters."""
 
-    def __init__(self, cli: AwsCli, fees: EksFees, clock: Clock) -> None:
+    def __init__(self, cli: AwsCli, fees: AwsFees, clock: Clock) -> None:
         """Read the versions and the databases through cli, for the days up to clock's time, and price with fees."""
         self._cli = cli
         self._fees = fees

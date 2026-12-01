@@ -9,9 +9,8 @@ from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Protocol, Tuple, TypeVar
 
 from zoorik.cloud.aws import AwsCli
-from zoorik.cloud.fields import Record, listed
 from zoorik.errors import PriceNotFound
-from zoorik.pricing.retail import retail_items
+from zoorik.pricing.retail import HourlyItem, hourly_items
 from zoorik.system.http import HttpClient
 from zoorik.system.memo import Memo
 
@@ -38,7 +37,6 @@ US_GOVERNMENT_REGIONS = ("usgov", "usdod")
 OTHER_CLOUDS = ("china",)
 REGULAR = "Consumption"
 DEV_TEST = "DevTestConsumption"
-AZURE_UNITS = ("1 Hour", "1/Hour", "1 GiB Hour")
 LINUX_ENDING = " - Linux"
 # The services of the AWS list, besides EC2.
 ELB_PRICES = "AWSELB"
@@ -75,16 +73,6 @@ class AwsMeter:
     usage: str
 
 
-@dataclass(frozen=True)
-class AzureItem:
-    """One price of a service in a region, in US dollars an hour."""
-
-    kind: str
-    product: str
-    name: str
-    usd: float
-
-
 # A service, and the region whose list prices it.
 ServiceList = Tuple[str, str]
 # A service's prices, by their kind (regular or Dev/Test), product and name.
@@ -98,15 +86,15 @@ def list_region(service: str, region: str) -> str:
     return US_GOVERNMENT if region.startswith(US_GOVERNMENT_REGIONS) else ALL_REGIONS
 
 
-def azure_item(record: Record) -> AzureItem:
-    """Read one item of a service's prices; one that isn't charged by the hour costs nothing an hour."""
-    product, name = record.text("productName"), record.text("meterName")
-    if record.text("serviceName") == APP_SERVICE:
-        # A plan's meters are named in two ways; its SKU, such as P1 v3, is named in one.
-        product = "Linux" if product.endswith(LINUX_ENDING) else "Windows"
-        name = record.text("skuName").replace(" ", "").lower()
-    by_hour = record.text("unitOfMeasure") in AZURE_UNITS
-    return AzureItem(record.text("type"), product, name, record.number("unitPrice") if by_hour else 0.0)
+def meter_of(item: HourlyItem) -> Tuple[str, str, str]:
+    """Give the kind, the product and the name of the meter an item prices.
+
+    An App Service plan's meters are named in two ways; its SKU, such as P1 v3, is named in one.
+    """
+    if item.service != APP_SERVICE:
+        return (item.kind, item.product, item.meter)
+    system = "Linux" if item.product.endswith(LINUX_ENDING) else "Windows"
+    return (item.kind, system, item.sku.replace(" ", "").lower())
 
 
 class AzureUnusedPrices:
@@ -130,15 +118,14 @@ class AzureUnusedPrices:
         raise PriceNotFound(f"no {meter.name} list price in {region}")
 
     def _read(self, key: ServiceList) -> AzurePrices:
-        """Read the lowest positive price of each of a service's meters in a region; an unreadable item prices none."""
+        """Read the lowest positive price of each of a service's meters in a region."""
         service, region = key
         kinds = f"(priceType eq '{REGULAR}' or priceType eq '{DEV_TEST}')"
         query = f"armRegionName eq '{region}' and serviceName eq '{service}' and {kinds}"
         lowest: AzurePrices = {}
-        for item in listed(retail_items(self._http, query), azure_item).read:
-            if item.usd > 0:
-                named = (item.kind, item.product, item.name)
-                lowest[named] = min(item.usd, lowest.get(named, item.usd))
+        for item in hourly_items(self._http, query):
+            meter = meter_of(item)
+            lowest[meter] = min(item.usd, lowest.get(meter, item.usd))
         return lowest
 
 

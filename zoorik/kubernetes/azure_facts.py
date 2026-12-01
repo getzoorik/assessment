@@ -7,7 +7,7 @@ from zoorik.cloud.azure import STOPPED, AksCluster, AksSku, AzureCli, Container
 from zoorik.environment import Labels, non_production, tag_texts
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.facts import Facts, Fee, fee_price
-from zoorik.pricing.cluster_fees import AksFee, AksFees
+from zoorik.pricing.fees import AksFee, AzureFees
 from zoorik.system.memo import Memo
 
 # What a cluster pays, by its SKU. A Base cluster on the Premium tier pays for long-term support, when its plan has it.
@@ -36,7 +36,7 @@ def long_term(record: AksCluster) -> bool:
 class AzureFacts:
     """The facts of some subscriptions' clusters."""
 
-    def __init__(self, cli: AzureCli, subscriptions: Sequence[str], fees: AksFees) -> None:
+    def __init__(self, cli: AzureCli, subscriptions: Sequence[str], fees: AzureFees) -> None:
         """Read the tags of subscriptions and of their resource groups through cli, once, and price fees with fees."""
         self._cli = cli
         self._fees = fees
@@ -116,4 +116,4 @@ class AzureFacts:
 
     def _price(self, record: AksCluster, fee: AksFee) -> Union[float, str]:
         """Give a fee's price in a cluster's region, or why it has none."""
-        return fee_price(lambda: self._fees.hourly(record.location, fee), record.location)
+        return fee_price(lambda: self._fees.cluster(record.location, fee), record.location)

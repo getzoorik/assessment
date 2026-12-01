@@ -106,6 +106,20 @@ class PriceServer:
         return page
 
 
+def hourly_item(service: str, product: str, meter: str, price: object, **changes: object) -> Dict[str, object]:
+    """Make one item of the Azure Retail Prices API: a regular price of one hour, with changes."""
+    kept: Dict[str, object] = {
+        "serviceName": service,
+        "productName": product,
+        "meterName": meter,
+        "skuName": "",
+        "type": "Consumption",
+        "unitOfMeasure": "1 Hour",
+        "unitPrice": price,
+    }
+    return {**kept, **changes}
+
+
 class CloudTestCase(unittest.TestCase):
     """A test with a temporary folder and a virtual clock, whose hosts answer from made-up calls."""
 

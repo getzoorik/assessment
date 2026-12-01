@@ -223,7 +223,15 @@ PLAN_REFUSED = az_failure(PLAN_ARGS, REFUSED_AZURE)
 # Defender for Containers charges $0.0125 an hour for a vCPU.
 DEFENDER_PRICES = retail_prices(
     f"productName eq '{DEFENDER}' and meterName eq '{DEFENDER_VCPU}' and priceType eq 'Consumption'",
-    {"unitOfMeasure": "1/Hour", "unitPrice": 0.0125},
+    {
+        "serviceName": "Microsoft Defender for Cloud",
+        "productName": DEFENDER,
+        "meterName": DEFENDER_VCPU,
+        "skuName": "Standard vCore",
+        "type": "Consumption",
+        "unitOfMeasure": "1/Hour",
+        "unitPrice": 0.0125,
+    },
 )
 
 

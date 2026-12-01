@@ -6,7 +6,7 @@ import urllib.parse
 from typing import Dict, List, Sequence, Tuple
 
 from tests.replay.recording import Call
-from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, failing
+from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, failing, hourly_item
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
@@ -39,23 +39,9 @@ def url(region: str, service: str) -> str:
     return RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": query})
 
 
-def item(service: str, product: str, name: str, price: float, **changes: object) -> Dict[str, object]:
-    """Make one item of a service's prices: a regular price of one hour, with changes."""
-    kept: Dict[str, object] = {
-        "serviceName": service,
-        "productName": product,
-        "meterName": name,
-        "skuName": "",
-        "type": "Consumption",
-        "unitOfMeasure": "1 Hour",
-        "unitPrice": price,
-    }
-    return {**kept, **changes}
-
-
 def plan(product: str, sku: str, price: float, **changes: object) -> Dict[str, object]:
     """Make one App Service price, whose meter's name is its SKU's or one with App added."""
-    return item(APP_SERVICE, product, f"{sku} App", price, skuName=sku, **changes)
+    return hourly_item(APP_SERVICE, product, f"{sku} App", price, skuName=sku, **changes)
 
 
 def no_machine(region: str, size: str) -> float:
@@ -78,16 +64,16 @@ class AzureUnusedPricesTest(unittest.TestCase):
     def test_the_price_is_the_one_of_its_region_product_and_meter(self) -> None:
         """Another meter, or the same meter of another product, isn't the address's price."""
         items = [
-            item(ADDRESSES, "IP Addresses", "Standard IPv4 Static Public IP", 0.005),
-            item(ADDRESSES, "IP Addresses", "Basic IPv4 Static Public IP", 0.0036),
-            item(ADDRESSES, "IP Prefix", "Standard IPv4 Static Public IP", 0.006),
+            hourly_item(ADDRESSES, "IP Addresses", "Standard IPv4 Static Public IP", 0.005),
+            hourly_item(ADDRESSES, "IP Addresses", "Basic IPv4 Static Public IP", 0.0036),
+            hourly_item(ADDRESSES, "IP Prefix", "Standard IPv4 Static Public IP", 0.006),
         ]
         self.assertEqual(self.of("westeurope", ADDRESSES, items, ADDRESS), 0.005)
 
     def test_the_lowest_price_above_zero_counts(self) -> None:
         """Free hours and other rates stand beside the price: 0, 0.007 and 0.006 beside 0.005."""
         name = "Standard IPv4 Static Public IP"
-        items = [item(ADDRESSES, "IP Addresses", name, price) for price in (0.0, 0.007, 0.005, 0.006)]
+        items = [hourly_item(ADDRESSES, "IP Addresses", name, price) for price in (0.0, 0.007, 0.005, 0.006)]
         self.assertEqual(self.of("westeurope", ADDRESSES, items, ADDRESS), 0.005)
 
     def test_only_a_price_by_the_hour_counts(self) -> None:
@@ -95,15 +81,15 @@ class AzureUnusedPricesTest(unittest.TestCase):
         name = "Standard IPv4 Static Public IP"
         for unit in ("1 GB", "1/Month", "1 Day"):
             with self.subTest(unit), self.assertRaises(PriceNotFound):
-                items = [item(ADDRESSES, "IP Addresses", name, 0.005, unitOfMeasure=unit)]
+                items = [hourly_item(ADDRESSES, "IP Addresses", name, 0.005, unitOfMeasure=unit)]
                 self.of("westeurope", ADDRESSES, items, ADDRESS)
-        items = [item(ADDRESSES, "IP Addresses", name, 0.005, unitOfMeasure="1/Hour")]
+        items = [hourly_item(ADDRESSES, "IP Addresses", name, 0.005, unitOfMeasure="1/Hour")]
         self.assertEqual(self.of("westeurope", ADDRESSES, items, ADDRESS), 0.005)
 
     def test_memory_is_priced_by_the_gib_and_the_hour(self) -> None:
         """A plan priced by its memory has its GiB's price of one hour."""
         meter = AzureMeter(FUNCTIONS, "Premium Functions", "Premium Memory Duration")
-        items = [item(FUNCTIONS, "Premium Functions", meter.name, 0.0123, unitOfMeasure="1 GiB Hour")]
+        items = [hourly_item(FUNCTIONS, "Premium Functions", meter.name, 0.0123, unitOfMeasure="1 GiB Hour")]
         self.assertEqual(self.of("westeurope", FUNCTIONS, items, meter), 0.0123)
 
     def test_a_price_the_list_does_not_have_is_named(self) -> None:
@@ -114,9 +100,9 @@ class AzureUnusedPricesTest(unittest.TestCase):
 
     def test_an_item_that_cannot_be_read_prices_nothing(self) -> None:
         """An item without a price leaves the others as they are."""
-        broken = item(ADDRESSES, "IP Addresses", "Standard IPv4 Static Public IP", 0.001)
+        broken = hourly_item(ADDRESSES, "IP Addresses", "Standard IPv4 Static Public IP", 0.001)
         del broken["unitPrice"]
-        whole = item(ADDRESSES, "IP Addresses", "Standard IPv4 Static Public IP", 0.005)
+        whole = hourly_item(ADDRESSES, "IP Addresses", "Standard IPv4 Static Public IP", 0.005)
         self.assertEqual(self.of("westeurope", ADDRESSES, [broken, whole], ADDRESS), 0.005)
 
     def test_balancers_and_nat_gateways_are_listed_for_all_regions_at_once(self) -> None:
@@ -129,10 +115,12 @@ class AzureUnusedPricesTest(unittest.TestCase):
                 ("usdodeast", "US Gov"),
             ):
                 with self.subTest(service=service, region=region):
-                    prices, _ = self.prices({url(listed, service): {"Items": [item(service, "Product", "Gateway", 2)]}})
+                    prices, _ = self.prices(
+                        {url(listed, service): {"Items": [hourly_item(service, "Product", "Gateway", 2)]}}
+                    )
                     self.assertEqual(prices.hourly(region, AzureMeter(service, "Product", "Gateway")), 2)
         firewall = AzureMeter(FIREWALLS, "Azure Firewall", "Standard Deployment")
-        items = [item(FIREWALLS, "Azure Firewall", "Standard Deployment", 1.25)]
+        items = [hourly_item(FIREWALLS, "Azure Firewall", "Standard Deployment", 1.25)]
         self.assertEqual(self.of("usgovvirginia", FIREWALLS, items, firewall), 1.25)
 
     def test_a_region_of_another_cloud_never_gets_the_worldwide_price(self) -> None:

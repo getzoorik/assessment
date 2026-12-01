@@ -11,7 +11,7 @@ from zoorik.environment import Labels
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
 from zoorik.kubernetes.azure_facts import AzureFacts
 from zoorik.kubernetes.facts import Facts, Fee
-from zoorik.pricing.cluster_fees import AksFee, AksFees
+from zoorik.pricing.fees import AksFee, AzureFees
 
 PRICES = {AksFee.STANDARD: 0.1, AksFee.LONG_TERM: 0.6, AksFee.AUTOMATIC: 0.16}
 TO_FREE = Fee("Standard tier to Free", 0.1)
@@ -28,8 +28,8 @@ class FactsTestCase(unittest.TestCase):
         """Answer with a subscription and a group that say nothing, and with PRICES."""
         self.cli = mock.create_autospec(AzureCli, instance=True)
         self.cli.containers.return_value = [SUBSCRIPTION, GROUP]
-        self.fees = mock.create_autospec(AksFees, instance=True)
-        self.fees.hourly.side_effect = lambda region, fee: PRICES[fee]
+        self.fees = mock.create_autospec(AzureFees, instance=True)
+        self.fees.cluster.side_effect = lambda region, fee: PRICES[fee]
 
     def facts(self, record: AksCluster) -> Facts:
         """Give a record's facts."""
@@ -150,9 +150,9 @@ class TierTest(FactsTestCase):
     def test_a_fee_with_no_price_is_named(self) -> None:
         """A meter that isn't listed, and a list that can't be read."""
         dev = aks_record("Standard", tags={"env": "dev"})
-        self.fees.hourly.side_effect = PriceNotFound("no list price for Standard Uptime SLA in westeurope")
+        self.fees.cluster.side_effect = PriceNotFound("no list price for Standard Uptime SLA in westeurope")
         self.assertEqual(self.tier(dev), "no list price for Standard Uptime SLA in westeurope")
-        self.fees.hourly.side_effect = PriceListUnreachable("the public price list is not reachable")
+        self.fees.cluster.side_effect = PriceListUnreachable("the public price list is not reachable")
         reason = "cluster fees not readable for westeurope: the public price list is not reachable"
         self.assertEqual(self.tier(dev), reason)
 
@@ -186,12 +186,12 @@ class SupportTest(FactsTestCase):
         record = aks_record("Premium", support_plan=LONG_TERM)
         for missing in (AksFee.LONG_TERM, AksFee.STANDARD):
 
-            def hourly(region: str, fee: AksFee, missing: AksFee = missing) -> float:
+            def cluster(region: str, fee: AksFee, missing: AksFee = missing) -> float:
                 if fee is missing:
                     raise PriceNotFound(f"no list price for {fee.value[1]} in {region}")
                 return PRICES[fee]
 
-            self.fees.hourly.side_effect = hourly
+            self.fees.cluster.side_effect = cluster
             with self.subTest(missing):
                 self.assertEqual(self.support(record), f"no list price for {missing.value[1]} in westeurope")
 
