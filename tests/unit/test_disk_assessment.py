@@ -46,7 +46,7 @@ from zoorik.disks.model import (
 )
 from zoorik.disks.pools import TOO_BUSY
 from zoorik.errors import AccessDenied, NotMeasured, PriceListUnreachable
-from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey
+from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey, metric_window
 from zoorik.pricing.disks import DiskSpec
 
 GIB = 2**30
@@ -57,6 +57,7 @@ PREMIUM_SSD = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, prem
 CLUSTER_NODES = "could not tell which VMs are cluster nodes: access denied"
 NO_LIMITS = "VM size limits not readable: access denied"
 UNMEASURED = "metrics not readable: access denied"
+WINDOW = metric_window(VirtualClock(FACTS.started))
 UNPRICED = "no list price for E30 LRS in westeurope"
 
 
@@ -552,7 +553,7 @@ class PricesTest(unittest.TestCase):
         listed = Listed(Inventory((windows,), (), (ScopeRead("one", 1, 1),), (), {}))
         clouds = [DiskCloud(AZURE, listed, NotRead(), NotRead(), HalfADollar())]
         console = CapturingConsole().part("Disks")
-        result = DisksAssessment(clouds, VirtualClock(FACTS.started), ReplayPrompt([]), console).run()
+        result = DisksAssessment(clouds, WINDOW, ReplayPrompt([]), console).run()
         self.assertEqual((result.monthly, result.today), ({"data-one": 21}, 21))
 
     def test_a_price_list_that_cannot_be_read_is_named_once_for_each_cloud(self) -> None:
@@ -581,7 +582,7 @@ class PricesTest(unittest.TestCase):
         ]
         console = CapturingConsole()
         prompt = ReplayPrompt([])
-        result = DisksAssessment(clouds, VirtualClock(FACTS.started), prompt, console.part("Disks")).run()
+        result = DisksAssessment(clouds, WINDOW, prompt, console.part("Disks")).run()
         self.assertEqual(
             console.lines["Disks"],
             [

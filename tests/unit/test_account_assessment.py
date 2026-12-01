@@ -2,13 +2,12 @@
 
 import io
 from dataclasses import replace
-from datetime import timedelta
 from typing import AbstractSet, List, Sequence, cast
 
 from tests.replay.bills import DAYS
 from tests.replay.disks import instance_type, skus, vm_size
-from tests.replay.fake_cloud import CapturingConsole
-from tests.replay.scenarios import ACCOUNT, AZURE_SCOPE, EU, Json, aws_call
+from tests.replay.fake_cloud import CapturingConsole, VirtualClock
+from tests.replay.scenarios import ACCOUNT, AZURE_SCOPE, EU, FACTS, Json, aws_call
 from tests.unit import test_account_aws as aws_account_tests
 from tests.unit import test_account_azure as azure_account_tests
 from tests.unit.account import (
@@ -36,11 +35,10 @@ from zoorik.account.machines import CloudMachines
 from zoorik.account.model import AccountEstate, Held
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli
-from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.console import Console
-from zoorik.metrics.model import Average, Load, UseMetrics
+from zoorik.metrics.model import Average, Load, UseMetrics, metric_window
 from zoorik.pricing.machines import AllDay, Committed, System
 from zoorik.savings import Saving
 
@@ -48,6 +46,7 @@ P10 = spec("Premium_LRS", 128, "P10")
 GP3 = spec("gp3", 100, iops=3000, mbps=125)
 
 
+WINDOW = metric_window(VirtualClock(FACTS.started))
 NOTHING = Uses({})
 NO_BILLS = Bills(DAYS, {}, ())
 NOTHING_PAID = Paid(0.0, 0.0)
@@ -89,7 +88,7 @@ class AccountAssessmentTest(CloudTestCase):
 
         The rows are those of the disks, those of the VMs, the schedule and the commitment.
         """
-        part = AccountAssessment(clouds, self.clock, CapturingConsole().part("Account"))
+        part = AccountAssessment(clouds, WINDOW, CapturingConsole().part("Account"))
         read = part.read()
         rows = part.count(read, taken, pooled_vms)
         committed = part.commitment(read, [*all_day, *rows.all_day], bills)
@@ -191,16 +190,11 @@ class AccountAssessmentTest(CloudTestCase):
             with self.subTest(pooled):
                 self.assertEqual(len(self.assessed([cloud], pooled_vms=pooled)[4].items), items)
 
-    def test_the_metrics_are_those_of_the_window_that_was_read(self) -> None:
-        """Even when they are read after the hour has passed."""
+    def test_the_metrics_are_those_of_the_runs_window(self) -> None:
+        """Every one that is read."""
         uses = Uses({})
-        part = AccountAssessment(
-            [azure_cloud(estate(disk("a", P10, EASTUS)), uses)], self.clock, CapturingConsole().part("Account")
-        )
-        found = part.read()
-        self.clock.sleep(3600)
-        part.count(found, frozenset(), frozenset())
-        self.assertEqual([asked[3] for asked in uses.asked], [found.window])
+        self.assessed([azure_cloud(estate(disk("a", P10, EASTUS)), uses)])
+        self.assertEqual([asked[3] for asked in uses.asked], [WINDOW])
 
     def test_a_99_percent_promise_is_a_row_of_its_own(self) -> None:
         """An OS disk's E10 with no operations is $9.60: 19.71 - 9.60 = $10.11. What couldn't be read is in it too."""
@@ -211,16 +205,14 @@ class AccountAssessmentTest(CloudTestCase):
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("a", 10.11)])
         self.assertEqual(row.unread, ("one not read",))
 
-    def test_the_account_is_read_for_the_last_14_days(self) -> None:
-        """Every cloud for the same window, which what was read keeps; the status line shows each read."""
+    def test_the_account_is_read_for_the_runs_window(self) -> None:
+        """Every cloud; the status line shows each read."""
         inventory = Inventory(estate())
         out = io.StringIO()
         console = Console(out, terminal=True)
         cloud = replace(azure_cloud(estate()), inventory=inventory)
-        found = AccountAssessment([cloud], self.clock, console.part("Account")).read()
-        end = self.clock.now().replace(minute=0, second=0, microsecond=0)
-        window = Window(end - timedelta(days=14), end)
-        self.assertEqual((found.window, found.estates, inventory.windows), (window, (estate(),), [window]))
+        found = AccountAssessment([cloud], WINDOW, console.part("Account")).read()
+        self.assertEqual((found.estates, inventory.windows), ((estate(),), [WINDOW]))
         self.assertIn("Account 1/1 VM size lists", out.getvalue())
 
     def test_azures_disks_from_its_records(self) -> None:

@@ -19,6 +19,7 @@ from zoorik.disks.model import DisksResult, Saving, VmResult
 from zoorik.disks.pools import TOO_BUSY
 from zoorik.metrics.aws import AwsUse
 from zoorik.metrics.azure import AzureUse
+from zoorik.metrics.model import metric_window
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 
@@ -70,7 +71,7 @@ def run(scenario: DiskScenario) -> Outcome:
         if scenario.aws is not None:
             aws = AwsCli(host, started)
             clouds.append(aws_disks(aws, scenario.aws, AwsEbsPrices(aws), AwsUse(aws), fake.clock))
-        result = DisksAssessment(clouds, fake.clock, prompt, fake.console.part(PART)).run()
+        result = DisksAssessment(clouds, metric_window(fake.clock), prompt, fake.console.part(PART)).run()
     document: Dict[str, object] = {
         "console": fake.console.lines.get(PART, []),
         "questions": prompt.questions,

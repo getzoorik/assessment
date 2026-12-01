@@ -26,12 +26,11 @@ from zoorik.cloud.azure import AzureCli, AzureScope
 from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import ConsolePart
-from zoorik.metrics.model import UseMetrics, metric_window
+from zoorik.metrics.model import UseMetrics
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.machines import AllDay, MachinePrices
 from zoorik.savings import Saving
-from zoorik.system.clock import Clock
 
 
 @dataclass(frozen=True)
@@ -66,9 +65,8 @@ def aws_account(
 
 @dataclass(frozen=True)
 class AccountRead:
-    """What each cloud's account holds, and the metric window it was read for."""
+    """What each cloud's account holds."""
 
-    window: Window
     estates: Tuple[AccountEstate, ...]
 
     def without(self, nodes: AbstractSet[str]) -> "AccountRead":
@@ -92,17 +90,16 @@ class AccountRows:
 class AccountAssessment:
     """The account part: reads each cloud's disks and VMs, and works out what the customer can save on them."""
 
-    def __init__(self, clouds: Sequence[AccountCloud], clock: Clock, console: ConsolePart) -> None:
-        """Assess the accounts of clouds, in their order, writing to console."""
+    def __init__(self, clouds: Sequence[AccountCloud], window: Window, console: ConsolePart) -> None:
+        """Assess the accounts of clouds, in their order, with window's metrics, writing to console."""
         self._clouds = tuple(clouds)
-        self._clock = clock
+        self._window = window
         self._console = console
 
     def read(self) -> AccountRead:
         """Read every cloud's disks and VMs."""
-        window = metric_window(self._clock)
-        found = [cloud.inventory.read(window, self._console.progress(cloud.reads)) for cloud in self._clouds]
-        return AccountRead(window, tuple(found))
+        reads = [(cloud.inventory, self._console.progress(cloud.reads)) for cloud in self._clouds]
+        return AccountRead(tuple(inventory.read(self._window, progress) for inventory, progress in reads))
 
     def count(self, account: AccountRead, taken: AbstractSet[str], pooled_vms: AbstractSet[str]) -> AccountRows:
         """Give what the customer can save on what was read, but for a commitment.
@@ -113,10 +110,10 @@ class AccountAssessment:
         clouds = {cloud.key: cloud.machines for cloud in self._clouds}
         unread = [text for estate in account.estates for text in estate.machines_unread]
         stopped = stopped_machines(machines, clouds, self._console)
-        fleet = read_fleet(machines, clouds, account.window, self._console)
+        fleet = read_fleet(machines, clouds, self._window, self._console)
         disks = {cloud.key: cloud.disks for cloud in self._clouds}
         every = [disk for estate in account.estates for disk in estate.disks]
-        loads = DiskLoads(disks, every, account.window)
+        loads = DiskLoads(disks, every, self._window)
         cheaper, on_arm, after = CheaperMachines(clouds, loads, pooled_vms, self._console).savings(machines, fleet)
         return AccountRows(
             scheduled=lacking(unread, scheduled_machines(after)),
@@ -139,7 +136,7 @@ class AccountAssessment:
         prices = {key: cloud.prices for key, cloud in clouds.items()}
         unread = [text for estate in account.estates for text in estate.disks_unread]
         yield lacking(unread, free_disks(disks, prices, self._console.progress("unattached disk prices")))
-        for row in CheaperDisks(clouds, account.window, self._console).savings(disks):
+        for row in CheaperDisks(clouds, self._window, self._console).savings(disks):
             yield lacking(unread, row)
 
 

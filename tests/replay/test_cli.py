@@ -24,11 +24,11 @@ from tests.replay.estates import (
     signed_out,
     whole_estate,
 )
-from tests.replay.fake_cloud import CapturingConsole, FakeCloud, FakeRun, Stopped, VirtualClock
+from tests.replay.fake_cloud import CapturingConsole, FakeCloud, FakeRun, Stopped
 from tests.replay.kubernetes import CLUSTER_FEES
 from tests.replay.recording import Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayPrompt
-from tests.replay.scenarios import ACCOUNT, FACTS, SUB
+from tests.replay.scenarios import ACCOUNT, SUB
 from tests.unit.account import disk, spec
 from tests.unit.rows import parts_of, saving
 from tests.unit.vms import machine
@@ -55,7 +55,6 @@ from zoorik.cloud.keys import AZURE
 from zoorik.console import RUN
 from zoorik.disks.model import DisksResult, Vm, VmResult
 from zoorik.kubernetes.model import KubernetesResult, NotAssessed
-from zoorik.metrics.model import metric_window
 from zoorik.savings import Place
 from zoorik.system.process import Completed
 from zoorik.system.prompt import Prompt
@@ -492,7 +491,7 @@ class BilledTest(unittest.TestCase):
             disks_unread=(),
             machines_unread=(),
         )
-        account = AccountRead(metric_window(VirtualClock(FACTS.started)), (estate,))
+        account = AccountRead((estate,))
         machines, disks = billed(clusters, pools, account)
         self.assertEqual([each.region for each in machines], ["region-cluster", "region-vm", "region-machine"])
         self.assertEqual([each.region for each in disks], ["region-cluster", "region-vm", "region-disk"])
@@ -509,7 +508,7 @@ class ClusterMachinesTest(unittest.TestCase):
         estate = AccountEstate((), tuple(replace(machine(), id=each) for each in ("i-01", "01", "i-02")), (), ())
         vms = [Vm(each, "", AZURE, SUB, "", None, False, "", "", "", (), None, None, None, "") for each in VM_IDS]
         pools = DisksResult(tuple(VmResult(vm, (), (), None, None, "", None) for vm in vms), (), (), {}, {})
-        account = AccountRead(metric_window(VirtualClock(FACTS.started)), (estate,))
+        account = AccountRead((estate,))
         self.assertEqual(cluster_machines(clusters, pools, account), {"i-01", VM_IDS[0]})
 
 

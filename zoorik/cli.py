@@ -60,6 +60,7 @@ from zoorik.kubernetes.model import ClusterResult, KubernetesResult, LineResult
 from zoorik.kubernetes.steps.gp3_disks import ROW as GP3_ROW
 from zoorik.metrics.aws import AwsUse
 from zoorik.metrics.azure import AzureUse
+from zoorik.metrics.model import metric_window
 from zoorik.output import report_folder, write_report
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
@@ -436,10 +437,12 @@ def cloud_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -
 def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runtime) -> Results:
     """Read every part side by side, then count what the customer can save on what the first two leave."""
     console, clock = runtime.console, runtime.clock
+    # One window for every metric, however long the run takes.
+    measured = metric_window(clock)
     kubernetes = KubernetesAssessment([cloud.clusters for cloud in clouds], window, console.part(KUBERNETES))
-    disks = DisksAssessment([cloud.disks for cloud in clouds], clock, runtime.prompt, console.part(DISKS))
+    disks = DisksAssessment([cloud.disks for cloud in clouds], measured, runtime.prompt, console.part(DISKS))
     part = console.part(ACCOUNT)
-    account = AccountAssessment([cloud.account for cloud in clouds], clock, part)
+    account = AccountAssessment([cloud.account for cloud in clouds], measured, part)
     clusters, pools, estate = side_by_side(kubernetes.run, disks.run, account.read)
     nodes = cluster_machines(clusters, pools, estate)
     pools, estate = pools.without(nodes), estate.without(nodes)
@@ -447,7 +450,7 @@ def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runti
     rows, bills, resources = side_by_side(
         lambda: account.count(estate, pools.taken, pools.pooled_vms),
         lambda: read_bills(readers, *billed(clusters, pools, estate), bill_days(clock.now())),
-        lambda: read_resources(clouds, clusters, estate.window, part),
+        lambda: read_resources(clouds, clusters, measured, part),
     )
     commitment = account.commitment(estate, (*clusters.all_day, *rows.all_day), bills)
     return Results(clusters, pools, manual_rows(clusters, rows, commitment, resources), bills)

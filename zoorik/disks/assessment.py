@@ -11,6 +11,7 @@ from typing import Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple
 
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope
+from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE, CLOUD_NAMES
 from zoorik.console import ConsolePart, Progress
 from zoorik.disks.aws_inventory import AwsInventory
@@ -44,7 +45,6 @@ from zoorik.metrics.model import (
     Load,
     MetricKey,
     UseMetrics,
-    metric_window,
     peak_of,
 )
 from zoorik.pricing.disks import DiskPrices
@@ -174,10 +174,10 @@ class Sized:
 class DisksAssessment:
     """The disk part: reads each cloud's VMs, asks before reading inside them, and works out each one's saving."""
 
-    def __init__(self, clouds: Sequence[DiskCloud], clock: Clock, prompt: Prompt, console: ConsolePart) -> None:
-        """Assess the VMs of clouds, in their order, asking on prompt and writing to console."""
+    def __init__(self, clouds: Sequence[DiskCloud], window: Window, prompt: Prompt, console: ConsolePart) -> None:
+        """Assess the VMs of clouds, in their order, with window's metrics, asking on prompt and writing to console."""
         self._clouds = {cloud.key: cloud for cloud in clouds}
-        self._clock = clock
+        self._window = window
         self._prompt = prompt
         self._console = console
 
@@ -269,10 +269,9 @@ class DisksAssessment:
         """Read 14 days of metrics for each disk a pool could take, once each, a few at a time."""
         disks = {each.disk.id: each for vm in vms for each in measured_disks(vm, inside.get(vm.id), prices)}
         asked = spread(list(disks.values()))
-        window = metric_window(self._clock)
 
         def hourly(one: Asked) -> Hourly:
-            return self._clouds[one.disk.cloud].metrics.disk(one.disk.id, one.vm, one.lun, window)
+            return self._clouds[one.disk.cloud].metrics.disk(one.disk.id, one.vm, one.lun, self._window)
 
         results = parallel(hourly, asked, self._console.progress("disk metrics"))
         return {one.disk.id: activity_of(result) for one, result in zip(asked, results)}
