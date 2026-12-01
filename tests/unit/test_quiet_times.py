@@ -105,6 +105,12 @@ class FewerCopiesTest(unittest.TestCase):
         self.assertEqual(COPIES_ROW, "fewer copies at quiet times")
         self.assertEqual(COPIES_ASSUMPTION, "2 copies hold each app for 12 hours a day")
 
+    def test_an_app_that_keeps_its_copies_is_out_of_the_report(self) -> None:
+        """On each of 4 machines a copy of web, 3 cores, and on 2 of them one of api, 0.5: web drops to 2, api stays."""
+        web, api = app(4, 3000, per_machine=1), app(2, 500, API, per_machine=1)
+        after = FewerCopies(NOTHING).apply(replace(web, pods=(*web.pods, *api.pods)))
+        self.assertEqual(app_results(after), (AppResult("Deployment", NAMESPACE, "web", 4, 2),))
+
     def test_4_copies_on_4_machines_need_2_for_12_hours(self) -> None:
         """4 copies of 3 cores, one on each of 4 machines at $146: 84 hours of 4 and 84 of 2 are 3 x 146 = $438."""
         self.assertEqual(months(app(4, 3000, per_machine=1), FewerCopies(NOTHING)), (584, 438))
