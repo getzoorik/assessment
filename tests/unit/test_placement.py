@@ -110,6 +110,18 @@ class RequestTest(unittest.TestCase):
         sized = replace(source, requests={"cpu": 2000})
         self.assertEqual(pod_request(sized, requests_of(sized), sized.requests)["cpu"], 2250)
 
+    def test_the_huge_pages_a_whole_pod_asks_for_count(self) -> None:
+        """Kubernetes lets a pod-level request set CPU, memory and huge pages: 1 GiB of these, for all its containers.
+
+        A machine with 512 MiB of them, or with none, doesn't hold the pod.
+        """
+        source = api_pod("job-1", 500, 256 * MEBIBYTE, requests={"hugepages-2Mi": GIB})
+        pod = placed(source, "m1")
+        self.assertEqual(pod.request, {"cpu": 500, "memory": 256 * MEBIBYTE, "hugepages-2Mi": GIB, "pods": 1})
+        for pages, held in ((GIB, True), (GIB // 2, False), (0, False)):
+            target = machine("m1", allocatable={"cpu": 4000, "memory": GIB, "pods": 110, "hugepages-2Mi": pages})
+            self.assertIs(fits(pod, target), held)
+
 
 class FitTest(unittest.TestCase):
     """The rules that need no other pod."""

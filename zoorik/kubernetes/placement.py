@@ -26,8 +26,7 @@ from zoorik.kubectl.objects import (
     Toleration,
 )
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubectl.quantity import CPU
-from zoorik.kubernetes.model import MEMORY, ONE_POOL, PODS, ClusterState, Machine, Pod, Resources
+from zoorik.kubernetes.model import ONE_POOL, PODS, ClusterState, Machine, Pod, Resources
 
 HOSTNAME = "kubernetes.io/hostname"
 OS_LABEL = "kubernetes.io/os"
@@ -62,8 +61,6 @@ NODE_NAME_FIELD = "metadata.name"
 # A spread constraint's node policies: nodeAffinityPolicy is Honor unless set to Ignore, nodeTaintsPolicy the other way.
 IGNORE = "Ignore"
 HONOR = "Honor"
-# The resources a pod-level request may set, standing in for its containers' total.
-POD_LEVEL_RESOURCES = (CPU, MEMORY)
 
 
 # ---------------------------------------------------------------- a pod's request, as the scheduler counts it
@@ -122,7 +119,7 @@ def pod_total(pod: ApiPod, lists: Mapping[str, Resources], pod_level: Optional[R
             starting = largest(starting, added(lists[init.name], sidecars))
     total = largest(total, starting)
     if pod_level is not None:
-        total.update({key: value for key, value in pod_level.items() if key in POD_LEVEL_RESOURCES})
+        total.update(pod_level)
     return total
 
 
