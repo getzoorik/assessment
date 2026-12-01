@@ -75,7 +75,7 @@ The report has two parts, both in US dollars a month at public list prices. The 
 | Cheaper GPU machines | Add a pool of a cheaper type and move the GPU apps to it |
 | ARM machines | Build the images for arm64 too, and add an ARM pool |
 | [Non-production off at nights and weekends](#non-production-off-at-nights-and-weekends) | Set a start and stop schedule |
-| [A 1-year commitment](#a-1-year-commitment) | Buy reservations (Azure) or a Savings Plan (AWS) for the machines that run all day |
+| [A 1-year commitment](#a-1-year-commitment) | Buy reservations (Azure; a savings plan for the sizes that have none) or a Savings Plan (AWS) for the machines that run all day |
 | Cluster fees | Move a control plane to a cheaper tier |
 | Support fees | Upgrade a cluster to a Kubernetes version in standard support |
 | Shared load balancer (EKS) | Give the Ingresses that can share a load balancer one group |
