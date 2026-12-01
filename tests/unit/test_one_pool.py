@@ -149,9 +149,13 @@ class PoolsTest(unittest.TestCase):
         self.assertEqual(packed(two(*in_pools(hourly=(0.1, 0.2)), pods)), (219, 146, {"a": "m2", "b": "m2"}))
 
     def test_a_pools_label_by_notin_or_exists_is_a_pools_too(self) -> None:
-        """Team NotIn (a) holds for b's machine and not a's, and owner Exists for b's alone: b joins a on m1, at $73."""
-        labels = ({"team": "a"}, {"team": "b", "owner": "b"})
-        for requirement in (Requirement("team", "NotIn", ("a",)), Requirement("owner", "Exists", ())):
+        """Team NotIn (a) holds for b's machine and not a's, and owner Exists for b's alone: b joins a on m1, at $73.
+
+        So it does where a's machine alone has a label that b must run without.
+        """
+        labels = ({"team": "a", "only": "a"}, {"team": "b", "owner": "b"})
+        without = Requirement("only", "DoesNotExist", ())
+        for requirement in (Requirement("team", "NotIn", ("a",)), Requirement("owner", "Exists", ()), without):
             with self.subTest(requirement.operator):
                 pods = [api_pod("a", 1000), api_pod("b", 1000, node_affinity=terms(requirement))]
                 today = two(*in_pools(labels, hourly=(0.1, 0.2)), pods)

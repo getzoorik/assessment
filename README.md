@@ -430,7 +430,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 **Step 7, fewer copies at quiet times.** Apps with copies to spare and no autoscaler run fewer of them for half of the hours, 12 a day, and today's count for the other half.
 - An app is a Deployment or an Argo Rollout, and its copies are its pods the run read. StatefulSets, DaemonSets and Jobs stay as they are, and so does an app the platform puts back as it was (`addonmanager.kubernetes.io/mode: Reconcile`).
 - An app with 3 or more copies and no HorizontalPodAutoscaler (one whose scale target is the app) runs 2 at quiet times. The copies kept are its first by name. Disruption budgets don't count.
-- At quiet times the pods are packed onto as few of step 6's machines as hold them, by step 2's rules.
+- At quiet times the pods are packed onto as few of step 6's machines as hold them, by step 2's rules. A pod that stays on its machine needs no new spread when other copies stop.
 - A cluster whose HorizontalPodAutoscalers couldn't be read gets no steps 7 and 8, and the report says why.
 - The report states the assumption beside the figure: 2 copies hold each app for 12 hours a day.
 

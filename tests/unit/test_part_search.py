@@ -22,6 +22,7 @@ from zoorik.kubectl.objects import (
     SpreadConstraint,
     Toleration,
 )
+from zoorik.kubernetes import packing
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import AGENT_POOL_LABEL, NO_CONTROLLER, NODE_GROUP, NODE_POOL, TYPE_LABEL
 from zoorik.kubernetes.model import ONE_POOL, UNBOUNDED, ClusterState, Machine, Pod, Rate, Workload
@@ -116,6 +117,14 @@ class WorkedFigureTest(unittest.TestCase):
         self.assertEqual([(each.pool, each.machine_type) for each in after.machines], [(ONE_POOL.id, D8S)])
         self.assertEqual({(pod.node, pod.pool) for pod in after.pods}, {(after.machines[0].name, ONE_POOL.id)})
         self.assertEqual(after.pools, (pool(), ONE_POOL))
+
+    def test_a_packing_that_takes_too_many_rounds_is_not_applied(self) -> None:
+        """One round where none is the most: the machines stay, at $292, with a System one among them or without."""
+        for system in (False, True):
+            with self.subTest(system=system), mock.patch.object(packing, "ROUNDS", 0):
+                machines = [machine("m1", system=system), machine("m2")]
+                before = state([pool()], machines, one_each(3, 2500)[1:])
+                self.assertEqual(month(moved_to(before, offer(D8S, 0.3, 7.8, 32))), 292)
 
     def test_a_new_machine_is_as_its_part_its_zone_and_its_type_are(self) -> None:
         """It has the zone's labels and the part's taints, and the name, type, disks, slots and price of its own."""
@@ -792,6 +801,18 @@ class MixTest(unittest.TestCase):
         before = state([pool()], on_b(5), pods)
         after = moved_to(before, offer("x", 0.2, 4), offer("y", 0.11, 2), offer("z", 0.06, 1))
         self.assertEqual((month(before), month(after)), (1095, 562))
+
+    def test_a_mix_leaves_the_pods_that_keep_their_machine_spread_as_they_must_be(self) -> None:
+        """Five pods of 1.1 cores on five b.xlarge, $1,095. Two x (4 cores, $146) hold three and two of them, $292.
+
+        One y of 2 cores at $65.70 for each of the last two gives 146 + 131.4, $277. Spread over machines, web may not
+        be three on a machine beside two that hold one, so it stays on the two x; five y would cost $329.
+        """
+        for spread, expected in (((), 277), ((spread_over(HOSTNAME),), 292)):
+            with self.subTest(spread):
+                before = state([pool()], on_b(5), one_each(5, 1100, labels={"app": "web"}, spread=spread))
+                after = moved_to(before, offer("x", 0.2, 4), offer("y", 0.09, 2))
+                self.assertEqual((month(before), month(after)), (1095, expected))
 
     def test_in_a_mix_a_pods_home_is_its_machine_of_the_base(self) -> None:
         """By then the pods are on three new D4s v5, $438: the mix moves those of the last two to a D8s v5, $409.

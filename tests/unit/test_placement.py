@@ -450,6 +450,18 @@ class SpreadTest(unittest.TestCase):
         made.place(placed(replace(other, name="web-2"), "m1"), machines[0])
         self.assertEqual(allowed(made, pod, machines), ["m1"])
 
+    def test_a_replica_on_a_machine_that_does_not_count_is_not_counted(self) -> None:
+        """Web-1 is on zone 1's m2, whose taint the next replica has to honor: both zones count 0, so either takes it.
+
+        Were web-1 counted, zone 1 would be at 1 + 1 - 0. It is placed before the counts are kept, and then another is.
+        """
+        zone = spread(ZONE_LABEL, node_taints_policy="Honor")
+        machines = [machine("m1", "zone-1"), machine("m2", "zone-1", taints=(taint("db"),)), machine("m3", "zone-2")]
+        made = board(machines, [web("web-1", "m2", zone)])
+        self.assertEqual(allowed(made, web("web-2", "m1", zone), machines), ["m1", "m3"])
+        made.place(web("web-3", "m2", zone), machines[1])
+        self.assertEqual(allowed(made, web("web-2", "m1", zone), machines), ["m1", "m3"])
+
     def test_fewer_domains_than_min_domains_make_the_minimum_0(self) -> None:
         """Two zones hold a replica each; with minDomains 3 the global minimum is 0, so no zone takes a second."""
         machines = [machine("m1", "zone-1"), machine("m2", "zone-2")]
@@ -496,7 +508,7 @@ class SpreadTest(unittest.TestCase):
         self.assertEqual(allowed(made, web("web-2", "m1", soft), machines), ["m1", "m2"])
         self.assertEqual(allowed(made, web("web-2", "m1", replace(soft, topology_key="rack")), machines), ["m1", "m2"])
 
-    def test_a_replica_on_a_machine_that_does_not_count_is_not_counted(self) -> None:
+    def test_a_replica_on_a_machine_the_pod_cant_select_is_not_counted(self) -> None:
         """Web selects tier=db, which m1 and m2 have, one in each zone, and m3 in zone 1 has not: its replica is out.
 
         So zone 1 counts none and web may join it. It makes no odds whether the counts were first kept before.
@@ -563,6 +575,8 @@ class PodAffinityTest(unittest.TestCase):
         self.assertEqual(allowed(board(machines), first, machines), ["m1", "m2"])
         stranger = placed(api_pod("app-1", affinity=(term(WEB),)), "m1")
         self.assertEqual(allowed(board(machines), stranger, machines), [])
+        # The next of the group goes where the first is.
+        self.assertEqual(allowed(board(machines, [replace(first, node="m2")]), first, machines), ["m2"])
 
     def test_a_pod_is_the_first_of_a_group_only_when_all_of_its_terms_select_it(self) -> None:
         """Web needs a web and a cache beside it: no cache is there, and it is none."""
