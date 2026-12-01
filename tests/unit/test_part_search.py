@@ -11,6 +11,7 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Sequence, Tuple
 from unittest import mock
 
 from tests.unit.fleet import APPS, GIB, TYPE, api_pod, disk, machine, placed, pool, state, taint
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import (
     AffinityTerm,
     Container,
@@ -21,7 +22,6 @@ from zoorik.kubectl.objects import (
     SpreadConstraint,
     Toleration,
 )
-from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, ULTRA
 from zoorik.kubernetes.collect import AGENT_POOL_LABEL, NO_CONTROLLER, NODE_GROUP, NODE_POOL, TYPE_LABEL
 from zoorik.kubernetes.model import ONE_POOL, UNBOUNDED, ClusterState, Machine, Pod, Rate, Workload

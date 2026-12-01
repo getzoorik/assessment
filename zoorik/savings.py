@@ -6,6 +6,9 @@ from typing import Iterable, Tuple
 
 from zoorik.format import cents, half_up
 
+# How a row of the first part is saved, as its todo says: a product makes the change, or the cost goes with that change.
+DIRECT, INDIRECT = "direct", "indirect"
+
 
 class Kind(Enum):
     """A kind of name the report shows, by the prefix its hash takes."""
@@ -20,16 +23,19 @@ class Kind(Enum):
     DISK = "disk-"
     RESOURCE = "res-"
     MOUNT = "mount-"
+    # A machine or disk type: a name of the cloud's, which the report never hides.
+    TYPE = ""
 
 
 @dataclass(frozen=True)
 class Place:
-    """Where a thing is: its cloud, its subscription or account, its region, and its cluster ("" when it is in none)."""
+    """Where a thing is: its cloud, subscription or account and region, then its cluster and namespace ("" for none)."""
 
     cloud: str
     account: str
     region: str
     cluster: str = ""
+    namespace: str = ""
 
 
 @dataclass(frozen=True)
@@ -45,7 +51,10 @@ class Item:
 
 @dataclass(frozen=True)
 class Saving:
-    """A saving: its row, what it assumes ("" for nothing), what to do for it, its items, and what it lacks."""
+    """A saving: its row, what it assumes ("" for nothing), what to do for it, its items, and what it lacks.
+
+    In the first part, what to do is how it is saved: DIRECT or INDIRECT.
+    """
 
     row: str
     assumption: str
@@ -57,7 +66,8 @@ class Saving:
     @property
     def month(self) -> int:
         """Give the saving a month in whole dollars: its items added to the cent, then rounded half up."""
-        return half_up(sum(item.dollars for item in self.items))
+        # Adding thousands of cents in floats drifts, and by how much depends on Python's version.
+        return half_up(cents(sum(cents(item.dollars) for item in self.items)))
 
 
 def counted(items: Iterable[Item]) -> Tuple[Item, ...]:

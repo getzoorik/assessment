@@ -3,13 +3,12 @@
 import re
 
 from zoorik.cloud.keys import AWS
-from zoorik.format import GIB, half_up, usd
+from zoorik.format import GIB, cents, half_up, usd
 from zoorik.report.blocks import Cell
 from zoorik.report.pdf import GREEN_INK, SEPARATOR
 
 MINUS = "\u2212"
 ARROW = "\u2192"
-TIMES = "\xd7"
 # The middle dot between the items of a meta line, such as a cluster's platform and its region.
 DOT = f" {SEPARATOR} "
 # GB in a TB, as disk sizes count them.
@@ -27,6 +26,11 @@ def less(dollars: int) -> str:
     return MINUS + usd(dollars) if dollars > 0 else "$0"
 
 
+def to_the_cent(dollars: float) -> str:
+    """Write what one item saves: the minus sign and the dollars with two decimals, such as -$3.65."""
+    return f"{MINUS}${cents(dollars):,.2f}"
+
+
 def percent(part: int, whole: int) -> int:
     """Give part's share of whole in whole percent, halves up; a share of nothing is 0."""
     return half_up(100 * part / whole) if whole > 0 else 0
@@ -40,6 +44,12 @@ def pill(saving: int, today: int) -> str:
 def assumption(text: str) -> str:
     """Write the assumption a figure rests on as the line under it; "" for a figure that rests on none."""
     return f"Assumption: {text}" if text else ""
+
+
+def titled(row: str) -> str:
+    """Give a row's text as a title: a capital on its first word, unless that is a name with a digit, such as gp3."""
+    first = row.split(" ", 1)[0]
+    return row if any(letter.isdigit() for letter in first) else row[:1].upper() + row[1:]
 
 
 def saving_cell(dollars: int) -> Cell:

@@ -6,11 +6,13 @@ from typing import Dict, Mapping, Optional, Sequence
 from unittest import mock
 
 from tests.replay.clusters import AKS
-from tests.replay.scenarios import ACCOUNT, AWS_SCOPE, AZURE_SCOPE, EU, SUB
+from tests.replay.fake_cloud import VirtualClock
+from tests.replay.scenarios import ACCOUNT, AWS_SCOPE, AZURE_SCOPE, EU, FACTS, SUB
 from tests.unit.clis import CloudTestCase, answer, az
+from tests.unit.records import eks_record
 from tests.unit.test_collect import INSTANCES, karpenter, managed, node, provider, snapshot
-from zoorik.cloud.aws import AwsCli, EksCluster
-from zoorik.cloud.azure import AzureCli
+from zoorik.cloud.aws import AwsCli
+from zoorik.cloud.azure import AksSku, AzureCli
 from zoorik.cloud.fields import Listed, Record, Unreadable
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
@@ -19,6 +21,8 @@ from zoorik.kubectl.direct import UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
 from zoorik.kubectl.objects import Node
 from zoorik.kubectl.usage import SampleWindow
+from zoorik.kubernetes.aws_facts import AwsFacts
+from zoorik.kubernetes.azure_facts import AzureFacts
 from zoorik.kubernetes.discovery import (
     NO_NAME,
     PRIVATE_ENDPOINT,
@@ -57,7 +61,29 @@ class AksSourceTest(CloudTestCase):
         host, _ = self.host([answer(az("aks", "list", "--subscription", SUB), list(records))])
         azure = AzureCli(host, StartedCommands())
         readers = Readers(lambda config: DirectKubeApi(host, config), lambda cluster: InvokeKubeApi(azure, cluster))
-        return AksSource(azure, AZURE_SCOPE, readers, False).clusters(ignore)
+        return AksSource(azure, AZURE_SCOPE, readers, self.facts, VirtualClock(FACTS.started)).clusters(ignore)
+
+    def setUp(self) -> None:
+        """Give each record's name as its facts."""
+        super().setUp()
+        self.facts = mock.create_autospec(AzureFacts, instance=True)
+        self.facts.facts.side_effect = lambda each: each.name
+
+    def test_a_cluster_is_known_by_its_record_whether_it_is_read_or_not(self) -> None:
+        """One that is read, one that is stopped and one whose command invoke is off; not one with no record."""
+        hidden = {"enablePrivateCluster": True, "disableRunCommand": True}
+        found = self.found(
+            [
+                record("cluster-public"),
+                record("cluster-stopped", powerState={"code": "Stopped"}),
+                record("cluster-hidden", apiServerAccessProfile=hidden),
+                record("cluster-odd", None),
+            ]
+        )
+        self.assertEqual(len(found.targets), 1)
+        names = ["cluster-hidden", "cluster-public", "cluster-stopped"]
+        self.assertEqual([each.cluster.name for each in found.known], names)
+        self.assertEqual([each.facts() for each in found.known], names)
 
     def test_only_a_stopped_cluster_is_left_unread_for_its_power(self) -> None:
         """A cluster whose power Azure doesn't report, or reports as anything but Stopped, is read as a running one."""
@@ -75,7 +101,7 @@ class AksSourceTest(CloudTestCase):
             ["cluster-running", "cluster-silent", "cluster-starting"],
         )
         self.assertEqual(
-            found.not_assessed, (NotAssessed(AZURE, SUB, "westeurope", "cluster-stopped", STOPPED_REASON),)
+            found.not_assessed, (NotAssessed(AZURE, SUB, "westeurope", "cluster-stopped", STOPPED_REASON, runs=False),)
         )
 
     def test_each_vcpu_of_a_cluster_of_aks_automatic_has_a_fee(self) -> None:
@@ -86,8 +112,8 @@ class AksSourceTest(CloudTestCase):
         cli = mock.create_autospec(AzureCli, instance=True)
         cli.write_kubeconfig.return_value = "kubeconfig"
         for automatic in (True, False):
-            aks = replace(AKS, automatic=automatic)
-            for target in (AksDirect(cli, aks, readers), AksInvoke(aks, readers)):
+            aks = replace(AKS, sku=AksSku("Automatic" if automatic else "Base", "Standard"))
+            for target in (AksDirect(cli, aks, readers), AksInvoke(aks, lambda cluster: api)):
                 with self.subTest(automatic, target=type(target)):
                     self.assertEqual(target.read(SampleWindow(0)).vcpu_fee, automatic)
 
@@ -129,7 +155,7 @@ class EksDirectTest(unittest.TestCase):
     def target(self, api: DirectKubeApi, public: Optional[bool] = True) -> EksDirect:
         """Make a cluster read through api, whose endpoint is public, private only, or not said."""
         readers = Readers(direct=lambda config: api, invoke=mock.Mock())
-        return EksDirect(self.cli, ACCOUNT, EksCluster(EU, "cluster-one", "ACTIVE", public), readers)
+        return EksDirect(self.cli, ACCOUNT, eks_record(public_endpoint=public), readers)
 
     def read(self, *nodes: Node) -> ClusterRead:
         """Read a cluster of nodes."""
@@ -183,13 +209,28 @@ class EksSourceTest(unittest.TestCase):
         statuses = ("ACTIVE", "CREATING", "DELETING", "FAILED", "PENDING", "UPDATING")
         cli = mock.create_autospec(AwsCli, instance=True)
         cli.cluster_names.return_value = statuses
-        cli.cluster.side_effect = lambda region, name: EksCluster(region, name, name, True)
-        found = EksSource(cli, AWS_SCOPE, mock.Mock()).clusters(ignore)
+        cli.cluster.side_effect = lambda region, name: eks_record(region=region, name=name, status=name)
+        facts = mock.create_autospec(AwsFacts, instance=True)
+        facts.facts.side_effect = lambda each: each.status
+        found = EksSource(cli, AWS_SCOPE, mock.Mock(), facts, VirtualClock(FACTS.started)).clusters(ignore)
         self.assertEqual([target.cluster.name for target in found.targets], ["ACTIVE", "UPDATING"])
         self.assertEqual(
             found.not_assessed,
             tuple(
-                NotAssessed(AWS, ACCOUNT, EU, status, f"the cluster's status is {status}")
+                NotAssessed(AWS, ACCOUNT, EU, status, f"the cluster's status is {status}", runs=False)
                 for status in ("CREATING", "DELETING", "FAILED", "PENDING")
             ),
         )
+        self.assertEqual(tuple(each.cluster.name for each in found.known), statuses)
+        self.assertEqual(tuple(each.facts() for each in found.known), statuses)
+
+    def test_a_cluster_whose_record_cant_be_read_isnt_known(self) -> None:
+        """It is named with the reason, and the other is read."""
+        cli = mock.create_autospec(AwsCli, instance=True)
+        cli.cluster_names.return_value = ["cluster-one", "cluster-two"]
+        cli.cluster.side_effect = [AccessDenied("access denied"), eks_record(name="cluster-two")]
+        facts = mock.create_autospec(AwsFacts, instance=True)
+        found = EksSource(cli, AWS_SCOPE, mock.Mock(), facts, VirtualClock(FACTS.started)).clusters(ignore)
+        reason = "could not read the cluster: access denied"
+        self.assertEqual(found.not_assessed, (NotAssessed(AWS, ACCOUNT, EU, "cluster-one", reason),))
+        self.assertEqual([each.cluster.name for each in found.known], ["cluster-two"])

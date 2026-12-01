@@ -7,8 +7,9 @@ from typing import List
 
 from tests.unit.fleet import TYPE, machine, pool, state
 from zoorik.kubernetes.model import ClusterState, Machine, Phase, Rate, StepResult
-from zoorik.kubernetes.steps import DIRECT, Pipeline, Step, fleet_month, line_months, month
+from zoorik.kubernetes.steps import Pipeline, Step, fleet_month, line_months, month
 from zoorik.pricing.machines import Capacity
+from zoorik.savings import DIRECT
 
 # $158.30 a month: 730 x (0.20 + 0.01) + 5.
 WHOLE = Rate(0.2, fee=0.01, disk=5, spot=0.05)

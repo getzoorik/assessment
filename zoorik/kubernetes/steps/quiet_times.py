@@ -16,9 +16,9 @@ from typing import Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence,
 from zoorik.kubectl.objects import ADDON_MODE
 from zoorik.kubernetes.autoscalers import Autoscaled
 from zoorik.kubernetes.model import WEEK, ClusterState, Pod, Workload
-from zoorik.kubernetes.steps import DIRECT
 from zoorik.kubernetes.steps.packed import phase
 from zoorik.kubernetes.steps.smaller_pods import RECONCILE
+from zoorik.savings import DIRECT
 
 COPIES_ROW = "fewer copies at quiet times"
 COPIES_ASSUMPTION = "2 copies hold each app for 12 hours a day"

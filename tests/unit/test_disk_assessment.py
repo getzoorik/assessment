@@ -1,8 +1,9 @@
 """The disk part's judgement: what rules a pool out, what a pool saves, and what the data disks cost today."""
 
+import threading
 import unittest
 from dataclasses import replace
-from typing import Dict, Mapping, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.fake_cloud import CapturingConsole, VirtualClock
 from tests.replay.replay import ReplayPrompt
@@ -20,7 +21,6 @@ from zoorik.disks.assessment import (
     Figures,
     activity_of,
     assess,
-    cost_today,
     groups,
     inventory_lines,
     measured_disks,
@@ -33,12 +33,11 @@ from zoorik.disks.model import (
     AzureLimits,
     DataDisk,
     Disk,
+    DisksResult,
     EbsLimits,
     Guest,
-    Hourly,
     Inside,
     Inventory,
-    Load,
     NotAssessed,
     Price,
     ScopeRead,
@@ -47,7 +46,8 @@ from zoorik.disks.model import (
     VmResult,
 )
 from zoorik.disks.pools import TOO_BUSY
-from zoorik.errors import AccessDenied, PriceListUnreachable
+from zoorik.errors import AccessDenied, NotMeasured, PriceListUnreachable
+from zoorik.metrics.model import Hourly, Load, MachineUse, MetricKey, metric_window
 from zoorik.pricing.disks import DiskSpec
 
 GIB = 2**30
@@ -58,6 +58,7 @@ PREMIUM_SSD = AzureLimits(slots=16, uncached_iops=12800, uncached_mbps=290, prem
 CLUSTER_NODES = "could not tell which VMs are cluster nodes: access denied"
 NO_LIMITS = "VM size limits not readable: access denied"
 UNMEASURED = "metrics not readable: access denied"
+WINDOW = metric_window(VirtualClock(FACTS.started))
 UNPRICED = "no list price for E30 LRS in westeurope"
 
 
@@ -116,24 +117,32 @@ def figures(prices: Mapping[str, Optional[float]], activity: Mapping[str, Activi
     return Figures(listed, activity, DollarPerGib())
 
 
-class CostTodayTest(unittest.TestCase):
-    """cost_today."""
+def result_of(*vms: Vm, monthly: Mapping[str, int]) -> DisksResult:
+    """Give the part's result of VMs that nothing was found on."""
+    return DisksResult(tuple(VmResult(each, (), (), None, None, "", None) for each in vms), (), (), {}, monthly)
 
-    def test_each_priced_disk_counts_once_and_rounds_half_up(self) -> None:
-        """A disk two VMs share counts once; a VM with an unpriced disk adds its priced one; 20.50 rounds to 21."""
+
+class CostTodayTest(unittest.TestCase):
+    """The cost today of a result, and a result without some of its VMs."""
+
+    def test_each_priced_disk_counts_once(self) -> None:
+        """A disk two VMs share counts once, and a VM with an unpriced disk adds its priced one: 70 + 130 + 21."""
         shared = disk("shared-one", shared=True)
         vms = [
             vm("vm-one", attached(0, shared), attached(1, disk("data-one"))),
             vm("vm-two", attached(0, shared)),
             vm("vm-three", attached(0, disk("priced")), attached(1, disk("unpriced")), attached(2, None, "no record")),
         ]
-        prices = {
-            "shared-one": Price(70.0, ""),
-            "data-one": Price(130.0, ""),
-            "priced": Price(20.5, ""),
-            "unpriced": Price(None, UNPRICED),
-        }
-        self.assertEqual(cost_today(vms, prices), 70 + 130 + 21)
+        monthly = {"shared-one": 70, "data-one": 130, "priced": 21}
+        self.assertEqual(result_of(*vms, monthly=monthly).today, 221)
+
+    def test_a_clusters_machine_counts_nothing(self) -> None:
+        """Its own disk's 130 goes, and what it shares with another VM, 70, stays."""
+        shared = disk("shared-one", shared=True)
+        node = vm("node", attached(0, shared), attached(1, disk("data-one")))
+        whole = result_of(node, vm("vm-two", attached(0, shared)), monthly={"shared-one": 70, "data-one": 130})
+        self.assertEqual((whole.today, whole.without({node.id}).today), (200, 70))
+        self.assertEqual(whole.without({"/vms/another"}), whole)
 
 
 class InventoryLinesTest(unittest.TestCase):
@@ -243,7 +252,8 @@ class GroupsTest(unittest.TestCase):
         machine = vm("vm-one", *(attached(lun, disk(f"data-{lun}")) for lun in range(3)))
         found = guest({0: ("/a",), 1: ("/b",), 2: ("/c",)}, {"/a": 100, "/b": 100})
         prices = figures({"data-0": 130.0, "data-1": None, "data-2": 130.0}, {}).prices
-        self.assertEqual([item.id for item in measured_disks(machine, Inside(found, ""), prices)], ["data-0"])
+        asked = measured_disks(machine, Inside(found, ""), prices)
+        self.assertEqual([(one.disk.id, one.vm.id, one.lun) for one in asked], [("data-0", machine.id, 0)])
         self.assertEqual(measured_disks(machine, Inside(None, "declined at the prompt"), prices), [])
 
 
@@ -468,6 +478,24 @@ class AssessTest(unittest.TestCase):
         """An empty answer is 14 days with no data point."""
         self.assertEqual(activity_of({}), Activity(None, "no metric data in the last 14 days"))
 
+    def test_a_disk_whose_metrics_dont_say_what_it_did_keeps_the_reason_as_it_is(self) -> None:
+        """Its metrics could be read, so nothing says they couldn't."""
+        self.assertEqual(activity_of(NotMeasured("its disk moved")), Activity(None, "its disk moved"))
+
+
+class TakenTest(unittest.TestCase):
+    """DisksResult.taken and DisksResult.pooled_vms."""
+
+    def test_the_disks_that_a_pool_replaces_are_taken(self) -> None:
+        """/busy's disk stays beside /quiet's pool, as does the disk of a VM with no saving."""
+        pooled = vm("vm-one", attached(0, disk("busy")), attached(1, disk("quiet")))
+        found = guest({0: ("/busy",), 1: ("/quiet",)}, {"/busy": 100, "/quiet": 100})
+        prices = figures({"busy": 500.0, "quiet": 500.0}, {"busy": busy(5000), "quiet": busy(100)})
+        none = vm("vm-two", attached(0, disk("alone")))
+        results = (assess(pooled, Inside(found, ""), prices), assess(none, None, figures({"alone": 500.0}, {})))
+        whole = DisksResult(results, (), (), {}, {})
+        self.assertEqual((whole.taken, whole.pooled_vms), ({"quiet"}, {pooled.id}))
+
 
 class Listed:
     """An inventory that gives the same VMs at each read."""
@@ -492,9 +520,13 @@ class NotRead:
         """Fail: no VM here may be read inside."""
         raise AssertionError(f"read inside {vm.name}")
 
-    def hourly(self, disk: Disk, window: Window) -> Hourly:
+    def machine(self, vm: MetricKey, window: Window) -> MachineUse:
+        """Fail: no VM here may be measured."""
+        raise AssertionError(f"measured {vm.id}")
+
+    def disk(self, disk: str, vm: MetricKey, lun: int, window: Window) -> Hourly:
         """Fail: no disk here may be measured."""
-        raise AssertionError(f"measured {disk.id}")
+        raise AssertionError(f"measured {disk}")
 
 
 class Unreachable:
@@ -505,8 +537,69 @@ class Unreachable:
         raise PriceListUnreachable(f"the price list did not answer for {region}")
 
 
+class HalfADollar:
+    """A price list on which each disk costs $20.50 a month."""
+
+    def monthly(self, region: str, disk: DiskSpec) -> float:
+        """Give $20.50."""
+        return 20.5
+
+
+class Together(NotRead):
+    """Two clouds' VMs, whose reads wait for each other. It keeps what happened, in order."""
+
+    def __init__(self) -> None:
+        """Wait for two reads, and fail when the other one doesn't begin."""
+        self._both = threading.Barrier(2, timeout=10)
+        self.happened: List[str] = []
+
+    def question(self, vms: Sequence[Vm]) -> str:
+        """Name the VMs."""
+        return ", ".join(each.name for each in vms)
+
+    def ask(self, question: str) -> Optional[bool]:
+        """Answer yes."""
+        self.happened.append(f"asked about {question}")
+        return True
+
+    def read(self, vm: Vm) -> Guest:
+        """Wait for the other cloud's read, then give nothing."""
+        self.happened.append("read")
+        self._both.wait()
+        raise AccessDenied(f"{vm.name} answered nothing")
+
+
+class InsideTest(unittest.TestCase):
+    """The reads inside the VMs of two clouds."""
+
+    def test_both_questions_come_first_then_both_clouds_are_read_side_by_side(self) -> None:
+        """Reading inside many VMs takes long: nobody has to wait for the second question."""
+        one = vm("vm-one", attached(0, disk("data-one")))
+        two = replace(vm("i-01", attached(0, disk("vol-01"))), cloud=AWS)
+        both = Together()
+        clouds = [
+            DiskCloud(each.cloud, Listed(Inventory((each,), (), (), (), {})), both, both, HalfADollar())
+            for each in (one, two)
+        ]
+        result = DisksAssessment(clouds, WINDOW, both, CapturingConsole().part("Disks")).run()
+        self.assertEqual(both.happened, ["asked about vm-one", "asked about i-01", "read", "read"])
+        self.assertEqual(
+            [each.reasons for each in result.vms],
+            [(f"disk usage not read: {name} answered nothing",) for name in ("vm-one", "i-01")],
+        )
+
+
 class PricesTest(unittest.TestCase):
     """DisksAssessment's list prices."""
+
+    def test_a_disks_month_rounds_half_up(self) -> None:
+        """$20.50 is $21."""
+        windows = replace(vm("vm-one", attached(0, disk("data-one"))), os_type="Windows")
+        listed = Listed(Inventory((windows,), (), (ScopeRead("one", 1, 1),), (), {}))
+        clouds = [DiskCloud(AZURE, listed, NotRead(), NotRead(), HalfADollar())]
+        console = CapturingConsole().part("Disks")
+        result = DisksAssessment(clouds, WINDOW, ReplayPrompt([]), console).run()
+        self.assertEqual((result.monthly, result.today), ({"data-one": 21}, 21))
 
     def test_a_price_list_that_cannot_be_read_is_named_once_for_each_cloud(self) -> None:
         """Each disk says its region's price list was not read; each cloud's line gives the first reason in order."""
@@ -534,7 +627,7 @@ class PricesTest(unittest.TestCase):
         ]
         console = CapturingConsole()
         prompt = ReplayPrompt([])
-        result = DisksAssessment(clouds, VirtualClock(FACTS.started), prompt, console.part("Disks")).run()
+        result = DisksAssessment(clouds, WINDOW, prompt, console.part("Disks")).run()
         self.assertEqual(
             console.lines["Disks"],
             [

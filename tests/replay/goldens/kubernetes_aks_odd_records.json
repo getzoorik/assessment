@@ -5,21 +5,42 @@
  ],
  "result": {
   "after": 0,
+  "all_day": [],
   "clusters": [],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
+  "idle": [],
+  "nodes": [],
   "not_assessed": [
    {
     "account": "sub-one",
     "cloud": "azure",
     "name": "cluster-odd",
     "reason": "its record can't be read: location is missing",
-    "region": ""
+    "region": "",
+    "runs": true
    },
    {
     "account": "sub-one",
     "cloud": "azure",
     "name": "a cluster with no name",
     "reason": "its record can't be read: name is missing",
-    "region": "westeurope"
+    "region": "westeurope",
+    "runs": true
    }
   ],
   "saving": 0,
@@ -27,7 +48,16 @@
    "sub-one": "subscription-one"
   },
   "today": 0,
-  "unread": []
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
  },
  "started": "Nothing in your cloud was changed."
 }

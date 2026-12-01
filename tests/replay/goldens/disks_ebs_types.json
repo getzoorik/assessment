@@ -7,10 +7,14 @@
  ],
  "result": {
   "after": 43,
+  "monthly": {
+   "vol-01": 50,
+   "vol-02": 80,
+   "vol-03": 290
+  },
   "not_assessed": [],
   "saving": 377,
   "subscriptions": {},
-  "today": 420,
   "unread": [],
   "vms": [
    {

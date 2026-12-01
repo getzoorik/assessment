@@ -1,33 +1,11 @@
 """The disk part's values: VMs and their data disks as the clouds describe them, and what the part finds on each."""
 
-from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence, Tuple, Union
+from dataclasses import dataclass, replace
+from typing import AbstractSet, FrozenSet, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.format import cents, half_up
+from zoorik.metrics.model import Hourly
 from zoorik.pricing.disks import DiskSpec
-
-
-@dataclass(frozen=True)
-class Load:
-    """Disk activity: IOPS and throughput, in all and of writes alone; throughput's unit is said where it is used."""
-
-    iops: float
-    throughput: float
-    write_iops: float
-    write_throughput: float
-
-    def plus(self, other: "Load") -> "Load":
-        """Add another load to this one, figure by figure."""
-        return Load(
-            self.iops + other.iops,
-            self.throughput + other.throughput,
-            self.write_iops + other.write_iops,
-            self.write_throughput + other.write_throughput,
-        )
-
-
-# The busiest minute of each hour of the metric window, by the hour's time stamp, with throughput in bytes per second.
-Hourly = Mapping[str, Load]
 
 
 @dataclass(frozen=True)
@@ -292,8 +270,18 @@ class DisksResult:
     unread: Tuple[Unread, ...]
     # Azure subscriptions' names by id.
     subscriptions: Mapping[str, str]
-    # Page 1's disk cost today in whole dollars: each priced data disk of the VMs listed, once, rounded half up.
-    today: int
+    # What each priced data disk costs a month in whole dollars, rounded half up, by its id.
+    monthly: Mapping[str, int]
+
+    def without(self, nodes: AbstractSet[str]) -> "DisksResult":
+        """Leave out the VMs that are clusters' machines, by their ids: the clusters' part counts them."""
+        return replace(self, vms=tuple(result for result in self.vms if result.vm.id not in nodes))
+
+    @property
+    def today(self) -> int:
+        """Give page 1's disk cost today in whole dollars: each priced data disk of the VMs once."""
+        held = {data.disk.id for result in self.vms for data in result.vm.data if data.disk is not None}
+        return sum(self.monthly[disk] for disk in held if disk in self.monthly)
 
     @property
     def in_saving(self) -> Tuple[VmResult, ...]:
@@ -301,11 +289,11 @@ class DisksResult:
         return tuple(result for result in self.vms if result.saving is not None)
 
     @property
-    def saving(self) -> int:
-        """Give the disk saving a month, in whole dollars."""
-        return tally(self.in_saving).saving
+    def taken(self) -> FrozenSet[str]:
+        """Give the ids of the disks that a pool replaces."""
+        return frozenset(disk.id for vm in self.vms if vm.saving is not None for disk in vm.saving.pooled)
 
     @property
-    def after(self) -> int:
-        """Give the disk cost after the saving, in whole dollars."""
-        return self.today - self.saving
+    def pooled_vms(self) -> FrozenSet[str]:
+        """Give the ids of the VMs whose disks a pool replaces."""
+        return frozenset(result.vm.id for result in self.in_saving)

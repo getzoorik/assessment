@@ -32,7 +32,7 @@ from tests.replay.clusters import (
     top,
     volume,
 )
-from tests.replay.disks import AZURE_PRICES, ebs_prices, graph_args, skus
+from tests.replay.disks import AZURE_PRICES, ebs_prices, graph_args, skus, vm_row, vms_read
 from tests.replay.disks import volume as ebs_volume
 from tests.replay.recording import TEMP, Body, Call, Failure, Fetch
 from tests.replay.scenarios import (
@@ -52,10 +52,18 @@ from tests.replay.scenarios import (
     instance,
     instances_args,
 )
-from zoorik.cloud.aws import AWS, AwsScope
-from zoorik.cloud.azure import AZURE, INSTANCE, OS_DISK_QUERY, AzureScope
+from zoorik.cloud.aws import AWS, POOL_TAGS, RUNNING_ONLY, AwsScope
+from zoorik.cloud.azure import (
+    AZURE,
+    CONTAINERS_QUERY,
+    POOL_VMS_QUERY,
+    RUNNING,
+    SET_VM_QUERY,
+    SUBSCRIPTIONS_QUERY,
+    AzureScope,
+)
 from zoorik.kubectl.api import PAGE_SIZE
-from zoorik.kubectl.objects import AUTOSCALERS, VOLUMES, Json, Kind
+from zoorik.kubectl.objects import AUTOSCALERS, KINDS, OPTIONAL_KINDS, VOLUMES, Json, Kind
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.pricing.fees import AUTO_MODE_USAGE, DEFENDER, DEFENDER_VCPU
 from zoorik.pricing.retail import RETAIL_PRICES_URL
@@ -124,15 +132,25 @@ def not_installed(argv: Sequence[str]) -> Call:
 
 # ---------------------------------------------------------------- AKS answers
 
+# The resource group a cluster's machines are in.
+NODE_GROUP = f"{GROUP}-nodes"
+
 
 def aks_record(name: str, **changes: object) -> Json:
-    """Make a running cluster's record as az aks list gives it, with changes; its pools come from its machines."""
+    """Make a running cluster's record as az aks list gives it, with changes; its pools come from its machines.
+
+    It is on the Free tier, and no change is running on it.
+    """
     record: Json = {
         "name": name,
         "resourceGroup": GROUP,
         "location": REGION,
         "powerState": {"code": "Running"},
         "kubernetesVersion": VERSION,
+        "provisioningState": "Succeeded",
+        "nodeResourceGroup": NODE_GROUP,
+        "sku": {"name": "Base", "tier": "Free"},
+        "supportPlan": "KubernetesOfficial",
     }
     record.update(changes)
     return record
@@ -143,10 +161,10 @@ def aks_list(*records: Json) -> Call:
     return az_call(["aks", "list", "--subscription", SUB], list(records))
 
 
-def credentials(name: str) -> Call:
+def credentials(name: str, group: str = GROUP) -> Call:
     """Make az aks get-credentials writing a cluster's kubeconfig in the run's temporary folder."""
-    path = kubeconfig("aks", SUB, GROUP, name)
-    args = ["aks", "get-credentials", "--subscription", SUB, "--resource-group", GROUP, "--name", name]
+    path = kubeconfig("aks", SUB, group, name)
+    args = ["aks", "get-credentials", "--subscription", SUB, "--resource-group", group, "--name", name]
     return call(["az", *args, "--file", path, "--overwrite-existing", *AZURE.output])
 
 
@@ -162,16 +180,20 @@ def machine_item(sku: str, product: str, meter: str, price: float) -> Json:
     }
 
 
-def retail_prices(terms: str, *items: Json) -> Fetch:
-    """Make the fetch of the region's retail prices that terms name, whose list holds items."""
-    query = f"armRegionName eq '{REGION}' and {terms} and priceType eq 'Consumption'"
+def retail_prices(terms: str, *items: Json, region: str = REGION) -> Fetch:
+    """Make the fetch of a region's retail prices that terms name, whose list holds items."""
+    query = f"armRegionName eq '{region}' and {terms}"
     url = RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": query})
     return Fetch(url, Body({"Items": list(items), "NextPageLink": None}))
 
 
 def machine_prices(*items: Json) -> Fetch:
     """Make the fetch of the region's machine prices, whose list holds items."""
-    return retail_prices("serviceName eq 'Virtual Machines'", *items)
+    terms = (
+        "serviceName eq 'Virtual Machines' and "
+        "(priceType eq 'Consumption' or (priceType eq 'Reservation' and reservationTerm eq '1 Year'))"
+    )
+    return retail_prices(terms, *items)
 
 
 # A D4s v5 machine costs $0.20 an hour, or $0.04 on spot; an F4s v2 $0.17, or $0.05.
@@ -187,29 +209,75 @@ MACHINE_PRICES = machine_prices(*D4S_ITEMS)
 CANDIDATE_PRICES = machine_prices(*D4S_ITEMS, *F4S_ITEMS)
 
 
+def fee_item(service: str, product: str, meter: str, price: float) -> Json:
+    """Make one retail price of what a service charges for an hour."""
+    sold = {"serviceName": service, "skuName": "Standard", "type": "Consumption"}
+    return {**machine_item("", product, meter, price), **sold}
+
+
+# A cluster on the Standard tier costs $0.10 an hour, and one with long-term support $0.60.
+CLUSTER_FEES = retail_prices(
+    "serviceName eq 'Azure Kubernetes Service' and priceType eq 'Consumption'",
+    fee_item("Azure Kubernetes Service", "Azure Kubernetes Service", "Standard Uptime SLA", 0.1),
+    fee_item("Azure Kubernetes Service", "Azure Kubernetes Service", "Standard Long Term Support", 0.6),
+)
 # The prices of a cluster whose machines have Premium SSDs: a P10 costs $20 a month.
 D4S_PRICES = (MACHINE_PRICES, AZURE_PRICES)
 
 
-def os_disk(name: str) -> Json:
-    """Make a scale set's machine's row of the own disks: a P10, which goes when the machine goes."""
-    group = f"/subscriptions/{SUB}/resourcegroups/{GROUP}-nodes"
+def set_machine(name: str) -> Json:
+    """Make a scale set's machine's row: its own disk is a P10, which goes when the machine goes."""
+    group = f"/subscriptions/{SUB}/resourceGroups/{NODE_GROUP}"
+    own = {"diskSizeGB": 128, "managedDisk": {"storageAccountType": "Premium_LRS"}}
+    sets = f"{group}/providers/Microsoft.Compute/virtualMachineScaleSets/pool-system"
+    return vm_row(name, [], id=f"{sets}/virtualMachines/{name}", resourceGroup=NODE_GROUP, osDisk=own)
+
+
+def containers(*others: Json) -> List[Call]:
+    """Make Resource Graph's answers on what holds clusters: the subscription, its group and others, with no tags."""
+    subscription = f"/subscriptions/{SUB}"
+    held = {"subscriptionId": SUB, "tags": None, "offer": ""}
+    kind = "microsoft.resources/subscriptions"
+    rows = [
+        {**held, "id": subscription, "type": kind, "name": "subscription-one", "offer": "PayAsYouGo_2014-09-01"},
+        {**held, "id": f"{subscription}/resourceGroups/{GROUP}", "type": f"{kind}/resourcegroups", "name": GROUP},
+    ]
+    return [
+        az_call(graph_args(SUBSCRIPTIONS_QUERY), {"data": [{"subscriptionId": SUB}]}),
+        az_call(graph_args(CONTAINERS_QUERY), {"data": [*rows, *others]}),
+    ]
+
+
+def machines_read(names: Sequence[str]) -> List[Call]:
+    """Make Resource Graph's answers on the subscription's machines, called names: each is a scale set's, with a P10."""
+    return [
+        vms_read([]),
+        az_call(graph_args(SET_VM_QUERY), {"data": [set_machine(name) for name in names]}),
+    ]
+
+
+def pool_vm(name: str) -> Json:
+    """Make a D4s v5 of a cluster's system pool as Resource Graph gives it: created two days before the run, it runs."""
+    sets = f"/subscriptions/{SUB}/resourceGroups/{NODE_GROUP}/providers/Microsoft.Compute/virtualMachineScaleSets"
     return {
-        "id": f"{group}/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/{name}",
-        "holder": INSTANCE,
-        "sku": "Premium_LRS",
-        "sizeGb": 128,
-        "local": "",
-        "deletion": "",
+        "id": f"{sets}/pool-system/virtualMachines/{name}",
+        "size": D4S,
+        "power": RUNNING,
+        "state": "Succeeded",
+        "created": "2026-01-03T09:30:00.1234567+00:00",
+        "priority": "",
+        "pool": "system",
+        "nodePool": "",
     }
 
 
-def os_disks(names: Sequence[str]) -> Call:
-    """Make Resource Graph's answer on the subscription's machines' own disks: a P10 for each of names."""
-    return az_call(graph_args(OS_DISK_QUERY), {"data": [os_disk(name) for name in names]})
+def pool_vms(*names: str, group: str = NODE_GROUP) -> Call:
+    """Make Resource Graph's answer on the machines of a cluster's pools, called names, in its node resource group."""
+    query = POOL_VMS_QUERY.format(group=json.dumps(group))
+    return az_call(graph_args(query), {"data": [pool_vm(name) for name in names]})
 
 
-OS_DISKS_REFUSED = az_failure(graph_args(OS_DISK_QUERY), REFUSED_AZURE)
+MACHINES_REFUSED = az_failure(graph_args(SET_VM_QUERY), REFUSED_AZURE)
 PLAN_URL = f"/subscriptions/{SUB}/providers/Microsoft.Security/pricings/Containers?api-version=2024-01-01"
 PLAN_ARGS = ["rest", "--method", "get", "--url", PLAN_URL]
 # The subscription's plan of Defender for Containers: never turned on, on with its trial over, and refused.
@@ -218,8 +286,16 @@ PLAN_ON = az_call(PLAN_ARGS, {"properties": {"pricingTier": "Standard", "freeTri
 PLAN_REFUSED = az_failure(PLAN_ARGS, REFUSED_AZURE)
 # Defender for Containers charges $0.0125 an hour for a vCPU.
 DEFENDER_PRICES = retail_prices(
-    f"productName eq '{DEFENDER}' and meterName eq '{DEFENDER_VCPU}'",
-    {"unitOfMeasure": "1/Hour", "unitPrice": 0.0125},
+    f"productName eq '{DEFENDER}' and meterName eq '{DEFENDER_VCPU}' and priceType eq 'Consumption'",
+    {
+        "serviceName": "Microsoft Defender for Cloud",
+        "productName": DEFENDER,
+        "meterName": DEFENDER_VCPU,
+        "skuName": "Standard vCore",
+        "type": "Consumption",
+        "unitOfMeasure": "1/Hour",
+        "unitPrice": 0.0125,
+    },
 )
 
 
@@ -244,15 +320,24 @@ def vm_type(
 
 
 def sized(vcpus: int, memory_gb: int, architecture: str = "x64") -> Dict[str, str]:
-    """Give a VM size's capabilities: vCPUs, memory, architecture, premium disks, host encryption, 8 data disks."""
+    """Give a VM size's capabilities: vCPUs, memory, architecture, what its disks and network may do, and its security.
+
+    An ARM vCPU is a whole core.
+    """
     return {
         "vCPUs": str(vcpus),
         "vCPUsAvailable": str(vcpus),
+        "vCPUsPerCore": "1" if architecture == "Arm64" else "2",
         "MemoryGB": str(memory_gb),
         "CpuArchitectureType": architecture,
         "PremiumIO": "True",
         "EncryptionAtHostSupported": "True",
         "MaxDataDiskCount": "8",
+        "UncachedDiskIOPS": str(1600 * vcpus),
+        "UncachedDiskBytesPerSecond": str(36_250_000 * vcpus),
+        "MaxNetworkInterfaces": "2",
+        "HyperVGenerations": "V1,V2",
+        "DiskControllerTypes": "SCSI",
     }
 
 
@@ -417,22 +502,24 @@ def azure_scenario(name: str, calls: Sequence[Call], fetches: Sequence[Fetch] = 
     return KubernetesScenario(name, AZURE_SCOPE, None, False, calls, fetches)
 
 
-def invoked(scenario: str, name: str, access: Mapping[str, object], sku: str) -> KubernetesScenario:
+def invoked(scenario: str, name: str, access: Mapping[str, object], sku: str, **changes: object) -> KubernetesScenario:
     """Make a scenario whose one cluster of a SKU, with access settings that need command invoke, is read through it.
 
-    The read takes longer than az waits for it, as it does over the default window. The cluster's nodes run 1.30.4 but
-    show the allocatable memory of AKS's reservation before 1.29, so step 4 goes by what they show. Resource Graph has
-    node-one's disk and not node-two's.
+    It is on the Standard tier, and its record has changes. The read takes longer than az waits for it, as it does over
+    the default window. The cluster's nodes run 1.30.4 but show the allocatable memory of AKS's reservation before 1.29,
+    so step 4 goes by what they show. Resource Graph has node-one's disk and not node-two's.
     """
     logs = invoke_logs(invoke_text(Cluster(small_objects(), SAMPLES[:1])))
     calls = [
-        aks_list(aks_record(name, apiServerAccessProfile=access, sku={"name": sku, "tier": "Standard"})),
+        aks_list(aks_record(name, apiServerAccessProfile=access, sku={"name": sku, "tier": "Standard"}, **changes)),
+        *containers(),
         *long_invoke_calls(WINDOW, logs, replace(AKS, name=name)),
+        pool_vms(),
         skus(*VM_TYPES),
-        os_disks(["node-one"]),
+        *machines_read(["node-one"]),
         PLAN_OFF,
     ]
-    return azure_scenario(scenario, calls, (CANDIDATE_PRICES, AZURE_PRICES))
+    return azure_scenario(scenario, calls, (CANDIDATE_PRICES, AZURE_PRICES, CLUSTER_FEES))
 
 
 # ---------------------------------------------------------------- AKS scenarios
@@ -448,14 +535,23 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     v2: $432, a saving of $66. Step 7: at quiet times A and B run 2 copies each, and the four fit one F4s v2: (0.5 x 3 +
     0.5 x 1) x 144.10 is $288, a saving of $144. Step 8 saves nothing, as no app has an autoscaler. Step 10: one of
     the three moves to spot, 730 x 0.05 + 20 = $56.50, but not the one that runs at quiet times, since the System pool
-    keeps a regular machine. So 0.5 x 56.50 is $28, and 144.10 + 0.5 x 144.10 $216: $244, a saving of $44. The
-    subscription's other clusters are others.
+    keeps a regular machine. So 0.5 x 56.50 is $28, and 144.10 + 0.5 x 144.10 $216: $244, a saving of $44. A sixth
+    machine never joined: 730 x 0.20 = $146 a month. The subscription's other clusters are others.
     """
     name = "cluster-public"
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     reads = direct_calls(worked_figure(window), kubeconfig=kubeconfig("aks", SUB, GROUP, name))
-    disks = os_disks([f"node-{number}" for number in range(1, 6)])
-    calls = [aks_list(record, *others), credentials(name), *reads, skus(*VM_TYPES), disks, PLAN_OFF]
+    machines = [f"node-{number}" for number in range(1, 7)]
+    calls = [
+        aks_list(record, *others),
+        *containers(),
+        credentials(name),
+        *reads,
+        pool_vms(*machines),
+        skus(*VM_TYPES),
+        *machines_read(machines),
+        PLAN_OFF,
+    ]
     return azure_scenario("aks-public", calls, (CANDIDATE_PRICES, AZURE_PRICES))
 
 
@@ -473,8 +569,9 @@ def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) 
         listing = kubectl("get", "--raw", f"{kind.path}?limit={PAGE_SIZE}", kubeconfig=path)
         refusal = call(listing, exit_code=1, stderr=error)
         reads = [refusal if each.argv == listing else each for each in reads]
-    disks = os_disks([machine["metadata"]["name"] for machine in cluster.objects["nodes"]])
-    return [aks_list(record), credentials(name), *reads, skus(VM_TYPES[0]), disks, PLAN_OFF]
+    machines = [machine["metadata"]["name"] for machine in cluster.objects["nodes"]]
+    read = [*containers(), credentials(name), *reads, pool_vms(*machines), skus(VM_TYPES[0]), *machines_read(machines)]
+    return [aks_list(record), *read, PLAN_OFF]
 
 
 def with_answers(calls: Sequence[Call], *answers: Call) -> List[Call]:
@@ -507,7 +604,7 @@ def aks_quiet_hours_not_counted() -> KubernetesScenario:
     """
     calls = d4s_reads("cluster-quiet", quiet_hours(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
     prices = (machine_prices(D4S_ITEMS[0]), AZURE_PRICES)
-    return azure_scenario("aks-quiet-hours-not-counted", with_answers(calls, OS_DISKS_REFUSED, PLAN_REFUSED), prices)
+    return azure_scenario("aks-quiet-hours-not-counted", with_answers(calls, MACHINES_REFUSED, PLAN_REFUSED), prices)
 
 
 def aks_volumes_not_read() -> KubernetesScenario:
@@ -522,9 +619,41 @@ def aks_volumes_not_read() -> KubernetesScenario:
     return azure_scenario("aks-volumes-not-read", calls, (*D4S_PRICES, DEFENDER_PRICES))
 
 
+def no_apps() -> Cluster:
+    """Make a machine of the System pool and one of a pool apps, which run only the platform's pods."""
+    replica_set = "coredns-6f7d8c9b5"
+    requests = container("app", {"cpu": "100m", "memory": "70Mi"})
+    platform = {
+        "coredns-1": ("node-1", owner("ReplicaSet", replica_set)),
+        "kube-proxy-1": ("node-1", owner("DaemonSet", "kube-proxy")),
+        "kube-proxy-2": ("node-2", owner("DaemonSet", "kube-proxy")),
+    }
+    objects: Dict[str, List[Json]] = {
+        **{kind.name: [] for kind in (*KINDS, *OPTIONAL_KINDS)},
+        "nodes": [aks_node("node-1"), aks_node("node-2", "apps")],
+        "pods": [
+            pod("kube-system", name, machine, [requests], owners=[each]) for name, (machine, each) in platform.items()
+        ],
+        "replicasets": [owned("kube-system", replica_set, [owner("Deployment", "coredns")])],
+    }
+    return Cluster(objects, (top(*(f"kube-system  {name}  app  10m  20Mi" for name in platform)),))
+
+
+def aks_no_apps() -> KubernetesScenario:
+    """Read a cluster with no apps, of two machines with a P10 each, on the Standard tier: $332 a month to $166.
+
+    The steps drop the machine of apps, and the cluster counts with the $166 they leave and its fee: 166 + 73 = $239.
+    Its tags say it is non-production, but a cluster that nobody uses isn't counted on the Free tier too.
+    """
+    name = "cluster-idle"
+    record = aks_record(name, sku={"name": "Base", "tier": "Standard"}, tags={"env": "dev"})
+    calls = with_answers(d4s_reads(name, no_apps(), None), aks_list(record))
+    return azure_scenario("aks-no-apps", calls, (*D4S_PRICES, CLUSTER_FEES))
+
+
 def aks_private() -> KubernetesScenario:
-    """Read a private cluster through command invoke."""
-    return invoked("aks-private", "cluster-private", PRIVATE, "Base")
+    """Read a private cluster through command invoke. Its tags say it is non-production: it could be Free, for $73."""
+    return invoked("aks-private", "cluster-private", PRIVATE, "Base", tags={"env": "dev"})
 
 
 def aks_authorized_ranges() -> KubernetesScenario:
@@ -536,19 +665,28 @@ def aks_no_invoke() -> KubernetesScenario:
     """Name the private cluster and the cluster limited to authorized IP ranges under --no-invoke: neither is read."""
     private = aks_record("cluster-private", apiServerAccessProfile=PRIVATE)
     ranges = aks_record("cluster-ranges", apiServerAccessProfile=RANGES)
-    return KubernetesScenario("aks-no-invoke", AZURE_SCOPE, None, True, [aks_list(private, ranges)], ())
+    calls = [aks_list(private, ranges), *containers()]
+    return KubernetesScenario("aks-no-invoke", AZURE_SCOPE, None, True, calls, ())
 
 
 def aks_run_command_off() -> KubernetesScenario:
-    """Name a private cluster whose command invoke is turned off: it is not read."""
-    record = aks_record("cluster-private", apiServerAccessProfile={**PRIVATE, "disableRunCommand": True})
-    return azure_scenario("aks-run-command-off", [aks_list(record)])
+    """Name a private cluster whose command invoke is turned off: it is not read.
+
+    It is in long-term support, which costs 0.60 - 0.10 = $0.50 an hour above the Standard tier: $365 a month.
+    """
+    record = aks_record(
+        "cluster-private",
+        apiServerAccessProfile={**PRIVATE, "disableRunCommand": True},
+        sku={"name": "Base", "tier": "Premium"},
+        supportPlan="AKSLongTermSupport",
+    )
+    return azure_scenario("aks-run-command-off", [aks_list(record), *containers()], [CLUSTER_FEES])
 
 
 def aks_stopped() -> KubernetesScenario:
     """Name a stopped cluster: it is not read."""
     record = aks_record("cluster-stopped", powerState={"code": "Stopped"})
-    return azure_scenario("aks-stopped", [aks_list(record)])
+    return azure_scenario("aks-stopped", [aks_list(record), *containers()])
 
 
 def aks_odd_records() -> KubernetesScenario:
@@ -567,7 +705,8 @@ def aks_entra_without_kubelogin() -> KubernetesScenario:
     name = "cluster-entra"
     record = aks_record(name, aadProfile={"managed": True, "enableAzureRbac": True})
     convert = ["kubelogin", "convert-kubeconfig", "-l", "azurecli", "--kubeconfig", kubeconfig("aks", SUB, GROUP, name)]
-    return azure_scenario("aks-entra-without-kubelogin", [aks_list(record), credentials(name), not_installed(convert)])
+    calls = [aks_list(record), *containers(), credentials(name), not_installed(convert)]
+    return azure_scenario("aks-entra-without-kubelogin", calls)
 
 
 def aks_list_refused() -> KubernetesScenario:
@@ -578,11 +717,23 @@ def aks_list_refused() -> KubernetesScenario:
 # ---------------------------------------------------------------- EKS answers
 
 
-def eks_cluster(name: str, status: str = "ACTIVE", public: bool = True) -> Call:
-    """Make an EKS cluster's record: its status, and whether its endpoint answers from the internet too."""
+def eks_cluster(name: str, status: str = "ACTIVE", public: bool = True, support: str = "STANDARD") -> Call:
+    """Make an EKS cluster's record: its status, whether its endpoint answers from the internet too, and its support."""
     vpc = {"endpointPublicAccess": public, "endpointPrivateAccess": True, "publicAccessCidrs": ["0.0.0.0/0"]}
-    record = {"name": name, "status": status, "version": "1.30", "resourcesVpcConfig": vpc}
+    record = {
+        "name": name,
+        "status": status,
+        "version": "1.30",
+        "upgradePolicy": {"supportType": support},
+        "resourcesVpcConfig": vpc,
+    }
     return aws_call(["eks", "describe-cluster", "--name", name, "--region", EU], {"cluster": record})
+
+
+def cluster_versions(support: Mapping[str, str]) -> Call:
+    """Make the support each Kubernetes version has in the region."""
+    versions = [{"clusterVersion": version, "versionStatus": status} for version, status in support.items()]
+    return aws_call(["eks", "describe-cluster-versions", "--region", EU], {"clusterVersions": versions})
 
 
 def update_kubeconfig(cluster: str) -> Call:
@@ -770,6 +921,25 @@ def auto_mode_fees() -> Call:
     return price_list("AmazonEKS", [("regionCode", EU), ("operation", AUTO_MODE_USAGE)], products)
 
 
+def eks_fees() -> List[Call]:
+    """Make EKS's fees of the Price List: $0.10 an hour for a cluster, and $0.50 more in extended support."""
+    fees = {
+        "CreateOperation": [("perCluster", "0.1000000000")],
+        "ExtendedSupport": [("extendedSupport", "0.5000000000")],
+        "ProvisionedControlPlaneUsage": [("XL-ProvisionedTier", "1.6500000000")],
+    }
+    calls = []
+    for operation, prices in fees.items():
+        products = []
+        for name, price in prices:
+            dimension = {"unit": "Hours", "pricePerUnit": {"USD": price}}
+            terms = {"OnDemand": {"term-one": {"priceDimensions": {"dimension-one": dimension}}}}
+            usage = f"EU-AmazonEKS-Hours:{name}"
+            products.append(json.dumps({"product": {"attributes": {"usagetype": usage}}, "terms": terms}))
+        calls.append(price_list("AmazonEKS", [("regionCode", EU), ("operation", operation)], products))
+    return calls
+
+
 def ec2_prices() -> List[Call]:
     """Make the region's on-demand Price List and its spot price history.
 
@@ -814,9 +984,26 @@ def own_volume(number: int) -> Json:
 
 
 def region_volumes(*others: Json) -> Call:
-    """Make the region's volumes: the roots of the six EKS machines, and others."""
-    volumes = [*(own_volume(number) for number in range(1, 7)), *others]
+    """Make the region's volumes: the roots of the EKS machines, and others."""
+    volumes = [*(own_volume(number) for number in (*range(1, 7), 8)), *others]
     return aws_call(["ec2", "describe-volumes", "--region", EU], {"Volumes": volumes})
+
+
+POOLS_ARGS = [
+    *["ec2", "describe-instances", "--filters", RUNNING_ONLY, f"Name=tag-key,Values={','.join(POOL_TAGS)}"],
+    *["--region", EU],
+]
+
+
+def pool_instances(*instances: Json) -> Call:
+    """Make the region's running instances that a pool, a node group or an Auto Scaling group started."""
+    return aws_call(POOLS_ARGS, {"Reservations": [{"ReservationId": "r-02", "Instances": list(instances)}]})
+
+
+def joined(number: int, kind: str) -> Json:
+    """Make instance i-0<number> of cluster-eks's managed group apps-on-demand, started two days before the run."""
+    tags = {"eks:cluster-name": "cluster-eks", "eks:nodegroup-name": "apps-on-demand"}
+    return {**instance(number, kind, [], tags), "LaunchTime": "2026-01-03T09:30:00+00:00"}
 
 
 def node_kinds_calls(instances: Sequence[Call], window: SampleWindow = WINDOW) -> List[Call]:
@@ -825,6 +1012,7 @@ def node_kinds_calls(instances: Sequence[Call], window: SampleWindow = WINDOW) -
     return [
         cluster_list([name]),
         eks_cluster(name),
+        *eks_fees(),
         update_kubeconfig(name),
         *direct_calls(node_kinds(window), kubeconfig=kubeconfig("eks", EU, name)),
         *instances,
@@ -844,7 +1032,8 @@ def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -
     $34. Step 4 saves nothing: at spot prices no other type costs less than an m6i.large. Step 9: its root on gp3 costs
     50 x 0.08 + 3 x 0.04 = $4.12, so $34.20 goes to $33.32, $33. The Fargate node is counted, and its pod left out. Only
     the self-managed node's labels leave out its pool and how it is bought, so its instance says: it is spot, in the
-    Auto Scaling group workers-self. The region's other instances are others.
+    Auto Scaling group workers-self. An m6i.large of the group apps-on-demand never joined: $73 a month. The region's
+    other instances are others.
     """
     worker = {
         **instance(1, "m6i.large", [], {"aws:autoscaling:groupName": "workers-self"}),
@@ -852,8 +1041,14 @@ def eks_node_kinds(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -
     }
     types = {2: "m6i.large", 3: "m6i.large", 4: "m6i.large", 5: "m6i.large", 6: "m6i.xlarge"}
     grouped = [instance(number, kind, [], {"eks:cluster-name": "cluster-eks"}) for number, kind in types.items()]
-    reservations = [{"ReservationId": "r-01", "Instances": [worker, *grouped, *others]}]
-    found = [aws_call(instances_args(EU), {"Reservations": reservations}), region_volumes(), *ebs_prices()]
+    pools = [joined(number, "m6i.large") for number in (2, 8)]
+    reservations = [{"ReservationId": "r-01", "Instances": [worker, *grouped, pools[-1], *others]}]
+    found = [
+        aws_call(instances_args(EU), {"Reservations": reservations}),
+        pool_instances(*pools),
+        region_volumes(),
+        *ebs_prices(),
+    ]
     return aws_scenario("eks-node-kinds", node_kinds_calls(found, window))
 
 
@@ -914,9 +1109,11 @@ def eks_auto_mode() -> KubernetesScenario:
     calls = [
         cluster_list([name]),
         eks_cluster(name),
+        *eks_fees(),
         update_kubeconfig(name),
         *direct_calls(auto_mode(), kubeconfig=kubeconfig("eks", EU, name)),
         aws_call(instances_args(EU), {"Reservations": []}),
+        pool_instances(),
         aws_call(["ec2", "describe-instances", *by_id], {"Reservations": [{"Instances": machines}]}),
         aws_call(["ec2", "describe-volumes", "--region", EU], {"Volumes": []}),
         aws_call(["ec2", "describe-volumes", *volumes_by_id], {"Volumes": volumes}),
@@ -935,25 +1132,29 @@ def eks_instances_refused() -> KubernetesScenario:
     It is named with the reason and takes no part, so it and its pod are left out. Nor are the machines' own volumes
     known, so the cluster costs its machines' prices: 146 + 58 + 146 = $350. Each managed group drops a machine, $73 and
     $29: $350 to $248. The four pods left ask 1660m in all, which the spot machine left holds, so burst and
-    apps-on-demand go: $248 to $29.
+    apps-on-demand go: $248 to $29. Whether a machine never joined isn't known.
     """
-    return aws_scenario("eks-instances-refused", node_kinds_calls([aws_failure(instances_args(EU), REFUSED_AWS)]))
+    refused = [aws_failure(args, REFUSED_AWS) for args in (instances_args(EU), POOLS_ARGS)]
+    return aws_scenario("eks-instances-refused", node_kinds_calls(refused))
 
 
 def eks_named() -> KubernetesScenario:
     """Name each EKS cluster the run can't read, with the reason, and the region whose cluster list is refused.
 
     cluster-creating is not ACTIVE yet. The API servers of cluster-private and cluster-public don't answer from here;
-    cluster-private's endpoint is private only.
+    cluster-private's endpoint is private only. cluster-public's version is in extended support, at $0.50 an hour: $365
+    a month. So is cluster-creating's, but EKS takes no change of it.
     """
     names = ["cluster-creating", "cluster-private", "cluster-public"]
     calls = [
         cluster_list(names),
-        eks_cluster("cluster-creating", status="CREATING"),
+        eks_cluster("cluster-creating", status="CREATING", support="EXTENDED"),
+        *eks_fees(),
+        cluster_versions({"1.30": "EXTENDED_SUPPORT", "1.35": "STANDARD_SUPPORT"}),
         eks_cluster("cluster-private", public=False),
         update_kubeconfig("cluster-private"),
         unreachable("cluster-private"),
-        eks_cluster("cluster-public"),
+        eks_cluster("cluster-public", support="EXTENDED"),
         update_kubeconfig("cluster-public"),
         unreachable("cluster-public"),
         aws_failure(["eks", "list-clusters", "--region", US], REFUSED_AWS),
@@ -966,6 +1167,7 @@ SCENARIOS = (
     aks_quiet_hours(),
     aks_quiet_hours_not_counted(),
     aks_volumes_not_read(),
+    aks_no_apps(),
     aks_private(),
     aks_authorized_ranges(),
     aks_no_invoke(),

@@ -6,7 +6,7 @@ import re
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime
-from typing import List, Mapping, Optional, Sequence, Tuple, Type
+from typing import List, Mapping, Optional, Sequence, Tuple, Type, TypeVar
 
 from zoorik.cloud.fields import parse_json
 from zoorik.errors import AssessmentError, CommandFailed, Throttled
@@ -23,6 +23,10 @@ REASON_LENGTH = 100
 ERROR_PREFIX = re.compile(r"^error[:\s]+", re.IGNORECASE)
 # Quoted parts of an error line name the user's own resources, so the reason leaves them out.
 QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'")
+# A UTC time to the second, such as 2026-01-05T09:00:00, is the first part of every form the clouds write it in.
+TO_THE_SECOND = 19
+
+Item = TypeVar("Item")
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,25 @@ class Window:
 def utc_text(moment: datetime) -> str:
     """Write a UTC time as the clouds' APIs take it, such as 2026-01-05T09:00:00Z."""
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def by_then(text: str, time: datetime) -> bool:
+    """Tell whether a UTC time of a cloud's, such as 2026-01-05T09:00:00.000Z, is at or before another."""
+    return text[:TO_THE_SECOND] <= utc_text(time)[:TO_THE_SECOND]
+
+
+def parts(items: Sequence[Item], size: int) -> List[Tuple[Item, ...]]:
+    """Cut items into parts of at most size, in their order."""
+    return [tuple(items[start : start + size]) for start in range(0, len(items), size)]
+
+
+def utc_time(text: str) -> Optional[datetime]:
+    """Read a UTC time as the clouds' APIs give it, to the second; None for a text that isn't one."""
+    try:
+        moment = datetime.fromisoformat(text[:TO_THE_SECOND])
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is None else None
 
 
 def kubeconfig_file(temp_root: str, identity: Sequence[str]) -> str:

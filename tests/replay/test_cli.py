@@ -9,6 +9,7 @@ import signal
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from typing import Callable, Dict, Iterator, List, Mapping, NoReturn, Optional, Sequence, Set
 
 from tests.replay import golden
@@ -18,16 +19,43 @@ from tests.replay.estates import (
     Estate,
     disks_only,
     invoked_cluster,
+    no_machines,
     nothing_found,
     signed_out,
     whole_estate,
 )
 from tests.replay.fake_cloud import CapturingConsole, FakeCloud, FakeRun, Stopped
+from tests.replay.kubernetes import CLUSTER_FEES
+from tests.replay.recording import Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayPrompt
-from tests.replay.scenarios import ACCOUNT
+from tests.replay.scenarios import ACCOUNT, SUB
+from tests.unit.account import disk, spec
+from tests.unit.rows import parts_of, saving
+from tests.unit.vms import machine
 from zoorik import CONTACT, __version__
-from zoorik.cli import ASSESS, KUBERNETES, NO_CLI, START, Options, options, run
+from zoorik.account.assessment import AccountRead, AccountRows
+from zoorik.account.model import AccountEstate
+from zoorik.account.unused import ROW, Found
+from zoorik.cli import (
+    ASSESS,
+    KUBERNETES,
+    NO_CLI,
+    NOTHING,
+    START,
+    Options,
+    Resources,
+    billed,
+    cluster_machines,
+    figures,
+    manual_rows,
+    options,
+    run,
+)
+from zoorik.cloud.keys import AZURE
 from zoorik.console import RUN
+from zoorik.disks.model import DisksResult, Vm, VmResult
+from zoorik.kubernetes.model import KubernetesResult, NotAssessed
+from zoorik.savings import Place
 from zoorik.system.process import Completed
 from zoorik.system.prompt import Prompt
 from zoorik.system.runtime import Runtime
@@ -39,6 +67,7 @@ VERSION = "<version>"
 # How long a test waits for a thread of the run; a run on made-up answers takes well under a second.
 TIMEOUT = 30.0
 BY_NAME = {estate.name: estate for estate in GOLDEN}
+VM_IDS = ("/subscriptions/sub-one/VMs/One", "/subscriptions/sub-one/VMs/two")
 
 
 class Harness:
@@ -332,6 +361,21 @@ class ExitCodeTest(unittest.TestCase):
                 self.assertEqual(run_of.document["files"], [])
                 self.assertTrue(run_of.lines[RUN][-1].startswith("Nothing to report:"))
 
+    def test_what_a_manual_step_couldnt_read_is_named_too(self) -> None:
+        """The price of the one fee that could be saved can't be read: no report, the reason, and exit 1.
+
+        With its price, the same estate has a report.
+        """
+        self.assertEqual(finished(no_machines()).lines[RUN][-3], "With a few manual steps: $438 a month")
+        refused = Fetch(CLUSTER_FEES.url, Failure("PriceListUnreachable", "the public price list is not reachable"))
+        estate = no_machines()
+        fetches = tuple(refused if each.url == refused.url else each for each in estate.scenario.fetches)
+        run_of = finished(replace(estate, scenario=replace(estate.scenario, fetches=fetches)))
+        self.assertEqual(run_of.code, 1)
+        row = "Machines that never joined, clusters with no apps: clusters with no apps"
+        why = f"{row}: cluster fees not readable for westeurope: the public price list is not reachable"
+        self.assertEqual(run_of.lines[RUN][-2:], [why, NOTHING])
+
     def test_an_existing_report_is_never_replaced(self) -> None:
         """A report of the same minute stays as it was, and the new one takes -2."""
         run_of = finished(BY_NAME["existing-report"])
@@ -355,24 +399,132 @@ class ExitCodeTest(unittest.TestCase):
             harness.close()
 
 
+class FiguresTest(unittest.TestCase):
+    """The lines that end a run with a report."""
+
+    def test_the_manual_steps_stand_apart_from_the_saving(self) -> None:
+        """$100 of clusters of which the products save $25: 25%. Manual steps save $40 more; without them, no line.
+
+        With the customer's discounts the $25 are worth 20.
+        """
+        cost = ["Cost today: $100 a month, at list prices", "Saving: $25 a month (25%)"]
+        apart = "With a few manual steps: $40 a month, not added to the saving"
+        self.assertEqual(figures(parts_of((100, 0), [saving("spot", 25)])), cost)
+        both = parts_of((100, 0), [saving("spot", 25)], manual=[saving("Cluster fees", 40)])
+        self.assertEqual(figures(both), [*cost, apart])
+        cheaper = parts_of((100, 0), [saving("spot", 25)], discounted=20, manual=[saving("Cluster fees", 40)])
+        self.assertEqual(figures(cheaper), [*cost, "With your current discounts: $20 a month", apart])
+
+    def test_with_no_cost_today_the_manual_steps_are_all_there_is(self) -> None:
+        """Nothing to add them to, and no cost to give."""
+        alone = parts_of((0, 0), manual=[saving("Cluster fees", 40)])
+        self.assertEqual(figures(alone), ["With a few manual steps: $40 a month"])
+
+
 class WholeEstateTest(unittest.TestCase):
     """Page 1 of the whole estate, against the figures its estate works out by hand."""
 
     def test_page_one_adds_both_parts(self) -> None:
-        """$1,239 of machines and $250 of disks are $1,489 today and $310 after: a saving of $1,179, 79%, in nine rows.
+        """$1,239 of machines and $250 of disks are $1,489 today and $310 after: a saving of $1,179, 79%, in six rows.
 
         Page 1's figures, in the order it draws them: the headline's saving and share, the four figures with the
-        saving a year, the rows and their total; page 2 starts with what the cost today holds. These clusters have no
-        start-up container, no bare pod and no autoscaler. The 20% is of what spot's row rests on.
+        saving a year, what the cost today holds, the rows and their total. These clusters have no start-up container,
+        no bare pod and no autoscaler, so those rows aren't there. The 20% is of what spot's row rests on.
         """
-        first, second = finished(whole_estate()).pages[:2]
+        first = finished(whole_estate()).pages[0]
         figure = re.compile(r"\(?\u2212?\$[\d,]+\)?,?|\(?\d+%\)?")
-        figures = [line for line in [*first, *second] if figure.fullmatch(line)]
-        expected = ["$1,179", "(79%)", "$1,489", "$310", "\u2212$1,179", "$14,148", "79%"]
-        spot = ["20%", "\u2212$44"]
-        rows = ["\u2212$707", "\u2212$66", "$0", "$0", "\u2212$144", "$0", "\u2212$1", *spot, "\u2212$217"]
-        expected = [*expected, *rows, "\u2212$1,179", "($1,239)", "($250),"]
-        self.assertEqual(figures[: len(expected)], expected)
+        figures = [line for line in first if figure.fullmatch(line)]
+        headline = "$1,179\u00a0a\u00a0month\u00a0(79%)"
+        self.assertIn(headline, first)
+        expected = ["$1,489", "$310", "\u2212$1,179", "$14,148", "79%", "($1,239)", "($250),"]
+        rows = ["\u2212$707", "\u2212$66", "\u2212$144", "\u2212$1", "20%", "\u2212$44", "\u2212$217", "\u2212$1,179"]
+        self.assertEqual(figures[: len(expected) + len(rows)], [*expected, *rows])
+
+    def test_page_two_counts_each_manual_step(self) -> None:
+        """The rows of the second table, each with its dollars, and their total.
+
+        Nights and weekends 169, a commitment 139, load balancers 18, machines that never joined 219, disks attached to
+        nothing 30, cheaper disks 24 and 9, the stopped VM 146, a cheaper type 146, ARM 29 and what nothing uses 59:
+        $988 in all.
+        """
+        second = finished(whole_estate()).pages[1]
+        figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]
+        self.assertEqual(figures, ["169", "139", "18", "219", "30", "24", "9", "146", "146", "29", "59", "988"])
+
+
+class DiscountsTest(unittest.TestCase):
+    """What the whole estate's saving is worth with the discounts its bills have."""
+
+    def test_each_rows_dollars_are_worth_what_their_bill_pays(self) -> None:
+        """$977 of $1,179.
+
+        Azure's bill pays 540 and 108 for 1,800 and 360 hours at 0.40, 648 of 864, so 0.75 of a machine's price, and 180
+        of 200 for disks. AWS's pays 259.20 of 288 for machines, and all of 100 for disks. 586 x 0.75 is 439.50, the EKS
+        machines' 375 x 0.9 is 337.50, their gp3 disks' 1 is 1, and the pools' 176 x 0.9 and 41 are 158.40 and 41:
+        977.40.
+        """
+        run_of = finished(whole_estate())
+        self.assertIn("With your current discounts: $977 a month", run_of.lines[RUN])
+        paid = "At the prices you paid from 4 Dec 2025 to 2 Jan 2026."
+        line = f"With your current discounts: $977 a month . {paid} Assumption: the discount stays the same on what is"
+        self.assertIn(line, " ".join(run_of.pages[0]).replace("\u00a0", " "))
+
+    def test_a_bill_that_says_nothing_is_named(self) -> None:
+        """The saving counts with no discount, and so does the commitment."""
+        why = "Billing of 1 subscription shows nothing with a list price: it counts with no discount"
+        text = " ".join(report_text(disks_only()).split())
+        self.assertIn(f"A 1-year commitment; Your current discounts {why}", text)
+
+
+class BilledTest(unittest.TestCase):
+    """Where the machines and the disks are that the bills are read for."""
+
+    def test_every_cluster_vm_and_disk_is_on_a_bill(self) -> None:
+        """A cluster that wasn't read, a VM of the disk part and the account's VMs and disks, each in a region apart."""
+        left_out = NotAssessed(AZURE, SUB, "region-cluster", "cluster-one", "stopped")
+        clusters = KubernetesResult((), (left_out,), (), {})
+        vm = Vm("/vm", "vm", AZURE, SUB, "region-vm", None, False, "size", "Linux", "", (), None, None, None, "")
+        pools = DisksResult((VmResult(vm, (), (), None, None, "", None),), (), (), {}, {})
+        estate = AccountEstate(
+            disks=(disk("disk", spec("P10", 128), Place(AZURE, SUB, "region-disk")),),
+            machines=(machine("other", place=Place(AZURE, SUB, "region-machine")),),
+            disks_unread=(),
+            machines_unread=(),
+        )
+        account = AccountRead((estate,))
+        machines, disks = billed(clusters, pools, account)
+        self.assertEqual([each.region for each in machines], ["region-cluster", "region-vm", "region-machine"])
+        self.assertEqual([each.region for each in disks], ["region-cluster", "region-vm", "region-disk"])
+        self.assertEqual({(each.cloud, each.account) for each in (*machines, *disks)}, {(AZURE, SUB)})
+
+
+class ClusterMachinesTest(unittest.TestCase):
+    """The VMs that only a cluster's node tells from others."""
+
+    def test_a_vm_that_a_node_is_on_is_a_clusters(self) -> None:
+        """A provider id ends with the whole id of its instance, or is a VM's, in any case."""
+        nodes = ("aws:///eu-west-1a/i-01", "azure:///subscriptions/sub-one/vms/one", "aws:///eu-west-1a/fargate-ip-10")
+        clusters = KubernetesResult((), (), (), {}, nodes=nodes)
+        estate = AccountEstate((), tuple(replace(machine(), id=each) for each in ("i-01", "01", "i-02")), (), ())
+        vms = [Vm(each, "", AZURE, SUB, "", None, False, "", "", "", (), None, None, None, "") for each in VM_IDS]
+        pools = DisksResult(tuple(VmResult(vm, (), (), None, None, "", None) for vm in vms), (), (), {}, {})
+        account = AccountRead((estate,))
+        self.assertEqual(cluster_machines(clusters, pools, account), {"i-01", VM_IDS[0]})
+
+
+class ManualRowsTest(unittest.TestCase):
+    """The order of the rows that the customer can save with steps of their own."""
+
+    def test_clusters_come_first_then_disks_then_vms(self) -> None:
+        """The rows of both, nights and weekends and a commitment, stand where those of the clusters do."""
+        kubernetes = KubernetesResult((), (), (), {}, (saving("fees", 1), saving("support", 1)), (saving("idle", 1),))
+        account = AccountRows(saving("nights", 1), (saving("free disks", 1),), (saving("stopped VMs", 1),), ())
+        item = saving("unused", 2).items
+        resources = [Resources((saving("balancers", 1),), Found(item, ())), Resources((), Found(item, ("not read",)))]
+        rows = manual_rows(kubernetes, account, saving("commitment", 1), resources)
+        order = ["nights", "commitment", "fees", "support", "balancers", "idle", "free disks", "stopped VMs", ROW]
+        self.assertEqual([row.row for row in rows], order)
+        self.assertEqual(([item.dollars for item in rows[-1].items], rows[-1].unread), ([2, 2], ("not read",)))
 
 
 class AnonymizeTest(unittest.TestCase):
@@ -392,8 +544,20 @@ class AnonymizeTest(unittest.TestCase):
             "shop",
             "web",
             "worker",
+            "cart",
             "vm-one",
             "i-07",
+            "vm-build",
+            "vm-build-os",
+            "vm-stopped",
+            "disk-free",
+            "vm-batch",
+            "vol-root-09",
+            "vol-free",
+            "ip-free",
+            "nat-free",
+            "203.0.113.7",
+            "balancer-idle",
             "subscription-one",
             ACCOUNT,
         ]
@@ -402,8 +566,8 @@ class AnonymizeTest(unittest.TestCase):
                 self.assertRegex(plain, word(name))
                 self.assertNotRegex(hidden, word(name))
         # The workloads a and b are also words of the report's own text, so their hashes are counted instead: the four
-        # workloads, and a and b again as the apps that run fewer copies at quiet times.
-        self.assertEqual(len(re.findall(r"(?<![\w-])wl-[0-9a-f]{8}(?![\w-])", hidden)), 6)
+        # workloads, a and b again as the apps that run fewer copies at quiet times, and the two Ingresses.
+        self.assertEqual(len(re.findall(r"(?<![\w-])wl-[0-9a-f]{8}(?![\w-])", hidden)), 8)
         for kept in ("westeurope", "eu-west-1", "m6i.large", "m6i.2xlarge"):
             with self.subTest(kept):
                 self.assertRegex(hidden, word(kept))

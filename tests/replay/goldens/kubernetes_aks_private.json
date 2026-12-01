@@ -4,6 +4,7 @@
  ],
  "result": {
   "after": 203,
+  "all_day": [],
   "clusters": [
    {
     "apps": [],
@@ -11,6 +12,7 @@
     "cluster": {
      "account": "sub-one",
      "cloud": "azure",
+     "group": "group-one",
      "name": "cluster-private",
      "region": "westeurope"
     },
@@ -55,7 +57,7 @@
       "before": 312,
       "name": "Smaller pods",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -63,7 +65,7 @@
       "before": 312,
       "name": "Spare machines",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -71,7 +73,7 @@
       "before": 312,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -79,7 +81,7 @@
       "before": 312,
       "name": "Cheaper machine types",
       "row": "cheaper machine types",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -87,7 +89,7 @@
       "before": 312,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 312,
@@ -95,15 +97,15 @@
       "before": 312,
       "name": "Start-up containers",
       "row": "start-up containers",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 290,
-      "assumption": "the pods that nothing recreates are created again on other machines",
+      "assumption": "you create these pods again once, and they then run on other machines",
       "before": 312,
       "name": "Pods that nothing recreates",
       "row": "pods that nothing recreates",
-      "todo": "Indirect: create these pods again once; their machines then go."
+      "todo": "indirect"
      },
      {
       "after": 290,
@@ -111,7 +113,7 @@
       "before": 290,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 290,
@@ -119,7 +121,7 @@
       "before": 290,
       "name": "Autoscalers at quiet times",
       "row": "autoscalers at quiet times",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 290,
@@ -127,7 +129,7 @@
       "before": 290,
       "name": "Machine disks on gp3",
       "row": "machine disks on gp3",
-      "todo": "Direct."
+      "todo": "indirect"
      },
      {
       "after": 203,
@@ -135,7 +137,7 @@
       "before": 290,
       "name": "Spot",
       "row": "spot",
-      "todo": "Direct."
+      "todo": "direct"
      }
     ],
     "usage": null,
@@ -214,13 +216,57 @@
     ]
    }
   ],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [
+     {
+      "change": "Standard tier to Free",
+      "dollars": 73.0,
+      "kind": "cluster-",
+      "name": "cluster-private",
+      "place": {
+       "account": "sub-one",
+       "cloud": "azure",
+       "cluster": "",
+       "namespace": "",
+       "region": "westeurope"
+      }
+     }
+    ],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
+  "idle": [],
+  "nodes": [
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-one",
+   "azure:///node-two"
+  ],
   "not_assessed": [],
   "saving": 109,
   "subscriptions": {
    "sub-one": "subscription-one"
   },
   "today": 312,
-  "unread": []
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
  },
  "started": "az aks command invoke had already started in 1 cluster (see the activity log); nothing else in your cloud was changed."
 }

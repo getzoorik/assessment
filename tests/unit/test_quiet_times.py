@@ -9,7 +9,7 @@ from zoorik.kubectl.objects import ADDON_MODE
 from zoorik.kubernetes.assessment import app_results, line_results
 from zoorik.kubernetes.autoscalers import Autoscaled
 from zoorik.kubernetes.model import AppResult, ClusterState, Phase, Rate, Workload
-from zoorik.kubernetes.steps import DIRECT, Pipeline, Step, month
+from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.quiet_times import (
     AUTOSCALERS_ASSUMPTION,
     AUTOSCALERS_ROW,
@@ -21,6 +21,7 @@ from zoorik.kubernetes.steps.quiet_times import (
 )
 from zoorik.kubernetes.steps.smaller_pods import RECONCILE
 from zoorik.pricing.machines import Capacity
+from zoorik.savings import DIRECT
 
 WEB = Workload("Deployment", NAMESPACE, "web")
 API = Workload("Deployment", NAMESPACE, "api")

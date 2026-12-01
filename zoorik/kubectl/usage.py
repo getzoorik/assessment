@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Mapping, NamedTuple, Optional, Sequence
 
-from zoorik.format import SECONDS_PER_MINUTE
+from zoorik.format import MEBIBYTE, SECONDS_PER_MINUTE
 
 # One sample at the start of the window, then one every 30 seconds to its end.
 SAMPLE_INTERVAL = 30
@@ -15,7 +15,6 @@ TOP_COLUMNS = 5
 # kubectl top always writes CPU in millicores and memory in mebibytes.
 CPU_TEXT = re.compile(r"([0-9]+)m")
 MEMORY_TEXT = re.compile(r"([0-9]+)Mi")
-MEBIBYTE = 2**20
 NO_DATA = "metrics-server returned no data"
 
 

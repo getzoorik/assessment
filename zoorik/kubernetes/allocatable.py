@@ -16,9 +16,9 @@ from fractions import Fraction
 from math import ceil
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import Node
 from zoorik.kubectl.quantity import CPU
-from zoorik.kubectl.usage import MEBIBYTE
 from zoorik.kubernetes.catalogue import DATA_DISKS, SHARED, MachineType, Slots
 from zoorik.kubernetes.kubelet import KUBELETS, MILLICORES, Kubelet, Rule, Size
 from zoorik.kubernetes.model import MEMORY, PODS, UNBOUNDED, ClusterState, Pool, Resources

@@ -5,10 +5,12 @@
  "questions": [],
  "result": {
   "after": 50,
+  "monthly": {
+   "vol-01": 50
+  },
   "not_assessed": [],
   "saving": 0,
   "subscriptions": {},
-  "today": 50,
   "unread": [],
   "vms": [
    {

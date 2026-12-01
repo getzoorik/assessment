@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "zoorik"
 dynamic = ["version"]
-description = "Zoorik's free cloud cost assessment for Kubernetes (AKS, EKS) and VM disks (Azure, AWS): one command, one PDF report of what you could save."
+description = "Zoorik's free cloud cost assessment for Kubernetes (AKS, EKS), VMs, disks and more (Azure, AWS): one command, one PDF report of what you could save."
 readme = "README.md"
 requires-python = ">=3.8"
 license = "Apache-2.0"
@@ -53,8 +53,8 @@ type = "layers"
 layers = [
   "zoorik.cli",
   "zoorik.report",
-  "zoorik.kubernetes | zoorik.disks",
-  "zoorik.kubectl | zoorik.pricing",
+  "zoorik.kubernetes | zoorik.disks | zoorik.account",
+  "zoorik.kubectl | zoorik.pricing | zoorik.metrics",
   "zoorik.cloud",
   "zoorik.system",
   "zoorik.savings | zoorik.environment",

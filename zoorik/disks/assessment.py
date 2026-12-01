@@ -7,16 +7,17 @@ others. A VM without a saving keeps the reasons.
 
 import re
 from dataclasses import dataclass, replace
-from typing import Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Union
+from functools import partial
+from typing import Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope
+from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS, AZURE, CLOUD_NAMES
 from zoorik.console import ConsolePart, Progress
 from zoorik.disks.aws_inventory import AwsInventory
 from zoorik.disks.azure_inventory import AzureInventory
 from zoorik.disks.guest import GuestReader, RunCommandReader, SsmReader, kernel_version
-from zoorik.disks.metrics import METRIC_DAYS, AzureMetrics, DiskMetrics, EbsMetrics, metric_window
 from zoorik.disks.model import (
     Activity,
     AzureLimits,
@@ -25,11 +26,9 @@ from zoorik.disks.model import (
     DisksResult,
     EbsLimits,
     Guest,
-    Hourly,
     Inside,
     Inventory,
     Limits,
-    Load,
     NotAssessed,
     Price,
     Saving,
@@ -37,23 +36,22 @@ from zoorik.disks.model import (
     Vm,
     VmResult,
 )
-from zoorik.disks.pools import (
+from zoorik.disks.pools import MIN_VM_SLOTS, Demand, NotEstimated, Overloaded, Pool, aws_pool, azure_pool
+from zoorik.errors import AssessmentError, NotMeasured, PriceNotFound
+from zoorik.format import GIB, cents, count, half_up, usd
+from zoorik.metrics.model import (
     MEGABYTE,
-    MIN_VM_SLOTS,
-    Demand,
-    NotEstimated,
-    Overloaded,
-    Pool,
-    aws_pool,
-    azure_pool,
+    METRIC_DAYS,
+    Hourly,
+    Load,
+    MetricKey,
+    UseMetrics,
     peak_of,
 )
-from zoorik.errors import AssessmentError, PriceNotFound
-from zoorik.format import GIB, cents, count, half_up, usd
 from zoorik.pricing.disks import DiskPrices
 from zoorik.system.clock import Clock
 from zoorik.system.prompt import Prompt
-from zoorik.system.workers import parallel
+from zoorik.system.workers import parallel, side_by_side, spread
 
 KERNEL_FLOOR = (5, 14)
 BTRFS_READY = ("loaded", "module")
@@ -92,19 +90,28 @@ class DiskCloud:
     key: str
     inventory: VmInventory
     guest: GuestReader
-    metrics: DiskMetrics
+    metrics: UseMetrics
     prices: DiskPrices
 
 
-def azure_disks(cli: AzureCli, scope: AzureScope, prices: DiskPrices) -> DiskCloud:
-    """Read the VMs of scope's subscriptions through cli, and price their disks with prices."""
+def azure_disks(cli: AzureCli, scope: AzureScope, prices: DiskPrices, metrics: UseMetrics) -> DiskCloud:
+    """Read the VMs of scope's subscriptions through cli, with their disks' prices and metrics."""
     names = {sub.id: sub.name for sub in scope.subscriptions}
-    return DiskCloud(AZURE, AzureInventory(cli, scope), RunCommandReader(cli, names), AzureMetrics(cli), prices)
+    return DiskCloud(AZURE, AzureInventory(cli, scope), RunCommandReader(cli, names), metrics, prices)
 
 
-def aws_disks(cli: AwsCli, scope: AwsScope, prices: DiskPrices, clock: Clock) -> DiskCloud:
-    """Read the instances of scope's regions through cli, waiting on clock, and price their volumes with prices."""
-    return DiskCloud(AWS, AwsInventory(cli, scope), SsmReader(cli, clock), EbsMetrics(cli), prices)
+def aws_disks(cli: AwsCli, scope: AwsScope, prices: DiskPrices, metrics: UseMetrics, clock: Clock) -> DiskCloud:
+    """Read the instances of scope's regions through cli, waiting on clock, with the volumes' prices and metrics."""
+    return DiskCloud(AWS, AwsInventory(cli, scope), SsmReader(cli, clock), metrics, prices)
+
+
+@dataclass(frozen=True)
+class Asked:
+    """A disk whose activity a pool needs, and the VM and LUN it is measured at."""
+
+    disk: Disk
+    vm: MetricKey
+    lun: int
 
 
 @dataclass(frozen=True)
@@ -168,16 +175,20 @@ class Sized:
 class DisksAssessment:
     """The disk part: reads each cloud's VMs, asks before reading inside them, and works out each one's saving."""
 
-    def __init__(self, clouds: Sequence[DiskCloud], clock: Clock, prompt: Prompt, console: ConsolePart) -> None:
-        """Assess the VMs of clouds, in their order, asking on prompt and writing to console."""
+    def __init__(self, clouds: Sequence[DiskCloud], window: Window, prompt: Prompt, console: ConsolePart) -> None:
+        """Assess the VMs of clouds, in their order, with window's metrics, asking on prompt and writing to console."""
         self._clouds = {cloud.key: cloud for cloud in clouds}
-        self._clock = clock
+        self._window = window
         self._prompt = prompt
         self._console = console
 
     def run(self) -> DisksResult:
         """Assess every VM with data disks."""
-        inventories = [self._inventory(cloud) for cloud in self._clouds.values()]
+        clouds = self._clouds.values()
+        inventories = side_by_side(*(partial(self._inventory, cloud) for cloud in clouds))
+        for cloud, inventory in zip(clouds, inventories):
+            for line in inventory_lines(cloud.key, inventory):
+                self._console.line(line)
         vms = [vm for inventory in inventories for vm in inventory.vms]
         prices = self._prices(vms)
         inside = self._inside(vms)
@@ -190,15 +201,12 @@ class DisksAssessment:
             not_assessed=tuple(unsure for inventory in inventories for unsure in inventory.not_assessed),
             unread=tuple(scope for inventory in inventories for scope in inventory.unread),
             subscriptions={sub: name for inventory in inventories for sub, name in inventory.names.items()},
-            today=cost_today(vms, prices),
+            monthly={disk: half_up(price.monthly) for disk, price in prices.items() if price.monthly is not None},
         )
 
     def _inventory(self, cloud: DiskCloud) -> Inventory:
-        """Read one cloud's VMs, and say what each subscription or region held, or why it couldn't be read."""
-        inventory = cloud.inventory.read(self._console.progress(INVENTORY_PROGRESS[cloud.key]))
-        for line in inventory_lines(cloud.key, inventory):
-            self._console.line(line)
-        return inventory
+        """Read one cloud's VMs."""
+        return cloud.inventory.read(self._console.progress(INVENTORY_PROGRESS[cloud.key]))
 
     def _prices(self, vms: Sequence[Vm]) -> Dict[str, Price]:
         """Price each data disk once, a few at a time; a price list that can't be read is named once for each cloud."""
@@ -238,22 +246,33 @@ class DisksAssessment:
                 candidates.append(vm)
             else:
                 inside[vm.id] = Inside(None, note)
+        reads: List[Callable[[], Dict[str, Inside]]] = []
         for cloud in self._clouds.values():
             group = [vm for vm in candidates if vm.cloud == cloud.key]
             # A cloud with no VM to read inside asks nothing.
-            if group:
-                inside.update(self._ask_and_read(cloud, group))
+            if not group:
+                continue
+            why = self._refused(cloud, group)
+            if why is None:
+                reads.append(partial(self._read_inside, cloud, group))
+            else:
+                inside.update({vm.id: Inside(None, why) for vm in group})
+        # The reads, which can take long, start when every question is answered.
+        for found in side_by_side(*reads):
+            inside.update(found)
         return inside
 
-    def _ask_and_read(self, cloud: DiskCloud, vms: Sequence[Vm]) -> Dict[str, Inside]:
-        """Ask y/N for one cloud's VMs, and on a yes read inside them, a few at a time."""
+    def _refused(self, cloud: DiskCloud, vms: Sequence[Vm]) -> Optional[str]:
+        """Ask y/N for one cloud's VMs, and give why they aren't read inside, or None on a yes."""
         with self._console.question():
             answer = self._prompt.ask(cloud.guest.question(vms))
         if answer is None:
             self._console.line(f"No terminal to ask on, so disk usage inside {CLOUD_NAMES[cloud.key]} VMs is not read.")
-            return {vm.id: Inside(None, "no terminal to ask on") for vm in vms}
-        if not answer:
-            return {vm.id: Inside(None, "declined at the prompt") for vm in vms}
+            return "no terminal to ask on"
+        return None if answer else "declined at the prompt"
+
+    def _read_inside(self, cloud: DiskCloud, vms: Sequence[Vm]) -> Dict[str, Inside]:
+        """Read inside one cloud's VMs, a few at a time."""
         results = parallel(cloud.guest.read, vms, self._console.progress(f"{SCOPE_WORDS[cloud.key][1]}s"))
         return {vm.id: inside_of(result) for vm, result in zip(vms, results)}
 
@@ -261,14 +280,14 @@ class DisksAssessment:
         self, vms: Sequence[Vm], inside: Mapping[str, Inside], prices: Mapping[str, Price]
     ) -> Dict[str, Activity]:
         """Read 14 days of metrics for each disk a pool could take, once each, a few at a time."""
-        disks = list({disk.id: disk for vm in vms for disk in measured_disks(vm, inside.get(vm.id), prices)}.values())
-        window = metric_window(self._clock)
+        disks = {each.disk.id: each for vm in vms for each in measured_disks(vm, inside.get(vm.id), prices)}
+        asked = spread(list(disks.values()))
 
-        def hourly(disk: Disk) -> Hourly:
-            return self._clouds[disk.cloud].metrics.hourly(disk, window)
+        def hourly(one: Asked) -> Hourly:
+            return self._clouds[one.disk.cloud].metrics.disk(one.disk.id, one.vm, one.lun, self._window)
 
-        results = parallel(hourly, disks, self._console.progress("disk metrics"))
-        return {disk.id: activity_of(result) for disk, result in zip(disks, results)}
+        results = parallel(hourly, asked, self._console.progress("disk metrics"))
+        return {one.disk.id: activity_of(result) for one, result in zip(asked, results)}
 
 
 def inventory_lines(key: str, inventory: Inventory) -> List[str]:
@@ -308,17 +327,13 @@ def inside_of(result: Union[Guest, AssessmentError]) -> Inside:
 
 def activity_of(result: Union[Hourly, AssessmentError]) -> Activity:
     """Give a disk's metrics, or why it has none."""
+    if isinstance(result, NotMeasured):
+        return Activity(None, str(result))
     if isinstance(result, AssessmentError):
         return Activity(None, f"metrics not readable: {result}")
     if not result:
         return Activity(None, f"no metric data in the last {METRIC_DAYS} days")
     return Activity(result, "")
-
-
-def cost_today(vms: Sequence[Vm], prices: Mapping[str, Price]) -> int:
-    """Give the data disks' cost a month in whole dollars: each priced disk once, however many VMs share it."""
-    monthly = {data.disk.id: prices[data.disk.id].monthly for vm in vms for data in vm.data if data.disk is not None}
-    return sum(half_up(price) for price in monthly.values() if price is not None)
 
 
 def screen(vm: Vm) -> Tuple[str, ...]:
@@ -396,16 +411,17 @@ def under(vm: Vm, mounts: Mounts) -> List[DataDisk]:
     return [data for data in vm.data if data.lun in luns]
 
 
-def measured_disks(vm: Vm, inside: Optional[Inside], prices: Mapping[str, Price]) -> List[Disk]:
+def measured_disks(vm: Vm, inside: Optional[Inside], prices: Mapping[str, Price]) -> List[Asked]:
     """Give the disks whose activity a pool on the VM needs: those of the groups only their metrics can keep back."""
     if inside is None or inside.guest is None:
         return []
-    disks: List[Disk] = []
+    key = MetricKey(vm.id, vm.account, vm.region)
+    asked: List[Asked] = []
     for group in poolable(vm, inside.guest):
         priced = priced_disks(vm, inside.guest, group, prices)
         if not isinstance(priced, str):
-            disks += [disk for _, disk, _ in priced]
-    return disks
+            asked += [Asked(disk, key, lun) for lun, disk, _ in priced]
+    return asked
 
 
 def used_space(guest: Guest, mounts: Mounts) -> float:

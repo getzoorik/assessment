@@ -8,6 +8,9 @@ from zoorik.errors import UnexpectedResponse
 
 Value = TypeVar("Value")
 
+# No API gives a number past 64 bits.
+MOST = 2**63
+
 
 def parse_json(text: str, source: str) -> object:
     """Parse a whole answer from source; an empty or malformed answer is unexpected."""
@@ -29,6 +32,15 @@ def texts_of(value: object, path: str) -> List[str]:
     if not all(isinstance(item, str) for item in items):
         raise UnexpectedResponse(f"unexpected answer: {path} is not a list of texts")
     return [str(item) for item in items]
+
+
+def numbers_of(value: object, path: str) -> List[float]:
+    """Read an answer that is a list of numbers."""
+    items = _list(value, path)
+    numbers = [float(item) for item in items if isinstance(item, (int, float)) and _is_number(item)]
+    if len(numbers) != len(items):
+        raise UnexpectedResponse(f"unexpected answer: {path} is not a list of numbers")
+    return numbers
 
 
 @dataclass(frozen=True)
@@ -62,6 +74,20 @@ def listed(records: Iterable["Record"], read: Callable[["Record"], Value]) -> Li
     return Listed(tuple(values), tuple(unreadable))
 
 
+def decimal(text: str) -> Optional[float]:
+    """Read a number written as a text; None for NaN, infinity, a number past 64 bits and any other text."""
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if _is_number(number) else None
+
+
+def _is_number(value: float) -> bool:
+    """Tell whether a value is a number; true and false are whole numbers to Python, and NaN is within no limits."""
+    return not isinstance(value, bool) and -MOST <= value <= MOST
+
+
 def _list(value: object, path: str) -> List[object]:
     """Give value as a list, or raise UnexpectedResponse naming path."""
     if not isinstance(value, list):
@@ -73,7 +99,9 @@ class Record:
     """One JSON object of an answer, read field by field.
 
     A required field that is missing or null, or any field of another type, raises UnexpectedResponse naming its path.
-    An optional field, one the API documents as left out or sent as null when it doesn't apply, reads as None.
+    A number past 64 bits is of another type. An optional field, one the API documents as left out or sent as null when
+    it doesn't apply, reads as None. A known field, one the record is read without, reads as empty when it is missing,
+    null or of another type.
     """
 
     def __init__(self, value: object, path: str) -> None:
@@ -95,7 +123,7 @@ class Record:
         raise self._wrong(key, "a text")
 
     def known_text(self, key: str) -> str:
-        """Read a text that names a record that can't be read; "" when it gives none."""
+        """Read a known text; "" when the record gives none."""
         value = self._fields.get(key)
         return value if isinstance(value, str) else ""
 
@@ -106,7 +134,7 @@ class Record:
     def optional_integer(self, key: str) -> Optional[int]:
         """Read an optional whole number."""
         value = self._fields.get(key)
-        if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+        if value is None or (isinstance(value, int) and _is_number(value)):
             return value
         raise self._wrong(key, "a whole number")
 
@@ -119,9 +147,16 @@ class Record:
         value = self._fields.get(key)
         if value is None:
             return None
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float)) and _is_number(value):
             return float(value)
         raise self._wrong(key, "a number")
+
+    def decimal(self, key: str) -> float:
+        """Read a required number that is given as a text, such as a price."""
+        number = decimal(self.text(key))
+        if number is None:
+            raise self._wrong(key, "a number")
+        return number
 
     def flag(self, key: str) -> bool:
         """Read a required true or false."""
@@ -152,6 +187,10 @@ class Record:
         value = self._fields.get(key)
         return None if value is None else records_of(value, f"{self.path}.{key}")
 
+    def any_records(self, key: str) -> List["Record"]:
+        """Read a list of objects that isn't there when it is empty."""
+        return self.optional_records(key) or []
+
     def texts(self, key: str) -> List[str]:
         """Read a required list of texts."""
         return self._present(key, self.optional_texts(key))
@@ -160,6 +199,26 @@ class Record:
         """Read an optional list of texts."""
         value = self._fields.get(key)
         return None if value is None else texts_of(value, f"{self.path}.{key}")
+
+    def numbers(self, key: str) -> List[float]:
+        """Read a required list of numbers."""
+        return numbers_of(self._present(key, self._fields.get(key)), f"{self.path}.{key}")
+
+    def known_integer(self, key: str) -> int:
+        """Read a known whole number; 0 when the record gives none."""
+        value = self._fields.get(key)
+        return value if isinstance(value, int) and _is_number(value) else 0
+
+    def known_record(self, key: str) -> "Record":
+        """Read a known object; an empty one when the record gives none."""
+        value = self._fields.get(key)
+        return Record(value if isinstance(value, dict) else {}, f"{self.path}.{key}")
+
+    def known_records(self, key: str) -> List["Record"]:
+        """Read the objects of a known list, leaving out anything else; none when the record gives no list."""
+        value = self._fields.get(key)
+        items = value if isinstance(value, list) else []
+        return [Record(item, f"{self.path}.{key}") for item in items if isinstance(item, dict)]
 
     def keyed_records(self, key: str) -> List["Record"]:
         """Read a required object whose values are objects under ids, as the AWS Price List's terms are."""
@@ -186,6 +245,21 @@ class Record:
         if isinstance(value, dict) and all(isinstance(item, str) for item in value.values()):
             return {str(name): str(item) for name, item in value.items()}
         raise self._wrong(key, "an object of texts")
+
+    def known_texts(self, key: str) -> Dict[str, str]:
+        """Read the texts an object holds under names, such as tags, leaving out anything else; none when it's unset."""
+        value = self._fields.get(key)
+        items = value.items() if isinstance(value, dict) else ()
+        return {str(name): item for name, item in items if isinstance(item, str)}
+
+    def table(self, columns: str, rows: str) -> List["Record"]:
+        """Read a required list of rows, each a list of values in the order of the columns, as objects by column."""
+        names = [column.text("name") for column in self.records(columns)]
+        path = f"{self.path}.{rows}"
+        return [
+            Record(dict(zip(names, _list(row, f"{path}[{index}]"))), f"{path}[{index}]")
+            for index, row in enumerate(_list(self._fields.get(rows), path))
+        ]
 
     def _present(self, key: str, value: Optional[Value]) -> Value:
         """Give a required field's value; a missing or null one is unexpected."""

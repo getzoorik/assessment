@@ -11,6 +11,7 @@ types can't be counted are named with the reason.
 
 from collections import Counter
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Dict, Generic, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope
@@ -23,11 +24,15 @@ from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.allocatable import ClusterNodes
 from zoorik.kubernetes.autoscalers import autoscaled
 from zoorik.kubernetes.aws_extras import AwsExtras
+from zoorik.kubernetes.aws_facts import AwsFacts
 from zoorik.kubernetes.azure_extras import AzureExtras
+from zoorik.kubernetes.azure_facts import AzureFacts
 from zoorik.kubernetes.catalogue import SPOT_NODE, AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
 from zoorik.kubernetes.collect import VOLUME_UNKNOWN, Collected, attach_counts, collect
-from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Readers, Target
+from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Known, Readers, Target
 from zoorik.kubernetes.extras import Extra, ExtraReader, Extras, dearest
+from zoorik.kubernetes.facts import Facts
+from zoorik.kubernetes.fees import cluster_fees, support_fees
 from zoorik.kubernetes.model import (
     AppResult,
     ClusterId,
@@ -54,11 +59,20 @@ from zoorik.kubernetes.steps.quiet_times import Autoscalers, FewerCopies
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot, unpriced
 from zoorik.kubernetes.steps.startup import StartUp
+from zoorik.kubernetes.unjoined import (
+    PoolMachines,
+    Unused,
+    cluster_with_no_apps,
+    machines_with_no_node,
+    no_apps,
+    unused,
+)
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
-from zoorik.pricing.machines import Capacity, MachinePrices
+from zoorik.pricing.machines import Capacity, MachinePrices, System
 from zoorik.savings import Item, Kind, Place, Saving, counted
-from zoorik.system.workers import parallel
+from zoorik.system.clock import Clock
+from zoorik.system.workers import parallel, side_by_side
 
 # How each cloud's lines name the scope its clusters are listed in.
 SCOPE_WORDS = {AZURE: "Subscription", AWS: "Region"}
@@ -96,22 +110,23 @@ class ClusterCloud:
 
 
 def azure_clusters(
-    cli: AzureCli, scope: AzureScope, prices: PriceLists[AzureFees], readers: Readers, no_invoke: bool
+    cli: AzureCli, scope: AzureScope, prices: PriceLists[AzureFees], readers: Readers, clock: Clock
 ) -> ClusterCloud:
-    """Read the AKS clusters of scope's subscriptions through cli and readers, priced with prices."""
-    return ClusterCloud(
-        AZURE,
-        AksSource(cli, scope, readers, no_invoke),
-        prices.machines,
-        AzureCatalogue(cli),
-        AzureExtras(cli, [each.id for each in scope.subscriptions], prices.disks, prices.fees),
-    )
+    """Read the AKS clusters of scope's subscriptions through cli and readers, at the time now, priced with prices."""
+    subscriptions = [each.id for each in scope.subscriptions]
+    facts = AzureFacts(cli, subscriptions, prices.fees)
+    source = AksSource(cli, scope, readers, facts, clock)
+    extras = AzureExtras(cli, subscriptions, prices.disks, prices.fees)
+    return ClusterCloud(AZURE, source, prices.machines, AzureCatalogue(cli), extras)
 
 
-def aws_clusters(cli: AwsCli, scope: AwsScope, prices: PriceLists[AwsFees], readers: Readers) -> ClusterCloud:
-    """Read the EKS clusters of scope's regions through cli and readers, priced with prices."""
+def aws_clusters(
+    cli: AwsCli, scope: AwsScope, prices: PriceLists[AwsFees], readers: Readers, clock: Clock
+) -> ClusterCloud:
+    """Read the EKS clusters of scope's regions through cli and readers, for the days up to now, priced with prices."""
+    source = EksSource(cli, scope, readers, AwsFacts(cli, prices.fees, clock), clock)
     extras = AwsExtras(cli, prices.disks, prices.fees)
-    return ClusterCloud(AWS, EksSource(cli, scope, readers), prices.machines, AwsCatalogue(cli), extras)
+    return ClusterCloud(AWS, source, prices.machines, AwsCatalogue(cli), extras)
 
 
 @dataclass(frozen=True)
@@ -134,10 +149,17 @@ class KubernetesAssessment:
 
     def run(self) -> KubernetesResult:
         """Assess every cluster."""
-        found = [self._discover(cloud) for cloud in self._clouds.values()]
+        found = self._discover()
+        known = {each.cluster: each for cloud in found for each in cloud.known}
+        facts = self._facts(list(known.values()))
         targets = [target for each in found for target in each.targets]
-        results = parallel(self._read, targets, self._console.progress("clusters"))
+
+        def read(target: Target) -> Tuple[ClusterRead, Unused]:
+            return self._read(target, facts[target.cluster], known[target.cluster].machines)
+
+        results = parallel(read, targets, self._console.progress("clusters"))
         assessed: List[Reading] = []
+        nobody_uses: List[Unused] = []
         failed: List[NotAssessed] = []
         for target, result in zip(targets, results):
             cluster = target.cluster
@@ -146,37 +168,60 @@ class KubernetesAssessment:
                 failed.append(named)
                 self._console.line(not_assessed_line(named))
             else:
-                assessed.append(Reading(cluster, result, collect(cluster, result)))
-                self._console.line(read_line(cluster, result))
+                source, no_node = result
+                nobody_uses.append(no_node)
+                assessed.append(Reading(cluster, source, collect(cluster, source)))
+                self._console.line(read_line(cluster, source))
         listed = self._type_lists(assessed)
         planned = self._plans(assessed, listed)
         extras = self._extras(assessed, listed)
         prices = offered(self._prices(assessed, planned), listed)
+        clusters: List[ClusterResult] = []
+        for each in assessed:
+            cluster = each.cluster
+            clusters.append(assess(each, types_of(cluster, listed), prices, planned[cluster], extras[cluster]))
+            # What a cluster with no apps costs is what the steps leave of it.
+            left = clusters[-1].after
+            nobody_uses.append(cluster_with_no_apps(cluster, each.source.snapshot, facts[cluster], left))
+        # A cluster with no apps is counted whole, with its fees.
+        idle = tuple(each.cluster for each in assessed if no_apps(each.source.snapshot) is True)
+        fees = [(cluster, own) for cluster, own in facts.items() if cluster not in idle]
         return KubernetesResult(
-            clusters=tuple(
-                assess(each, types_of(each.cluster, listed), prices, planned[each.cluster], extras[each.cluster])
-                for each in assessed
-            ),
+            clusters=tuple(clusters),
             not_assessed=(*(named for each in found for named in each.not_assessed), *failed),
             unread=tuple(scope for each in found for scope in each.unread),
             subscriptions={key: name for each in found for key, name in each.names.items()},
+            fees=(cluster_fees(fees), support_fees(fees)),
+            unused=(unused(nobody_uses),),
+            idle=idle,
+            nodes=tuple(
+                node.provider_id.lower() for each in assessed for node in each.source.snapshot.nodes if node.provider_id
+            ),
         )
 
-    def _discover(self, cloud: ClusterCloud) -> Found:
-        """List one cloud's clusters, and say which scopes and clusters are left out, and why."""
-        word = SCOPE_WORDS[cloud.key]
-        found = cloud.source.clusters(self._console.progress(f"{word.lower()}s"))
-        for scope in found.unread:
-            self._console.line(f"{word} {scope.name}: clusters not listed, {scope.reason}")
-        if found.empty:
-            self._console.line(f"{count(found.empty, word.lower())} with no {PLATFORMS[cloud.key]} clusters.")
-        for named in found.not_assessed:
-            self._console.line(not_assessed_line(named))
+    def _discover(self) -> Tuple[Found, ...]:
+        """List every cloud's clusters, and say which scopes and clusters are left out, and why."""
+        clouds = self._clouds.values()
+        found = side_by_side(*(partial(self._listed, cloud) for cloud in clouds))
+        for cloud, each in zip(clouds, found):
+            for line in discovery_lines(cloud.key, each):
+                self._console.line(line)
         return found
 
-    def _read(self, target: Target) -> ClusterRead:
-        """Read one cluster, its usage sampled over the window."""
-        return target.read(self._window)
+    def _listed(self, cloud: ClusterCloud) -> Found:
+        """List one cloud's clusters."""
+        return cloud.source.clusters(self._console.progress(f"{SCOPE_WORDS[cloud.key].lower()}s"))
+
+    def _facts(self, known: Sequence[Known]) -> Dict[ClusterId, Facts]:
+        """Read the facts of each cluster whose record was read, a few at a time."""
+        found = parallel(lambda each: each.facts(), known, self._console.progress("cluster fees"))
+        # Facts name what can't be read, so none of them fails.
+        return {each.cluster: facts for each, facts in zip(known, found) if not isinstance(facts, AssessmentError)}
+
+    def _read(self, target: Target, facts: Facts, machines: PoolMachines) -> Tuple[ClusterRead, Unused]:
+        """Read one cluster, its usage sampled over the window, then which of its machines have none of its nodes."""
+        source, prices = target.read(self._window), self._clouds[target.cluster.cloud].prices
+        return source, machines_with_no_node(target.cluster, source.snapshot.nodes, facts, machines, prices)
 
     def _type_lists(self, assessed: Sequence[Reading]) -> TypeLists:
         """Read the machine types of each region that has a machine that may have a price, once."""
@@ -260,7 +305,16 @@ class KubernetesAssessment:
     def _hourly(self, key: PriceKey) -> float:
         """Give one machine type's hourly list price in a region, bought one way."""
         cloud, region, machine_type, capacity = key
-        return self._clouds[cloud].prices.hourly(region, machine_type, capacity)
+        return self._clouds[cloud].prices.hourly(region, machine_type, capacity, System.LINUX)
+
+
+def discovery_lines(key: str, found: Found) -> List[str]:
+    """Say which scopes of a cloud, and which clusters, are left out, and why."""
+    word = SCOPE_WORDS[key]
+    lines = [f"{word} {scope.name}: clusters not listed, {scope.reason}" for scope in found.unread]
+    if found.empty:
+        lines.append(f"{count(found.empty, word.lower())} with no {PLATFORMS[key]} clusters.")
+    return lines + [not_assessed_line(named) for named in found.not_assessed]
 
 
 def read_line(cluster: ClusterId, read: ClusterRead) -> str:

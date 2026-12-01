@@ -7,13 +7,14 @@ resource in whole units, and one pod slot under "pods".
 """
 
 from dataclasses import dataclass
-from typing import FrozenSet, Mapping, Optional, Tuple, Union
+from typing import FrozenSet, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.pricing.machines import HOURS_PER_MONTH, Capacity
+from zoorik.pricing.machines import HOURS_PER_MONTH, AllDay, Capacity
+from zoorik.savings import Place, Saving
 
 MEMORY = "memory"
 PODS = "pods"
@@ -37,6 +38,8 @@ class ClusterId:
     account: str
     region: str
     name: str
+    # An AKS cluster's resource group, as another group may have a cluster of the same name; "" for an EKS cluster.
+    group: str = ""
 
 
 @dataclass(frozen=True)
@@ -209,7 +212,7 @@ class StepResult:
     row: str
     # The assumption its figure rests on, stated beside it; "" for none.
     assumption: str
-    # What the customer does for its saving.
+    # How it is saved, DIRECT or INDIRECT.
     todo: str
     before: int
     after: int
@@ -318,6 +321,8 @@ class NotAssessed:
     region: str
     name: str
     reason: str
+    # Not so for one that is stopped, being made or being deleted: its cloud takes no change of it.
+    runs: bool = True
 
 
 @dataclass(frozen=True)
@@ -338,18 +343,39 @@ class KubernetesResult:
     unread: Tuple[Unread, ...]
     # Azure subscriptions' names by id.
     subscriptions: Mapping[str, str]
+    # What the clusters pay for themselves and could do without, one saving for each kind of fee.
+    fees: Tuple[Saving, ...] = ()
+    # What they pay for that nobody uses.
+    unused: Tuple[Saving, ...] = ()
+    # The clusters with no apps, which count there whole.
+    idle: Tuple[ClusterId, ...] = ()
+    # The machines that run all day at their regular price, whatever else is done.
+    all_day: Tuple[AllDay, ...] = ()
+    # The provider id of each node, in lowercase.
+    nodes: Tuple[str, ...] = ()
 
     @property
     def today(self) -> int:
         """Give the cost a month today of every assessed cluster's priced machines."""
         return sum(cluster.today for cluster in self.clusters)
 
-    @property
-    def after(self) -> int:
-        """Give the cost a month after the steps."""
-        return sum(cluster.after for cluster in self.clusters)
+    def runs_on(self, machine: str) -> bool:
+        """Tell whether a machine, by its id in its cloud, is one that a cluster's node is on."""
+        end = f"/{machine.lower().lstrip('/')}"
+        return any(node.endswith(end) for node in self.nodes)
 
     @property
-    def saving(self) -> int:
-        """Give the saving a month."""
-        return self.today - self.after
+    def places(self) -> Tuple[Place, ...]:
+        """Give where each cluster is whose record gives it, those that weren't read too."""
+        return places_of((*(each.cluster for each in self.clusters), *self.not_assessed))
+
+    @property
+    def with_apps(self) -> Tuple[Place, ...]:
+        """Give where each cluster is that may run apps: those read that have some, and those not read that run."""
+        read = (each.cluster for each in self.clusters if each.cluster not in self.idle)
+        return places_of((*read, *(each for each in self.not_assessed if each.runs)))
+
+
+def places_of(clusters: Sequence[Union[ClusterId, NotAssessed]]) -> Tuple[Place, ...]:
+    """Give where each of the clusters is whose region is known."""
+    return tuple(Place(each.cloud, each.account, each.region, each.name) for each in clusters if each.region)

@@ -5,8 +5,9 @@ from dataclasses import replace
 
 from tests.unit.fleet import machine, pool, state
 from zoorik.kubernetes.model import ClusterState, Phase, Rate
-from zoorik.kubernetes.steps import DIRECT, Pipeline, month
+from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps.gp3_disks import ROW, Gp3Disks
+from zoorik.savings import INDIRECT
 
 # An m5.large with a root of 100 GiB gp2: 70.08 a month and $10, 8.12 as gp3.
 ON_GP2 = Rate(0.096, disk=10.0, spot=0.04, cheaper_disk=8.12)
@@ -26,7 +27,7 @@ class Gp3DisksTest(unittest.TestCase):
         self.assertEqual((result.before, result.after, result.saving), (801, 782, 19))
         self.assertEqual({each.rate for each in after.machines}, {Rate(0.096, disk=8.12, spot=0.04)})
         self.assertEqual((result.name, result.row), ("Machine disks on gp3", "machine disks on gp3"))
-        self.assertEqual((result.row, result.assumption, result.todo), (ROW, "", DIRECT))
+        self.assertEqual((result.row, result.assumption, result.todo), (ROW, "", INDIRECT))
 
     def test_a_phases_machines_change_too(self) -> None:
         """Ten machines, of which four run for half the week, with their disks, which are cheaper then too.

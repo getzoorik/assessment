@@ -1,0 +1,228 @@
+{
+ "console": [
+  "Cluster cluster-idle (westeurope): 2 nodes, 3 pods"
+ ],
+ "result": {
+  "after": 166,
+  "all_day": [],
+  "clusters": [
+   {
+    "apps": [],
+    "cheaper_types": [],
+    "cluster": {
+     "account": "sub-one",
+     "cloud": "azure",
+     "group": "group-one",
+     "name": "cluster-idle",
+     "region": "westeurope"
+    },
+    "cost_notes": [],
+    "fewer_copies": null,
+    "gpu_machines": 0,
+    "lines": [
+     {
+      "after": 0,
+      "capacity": "regular",
+      "cost_after": 0,
+      "cost_today": 166,
+      "hourly": 0.2,
+      "kind": "node pool",
+      "machine_type": "Standard_D4s_v5",
+      "note": "",
+      "pool": "apps",
+      "quiet": 0,
+      "today": 1
+     },
+     {
+      "after": 1,
+      "capacity": "regular",
+      "cost_after": 166,
+      "cost_today": 166,
+      "hourly": 0.2,
+      "kind": "node pool",
+      "machine_type": "Standard_D4s_v5",
+      "note": "",
+      "pool": "system",
+      "quiet": 1,
+      "today": 1
+     }
+    ],
+    "not_machines": 0,
+    "steps": [
+     {
+      "after": 332,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 332,
+      "name": "Smaller pods",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 332,
+      "name": "Spare machines",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 166,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "",
+      "before": 166,
+      "name": "Cheaper machine types",
+      "row": "cheaper machine types",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "an app may run in any pool: a selector or a taint that names a pool ties no app to it",
+      "before": 166,
+      "name": "One big pool",
+      "row": "smaller pods, spare machines and one big pool",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "a start-up step needs no more reserved than its app's running containers do; its limit stays",
+      "before": 166,
+      "name": "Start-up containers",
+      "row": "start-up containers",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "you create these pods again once, and they then run on other machines",
+      "before": 166,
+      "name": "Pods that nothing recreates",
+      "row": "pods that nothing recreates",
+      "todo": "indirect"
+     },
+     {
+      "after": 166,
+      "assumption": "2 copies hold each app for 12 hours a day",
+      "before": 166,
+      "name": "Fewer copies at quiet times",
+      "row": "fewer copies at quiet times",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "a minimum of 2 holds each app for 12 hours a day",
+      "before": 166,
+      "name": "Autoscalers at quiet times",
+      "row": "autoscalers at quiet times",
+      "todo": "direct"
+     },
+     {
+      "after": 166,
+      "assumption": "",
+      "before": 166,
+      "name": "Machine disks on gp3",
+      "row": "machine disks on gp3",
+      "todo": "indirect"
+     },
+     {
+      "after": 166,
+      "assumption": "20% of the machines, rounded up, run on spot: the ones where it saves the most",
+      "before": 166,
+      "name": "Spot",
+      "row": "spot",
+      "todo": "direct"
+     }
+    ],
+    "usage": null,
+    "volumes": null,
+    "workloads": [
+     {
+      "cpu": 89,
+      "held": false,
+      "kind": "Deployment",
+      "memory": 39845888,
+      "name": "coredns",
+      "namespace": "kube-system",
+      "raised": false,
+      "share": 55
+     },
+     {
+      "cpu": 178,
+      "held": false,
+      "kind": "DaemonSet",
+      "memory": 79691776,
+      "name": "kube-proxy",
+      "namespace": "kube-system",
+      "raised": false,
+      "share": 111
+     }
+    ]
+   }
+  ],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
+  "idle": [
+   {
+    "account": "sub-one",
+    "cloud": "azure",
+    "group": "group-one",
+    "name": "cluster-idle",
+    "region": "westeurope"
+   }
+  ],
+  "nodes": [
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-1",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-2"
+  ],
+  "not_assessed": [],
+  "saving": 166,
+  "subscriptions": {
+   "sub-one": "subscription-one"
+  },
+  "today": 332,
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [
+     {
+      "change": "no apps",
+      "dollars": 239.0,
+      "kind": "cluster-",
+      "name": "cluster-idle",
+      "place": {
+       "account": "sub-one",
+       "cloud": "azure",
+       "cluster": "",
+       "namespace": "",
+       "region": "westeurope"
+      }
+     }
+    ],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
+ },
+ "started": "Nothing in your cloud was changed."
+}

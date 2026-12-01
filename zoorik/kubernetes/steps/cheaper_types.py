@@ -23,9 +23,9 @@ from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, NODE_POOL
 from zoorik.kubernetes.model import ONE_POOL, ClusterState, Machine, Pool
 from zoorik.kubernetes.one_pool import special
 from zoorik.kubernetes.placement import ARCH_LABEL
-from zoorik.kubernetes.steps import DIRECT
 from zoorik.kubernetes.steps.packed import moved
 from zoorik.kubernetes.steps.part_search import Offer, Outcome, Part, PartSearch, search_of
+from zoorik.savings import DIRECT
 
 ROW = "cheaper machine types"
 

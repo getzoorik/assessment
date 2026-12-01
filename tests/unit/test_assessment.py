@@ -1,21 +1,26 @@
 """What the Kubernetes part prices a cluster's machines at, the kinds of disk their types take, and a pool's lines."""
 
+import threading
 import unittest
 from dataclasses import replace
 from fractions import Fraction
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
+from tests.replay.fake_cloud import CapturingConsole
 from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, pool, state
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AWS, AZURE
+from zoorik.console import Progress
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Storage
 from zoorik.kubectl.objects import ADDON_MODE, CsiNode, InitContainer, LimitItem, LimitRange, PersistentVolumeClaim
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubectl.usage import ContainerKey, Peak, Usage
+from zoorik.kubectl.usage import ContainerKey, Peak, SampleWindow, Usage
 from zoorik.kubernetes.allocatable import TypeRoom
 from zoorik.kubernetes.assessment import (
+    ClusterCloud,
+    KubernetesAssessment,
     Price,
     PriceKey,
     Reading,
@@ -30,12 +35,13 @@ from zoorik.kubernetes.assessment import (
 )
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
+from zoorik.kubernetes.discovery import Found
 from zoorik.kubernetes.extras import Extra
-from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
+from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult, Unread
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
 from zoorik.pricing.machines import Capacity
-from zoorik.savings import Item, Kind, Place, Saving
+from zoorik.savings import DIRECT, INDIRECT, Item, Kind, Place, Saving
 
 REGION = "westeurope"
 CLUSTER = ClusterId(AZURE, "sub-one", REGION, "cluster-one")
@@ -64,6 +70,44 @@ def using(pods: Sequence[ApiPod]) -> Mapping[ContainerKey, Peak]:
         for pod in pods
         for app in pod.containers
     }
+
+
+class Listed:
+    """A cloud's clusters, listed when the other cloud's are being listed too."""
+
+    def __init__(self, both: threading.Barrier, scope: str) -> None:
+        """Wait at both; scope's clusters can't be listed, and one scope has none."""
+        self._both = both
+        self._unread = Unread(AZURE, scope, "access denied")
+
+    def clusters(self, progress: Progress) -> Found:
+        """Wait for the other cloud, then list."""
+        self._both.wait()
+        return Found((), (), (), (self._unread,), 1, {})
+
+
+class DiscoveryTest(unittest.TestCase):
+    """The clouds whose clusters are listed."""
+
+    def test_both_clouds_are_listed_side_by_side_and_their_lines_keep_the_clouds_order(self) -> None:
+        """A cloud's own lines stand together, whichever cloud answers first."""
+        both = threading.Barrier(2, timeout=10)
+        none: Any = None
+        clouds = [
+            ClusterCloud(key, Listed(both, scope), none, none, none)
+            for key, scope in ((AZURE, "sub-one"), (AWS, "eu-west-1"))
+        ]
+        console = CapturingConsole()
+        KubernetesAssessment(clouds, SampleWindow(0), console.part("Kubernetes")).run()
+        self.assertEqual(
+            console.lines["Kubernetes"],
+            [
+                "Subscription sub-one: clusters not listed, access denied",
+                "1 subscription with no AKS clusters.",
+                "Region eu-west-1: clusters not listed, access denied",
+                "1 region with no EKS clusters.",
+            ],
+        )
 
 
 class RatedTest(unittest.TestCase):
@@ -347,17 +391,17 @@ class PartOneTest(unittest.TestCase):
         """
         one = cluster_result(
             ClusterId(AZURE, "sub-one", "westeurope", "cluster-one"),
-            StepResult("Spare machines", "packing", "any pool", "Direct.", 100, 70),
-            StepResult("Cheaper machine types", "types", "", "Direct.", 70, 70),
-            StepResult("One big pool", "packing", "any pool", "Direct.", 70, 50),
-            StepResult("Spot", "spot", "12 hours", "Indirect.", 50, 45),
+            StepResult("Spare machines", "packing", "any pool", DIRECT, 100, 70),
+            StepResult("Cheaper machine types", "types", "", DIRECT, 70, 70),
+            StepResult("One big pool", "packing", "any pool", DIRECT, 70, 50),
+            StepResult("Spot", "spot", "12 hours", INDIRECT, 50, 45),
         )
         two = cluster_result(
             ClusterId(AWS, "acct-two", "eu-west-1", "cluster-two"),
-            StepResult("Spare machines", "packing", "any pool", "Direct.", 200, 120),
-            StepResult("Cheaper machine types", "types", "", "Direct.", 120, 120),
-            StepResult("One big pool", "packing", "any pool", "Direct.", 120, 120),
-            StepResult("Spot", "spot", "12 hours", "Indirect.", 120, 120),
+            StepResult("Spare machines", "packing", "any pool", DIRECT, 200, 120),
+            StepResult("Cheaper machine types", "types", "", DIRECT, 120, 120),
+            StepResult("One big pool", "packing", "any pool", DIRECT, 120, 120),
+            StepResult("Spot", "spot", "12 hours", INDIRECT, 120, 120),
         )
         first = Place(AZURE, "sub-one", "westeurope")
         second = Place(AWS, "acct-two", "eu-west-1")
@@ -368,14 +412,14 @@ class PartOneTest(unittest.TestCase):
                 Saving(
                     "packing",
                     "any pool",
-                    "Direct.",
+                    DIRECT,
                     (
                         Item(Kind.CLUSTER, "cluster-two", second, "", 80),
                         Item(Kind.CLUSTER, "cluster-one", first, "", 50),
                     ),
                 ),
-                Saving("types", "", "Direct.", ()),
-                Saving("spot", "12 hours", "Indirect.", (Item(Kind.CLUSTER, "cluster-one", first, "", 5),)),
+                Saving("types", "", DIRECT, ()),
+                Saving("spot", "12 hours", INDIRECT, (Item(Kind.CLUSTER, "cluster-one", first, "", 5),)),
             ),
         )
         self.assertEqual(sum(each.month for each in savings), 135)

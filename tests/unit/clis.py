@@ -10,7 +10,7 @@ from tests.replay.fake_cloud import VirtualClock
 from tests.replay.recording import Call
 from tests.replay.replay import ReplayRunner
 from tests.replay.scenarios import FACTS, call
-from zoorik.cloud.aws import AWS
+from zoorik.cloud.aws import AWS, CloudWatchSeries
 from zoorik.cloud.azure import AZURE
 from zoorik.cloud.cli import Host
 from zoorik.errors import AssessmentError
@@ -28,6 +28,27 @@ def az(*args: str) -> List[str]:
 def aws(*args: str) -> List[str]:
     """Give an aws command as the reader runs it, with the options every aws call ends with."""
     return ["aws", *args, *AWS.output]
+
+
+def get_metric_data(series: Sequence[CloudWatchSeries], start: str, end: str, *options: str) -> List[str]:
+    """Give the aws command that asks CloudWatch for the figures of series from start to end."""
+    queries = [
+        {
+            "Id": f"m{index}",
+            "MetricStat": {
+                "Metric": {
+                    "Namespace": one.namespace,
+                    "MetricName": one.metric,
+                    "Dimensions": [{"Name": name, "Value": value} for name, value in one.dimensions],
+                },
+                "Period": one.period,
+                "Stat": one.stat,
+            },
+        }
+        for index, one in enumerate(series)
+    ]
+    asked = ("--metric-data-queries", json.dumps(queries, separators=(",", ":")))
+    return aws("cloudwatch", "get-metric-data", "--start-time", start, "--end-time", end, *asked, *options)
 
 
 def answer(argv: Sequence[str], value: object) -> Call:
@@ -83,6 +104,20 @@ class PriceServer:
         if isinstance(page, AssessmentError):
             raise type(page)(str(page))
         return page
+
+
+def hourly_item(service: str, product: str, meter: str, price: object, **changes: object) -> Dict[str, object]:
+    """Make one item of the Azure Retail Prices API: a regular price of one hour, with changes."""
+    kept: Dict[str, object] = {
+        "serviceName": service,
+        "productName": product,
+        "meterName": meter,
+        "skuName": "",
+        "type": "Consumption",
+        "unitOfMeasure": "1 Hour",
+        "unitPrice": price,
+    }
+    return {**kept, **changes}
 
 
 class CloudTestCase(unittest.TestCase):

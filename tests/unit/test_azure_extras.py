@@ -63,6 +63,7 @@ def aks_node(name: str, machine_type: str = TYPE, vcpus: int = 4, pool: str = "a
 def made_cli(covered: Union[bool, AssessmentError]) -> mock.Mock:
     """Make an AzureCli of a subscription whose containers Defender covers or not, or why that can't be read."""
     cli: mock.Mock = mock.create_autospec(AzureCli, instance=True)
+    cli.readable_subscriptions.side_effect = lambda asked: asked
     if isinstance(covered, AssessmentError):
         cli.containers_plan.side_effect = covered
     else:
@@ -85,8 +86,10 @@ def read(
         cli.os_disks.return_value = {f"{prefix}{name}": disk for name, disk in disks.items()}
     source = aks_read(nodes, [])
     served = AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}}))
-    reader = AzureExtras(cli, ["sub-one", "sub-two"], served if prices is None else prices, NO_FEES)
+    cli.readable_subscriptions.side_effect = lambda asked: asked[:2]
+    reader = AzureExtras(cli, ["sub-one", "sub-two", "sub-three"], served if prices is None else prices, NO_FEES)
     found = reader.read(CLUSTER, source, collect(CLUSTER, source).state, types)
+    cli.readable_subscriptions.assert_called_once_with(("sub-one", "sub-two", "sub-three"))
     cli.os_disks.assert_called_once_with(("sub-one", "sub-two"))
     return found
 

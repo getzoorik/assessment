@@ -7,6 +7,7 @@
  "questions": [],
  "result": {
   "after": 0,
+  "monthly": {},
   "not_assessed": [
    {
     "account": "123456789012",
@@ -18,7 +19,6 @@
   ],
   "saving": 0,
   "subscriptions": {},
-  "today": 0,
   "unread": [],
   "vms": []
  },

@@ -8,16 +8,18 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from tests.unit.fleet import GIB, api_pod, machine, peaks, placed, pool, state
 from tests.unit.test_packed import names
 from tests.unit.test_part_search import cheaper, offer
+from zoorik.format import MEBIBYTE
 from zoorik.kubectl.objects import ADDON_MODE, Container, InitContainer, LimitItem, LimitRange, OwnerRef
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubectl.usage import MEBIBYTE, ContainerKey, Peak
+from zoorik.kubectl.usage import ContainerKey, Peak
 from zoorik.kubernetes.collect import LOCAL_VOLUME, NO_CONTROLLER
 from zoorik.kubernetes.model import ClusterState, Pod, Resources, Workload
 from zoorik.kubernetes.placement import requests_of
-from zoorik.kubernetes.steps import DIRECT, Pipeline, Step, month
+from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.startup import ASSUMPTION, ROW, StartUp, capped
+from zoorik.savings import DIRECT
 
 WEB = Workload("Deployment", "shop", "web")
 
@@ -234,7 +236,7 @@ class StartUpTest(unittest.TestCase):
         self.assertEqual(
             ASSUMPTION, "a start-up step needs no more reserved than its app's running containers do; its limit stays"
         )
-        self.assertEqual((found.todo, DIRECT), (DIRECT, "Direct."))
+        self.assertEqual(found.todo, DIRECT)
 
     def test_a_cluster_whose_pods_all_run_with_more_stays_as_it_is(self) -> None:
         """No start-up container asks for more than its app, so the step doesn't pack again, though one would do."""

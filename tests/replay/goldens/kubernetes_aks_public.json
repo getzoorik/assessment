@@ -4,6 +4,7 @@
  ],
  "result": {
   "after": 244,
+  "all_day": [],
   "clusters": [
    {
     "apps": [
@@ -26,6 +27,7 @@
     "cluster": {
      "account": "sub-one",
      "cloud": "azure",
+     "group": "group-one",
      "name": "cluster-public",
      "region": "westeurope"
     },
@@ -81,7 +83,7 @@
       "before": 830,
       "name": "Smaller pods",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 498,
@@ -89,7 +91,7 @@
       "before": 830,
       "name": "Spare machines",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 498,
@@ -97,7 +99,7 @@
       "before": 498,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 432,
@@ -105,7 +107,7 @@
       "before": 498,
       "name": "Cheaper machine types",
       "row": "cheaper machine types",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 432,
@@ -113,7 +115,7 @@
       "before": 432,
       "name": "One big pool",
       "row": "smaller pods, spare machines and one big pool",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 432,
@@ -121,15 +123,15 @@
       "before": 432,
       "name": "Start-up containers",
       "row": "start-up containers",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 432,
-      "assumption": "the pods that nothing recreates are created again on other machines",
+      "assumption": "you create these pods again once, and they then run on other machines",
       "before": 432,
       "name": "Pods that nothing recreates",
       "row": "pods that nothing recreates",
-      "todo": "Indirect: create these pods again once; their machines then go."
+      "todo": "indirect"
      },
      {
       "after": 288,
@@ -137,7 +139,7 @@
       "before": 432,
       "name": "Fewer copies at quiet times",
       "row": "fewer copies at quiet times",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 288,
@@ -145,7 +147,7 @@
       "before": 288,
       "name": "Autoscalers at quiet times",
       "row": "autoscalers at quiet times",
-      "todo": "Direct."
+      "todo": "direct"
      },
      {
       "after": 288,
@@ -153,7 +155,7 @@
       "before": 288,
       "name": "Machine disks on gp3",
       "row": "machine disks on gp3",
-      "todo": "Direct."
+      "todo": "indirect"
      },
      {
       "after": 244,
@@ -161,7 +163,7 @@
       "before": 288,
       "name": "Spot",
       "row": "spot",
-      "todo": "Direct."
+      "todo": "direct"
      }
     ],
     "usage": null,
@@ -190,13 +192,60 @@
     ]
    }
   ],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
+  "idle": [],
+  "nodes": [
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-1",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-2",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-3",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-4",
+   "azure:///subscriptions/sub-one/resourcegroups/group-one-nodes/providers/microsoft.compute/virtualmachinescalesets/pool-system/virtualmachines/node-5"
+  ],
   "not_assessed": [],
   "saving": 586,
   "subscriptions": {
    "sub-one": "subscription-one"
   },
   "today": 830,
-  "unread": []
+  "unread": [],
+  "unused": [
+   {
+    "assumption": "nobody plans to use these clusters",
+    "items": [
+     {
+      "change": "1 machine with no node",
+      "dollars": 146.0,
+      "kind": "pool-",
+      "name": "system",
+      "place": {
+       "account": "sub-one",
+       "cloud": "azure",
+       "cluster": "cluster-public",
+       "namespace": "",
+       "region": "westeurope"
+      }
+     }
+    ],
+    "row": "Machines that never joined, clusters with no apps",
+    "todo": "Delete them.",
+    "unread": []
+   }
+  ]
  },
  "started": "Nothing in your cloud was changed."
 }

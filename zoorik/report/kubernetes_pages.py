@@ -1,21 +1,22 @@
 """The Kubernetes pages: each cluster with a cost today, the largest saving first, in up to four cards.
 
-The first card names the cluster and gives each step's cost a month before and after it, with the assumption a step
-rests on. The second gives each node pool's machines today and after, and at quiet times when those differ, as a mix
-of machine types, and their cost. The third gives what each workload frees and its share of the row the steps split.
-The fourth names each app that runs fewer copies at quiet times.
+The first card names the cluster and gives the cost a month before and after each step that saves something, with the
+assumption the step rests on. The second gives each node pool's machines today and after, and at quiet times when those
+differ, as a mix of machine types, and their cost. The third gives what each workload frees and its share of the row the
+steps split. The fourth names each app that runs fewer copies at quiet times.
 """
 
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.cloud.keys import PLATFORMS
-from zoorik.format import count, usd
+from zoorik.format import TIMES, count, usd
 from zoorik.kubernetes.model import ONE_POOL, AppResult, ClusterResult, KubernetesResult, LineResult, WorkloadResult
 from zoorik.kubernetes.steps import SHARED_ROW
 from zoorik.pricing.machines import Capacity
 from zoorik.report.blocks import (
     CARD_GAP,
     GAP,
+    NOTE,
     SECTION_GAP,
     Card,
     Cell,
@@ -26,11 +27,11 @@ from zoorik.report.blocks import (
     Section,
     Table,
     Title,
+    text,
 )
 from zoorik.report.figures import (
     ARROW,
     DOT,
-    TIMES,
     assumption,
     change_cell,
     cores,
@@ -43,6 +44,8 @@ from zoorik.report.names import Names
 from zoorik.report.pdf import MUTED
 from zoorik.savings import Kind
 
+# What each cluster's costs hold.
+COSTS = "A machine's cost is its list price, its own disk, and the Defender or EKS Auto Mode fee it pays."
 # The workloads a cluster's table names one by one; the others share one row.
 TOP_WORKLOADS = 6
 STEP_COLUMNS = (Column(0.52), Column(0.16, "r"), Column(0.16, "r"), Column(0.16, "r"))
@@ -59,6 +62,7 @@ def kubernetes_pages(report: Report, number: int, kubernetes: KubernetesResult, 
     shown = [cluster for cluster in kubernetes.clusters if cluster.today > 0]
     shown.sort(key=lambda cluster: (-cluster.saving, names.name(Kind.CLUSTER, cluster.cluster.name)))
     report.add(Section(number, "Kubernetes"), GAP, keep=True)
+    report.add(text(COSTS, NOTE, 1.5), SECTION_GAP, keep=True)
     for index, cluster in enumerate(shown):
         report.add(steps_card(cluster, kubernetes.subscriptions, names), GAP if index else SECTION_GAP)
         report.add(pools_card(cluster, names), CARD_GAP)
@@ -71,7 +75,7 @@ def kubernetes_pages(report: Report, number: int, kubernetes: KubernetesResult, 
 
 
 def steps_card(cluster: ClusterResult, subscriptions: Mapping[str, str], names: Names) -> Card:
-    """Give a cluster's first card: its name, platform, region, account and machines, and each step's cost."""
+    """Give a cluster's first card: its name, platform, region, account and machines, and what each step saves."""
     where = cluster.cluster
     account = names.account(where.cloud, where.account, subscriptions)
     meta = DOT.join([PLATFORMS[where.cloud], where.region, account, machines(cluster.lines)])
@@ -79,6 +83,7 @@ def steps_card(cluster: ClusterResult, subscriptions: Mapping[str, str], names: 
     rows: List[Row] = [
         [Cell(step.name, assumption(step.assumption)), usd(step.before), usd(step.after), saving_cell(step.saving)]
         for step in cluster.steps
+        if step.saving
     ]
     total: Row = ["All steps", usd(cluster.today), usd(cluster.after), saving_cell(cluster.saving)]
     return Card.of(Table(STEP_COLUMNS, ["Step", "Before", "After", "Saving"], rows, total), heading)

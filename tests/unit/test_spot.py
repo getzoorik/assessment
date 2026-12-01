@@ -12,7 +12,7 @@ from zoorik.kubernetes.assessment import line_results
 from zoorik.kubernetes.collect import DEVICE_CLAIM, LOCAL_VOLUME, NO_CONTROLLER, NODE_GROUP, VOLUME_UNKNOWN
 from zoorik.kubernetes.model import ClusterState, Machine, Phase, Pod, Rate, Workload
 from zoorik.kubernetes.placement import HOSTNAME, empty_room, overheads
-from zoorik.kubernetes.steps import DIRECT, Pipeline, Step, month
+from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.gp3_disks import Gp3Disks
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
@@ -22,6 +22,7 @@ from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.kubernetes.steps.spot import Spot, chosen, unpriced, worths
 from zoorik.kubernetes.steps.startup import StartUp
 from zoorik.pricing.machines import Capacity
+from zoorik.savings import DIRECT
 
 # $146 a month, and $36.50 on spot.
 RATE = Rate(0.2, spot=0.05)

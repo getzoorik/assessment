@@ -3,15 +3,19 @@
 import dataclasses
 import tempfile
 import unittest
-from typing import Dict, List
+from functools import partial
+from typing import Dict, List, Mapping, Sequence, Tuple
 
 from tests.replay import golden
-from tests.replay.clusters import claim, container, owner, pod
+from tests.replay.clusters import claim, container, direct_calls, owner, pod
 from tests.replay.disks import AZURE_PRICES, SKUS_ARGS, skus
 from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
+    CLUSTER_FEES,
     D4S_PRICES,
     MACHINE_PRICES,
+    PLAN_OFF,
+    PRIVATE,
     REFUSED_AWS,
     REFUSED_AZURE,
     REFUSED_VOLUMES,
@@ -19,18 +23,28 @@ from tests.replay.kubernetes import (
     VM_TYPES,
     WINDOW,
     KubernetesScenario,
+    aks_list,
     aks_node,
+    aks_record,
     azure_scenario,
+    containers,
+    credentials,
     d4s_reads,
+    invoked,
+    kubeconfig,
+    machines_read,
+    pool_vms,
     quiet_hours,
     with_disks,
+    worked_figure,
 )
 from tests.replay.recording import Call, Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayRunner
-from tests.replay.scenarios import FACTS, az_failure
-from zoorik.cloud.aws import AwsCli
+from tests.replay.scenarios import EU, FACTS, GROUP, REGION, SUB, aws_failure, az_failure
+from zoorik.cloud.aws import RUNNING_ONLY, AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.cli import Host
+from zoorik.cloud.keys import AWS, AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
@@ -49,6 +63,8 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
+from zoorik.savings import DIRECT, INDIRECT, Kind, Place, Saving
+from zoorik.system.clock import Clock
 from zoorik.system.process import Completed
 
 PART = "Kubernetes"
@@ -60,37 +76,68 @@ ACCESS_DENIED = f"access denied (it needs cluster-wide read access; {DOCS})"
 
 @dataclasses.dataclass(frozen=True)
 class Outcome:
-    """A scenario's run: its result, the document its golden holds, and the answers it never used."""
+    """A scenario's run: its result, the document its golden holds, the calls in order, and the answers not used."""
 
     result: KubernetesResult
     document: Dict[str, object]
+    asked: List[str]
     unused: List[str]
+
+
+class NotingRunner(ReplayRunner):
+    """A replay that notes each call it answers, as one text."""
+
+    def __init__(self, calls: Sequence[Call], temp_root: str, clock: Clock) -> None:
+        """Answer from calls as a replay does."""
+        super().__init__(calls, temp_root, clock)
+        self.asked: List[str] = []
+
+    def run(self, argv: Sequence[str], timeout: float, overrides: Mapping[str, str]) -> Completed:
+        """Note argv, then answer it."""
+        self.asked.append(" ".join(argv))
+        return super().run(argv, timeout, overrides)
 
 
 def run(scenario: KubernetesScenario) -> Outcome:
     """Run the Kubernetes part on the scenario's answers."""
     with tempfile.TemporaryDirectory() as temp_root:
         fake = FakeRun(FACTS, temp_root)
-        runner = ReplayRunner(scenario.calls, temp_root, fake.clock)
+        runner = NotingRunner(scenario.calls, temp_root, fake.clock)
         http = ReplayHttp(scenario.fetches)
         started = StartedCommands()
         host = Host(runner, fake.clock, temp_root, False)
         azure, aws = AzureCli(host, started), AwsCli(host, started)
-        readers = Readers(lambda config: DirectKubeApi(host, config), lambda cluster: InvokeKubeApi(azure, cluster))
+        invoke = None if scenario.no_invoke else partial(InvokeKubeApi, azure)
+        readers = Readers(partial(DirectKubeApi, host), invoke)
         clouds: List[ClusterCloud] = []
         if scenario.azure is not None:
             azure_prices = PriceLists(AzureMachinePrices(http), AzureDiskPrices(http), AzureFees(http))
-            clouds.append(azure_clusters(azure, scenario.azure, azure_prices, readers, scenario.no_invoke))
+            clouds.append(azure_clusters(azure, scenario.azure, azure_prices, readers, fake.clock))
         if scenario.aws is not None:
             aws_prices = PriceLists(AwsMachinePrices(aws, fake.clock), AwsEbsPrices(aws), AwsFees(aws))
-            clouds.append(aws_clusters(aws, scenario.aws, aws_prices, readers))
+            clouds.append(aws_clusters(aws, scenario.aws, aws_prices, readers, fake.clock))
         result = KubernetesAssessment(clouds, WINDOW, fake.console.part(PART)).run()
     document: Dict[str, object] = {
         "console": fake.console.lines.get(PART, []),
         "started": started.note(),
-        "result": {**dataclasses.asdict(result), "today": result.today, "after": result.after, "saving": result.saving},
+        "result": {
+            **dataclasses.asdict(result, dict_factory=plain),
+            "today": result.today,
+            "after": after(result),
+            "saving": result.today - after(result),
+        },
     }
-    return Outcome(result, document, [*runner.unused(), *http.unused()])
+    return Outcome(result, document, runner.asked, [*runner.unused(), *http.unused()])
+
+
+def after(result: KubernetesResult) -> int:
+    """Give what the clusters' machines cost a month after the steps."""
+    return sum(cluster.after for cluster in result.clusters)
+
+
+def plain(fields: Sequence[Tuple[str, object]]) -> Dict[str, object]:
+    """Give a value's fields as JSON takes them: a kind of name by the prefix its hash takes."""
+    return {name: value.value if isinstance(value, Kind) else value for name, value in fields}
 
 
 def result_of(name: str) -> KubernetesResult:
@@ -265,6 +312,122 @@ class QuietHoursTest(unittest.TestCase):
         self.assertEqual([(line.capacity, line.quiet) for line in cluster.lines], [("regular", 3), ("regular", 1)])
 
 
+class SameNameTest(unittest.TestCase):
+    """Two clusters of one name, in two resource groups of one subscription."""
+
+    def test_each_is_worked_out_as_it_is_alone(self) -> None:
+        """The worked figure's cluster and the quiet-hours one, as each scenario that holds one of them."""
+        name, other = "cluster-one", "group-two"
+        clusters = {GROUP: worked_figure(), other: quiet_hours()}
+        alone = [
+            run(azure_scenario("alone", d4s_reads(name, each, None), D4S_PRICES)).result.clusters[0]
+            for each in clusters.values()
+        ]
+        records = [aks_record(name, resourceGroup=group, nodeResourceGroup=f"{group}-nodes") for group in clusters]
+        reads = [
+            each
+            for group, cluster in clusters.items()
+            for each in (
+                credentials(name, group),
+                pool_vms(group=f"{group}-nodes"),
+                *direct_calls(cluster, kubeconfig=kubeconfig("aks", SUB, group, name)),
+            )
+        ]
+        machines = [node["metadata"]["name"] for each in clusters.values() for node in each.objects["nodes"]]
+        calls = [aks_list(*records), *containers(), *reads, skus(VM_TYPES[0]), *machines_read(machines), PLAN_OFF]
+        both = run(azure_scenario("both", calls, D4S_PRICES)).result.clusters
+        self.assertEqual([each.cluster.group for each in both], [GROUP, other])
+        self.assertEqual([each.after for each in alone], [each.after for each in both])
+        self.assertEqual([each.steps for each in alone], [each.steps for each in both])
+
+
+class FeesTest(unittest.TestCase):
+    """What the clusters of the scenarios pay for themselves and could do without."""
+
+    def fees(self, scenario: KubernetesScenario) -> List[Tuple[int, Tuple[str, ...]]]:
+        """Give what each kind of fee saves a month, and why some isn't known: the tiers, then the support."""
+        return [(saving.month, saving.unread) for saving in run(scenario).result.fees]
+
+    def test_a_non_production_cluster_on_the_standard_tier_could_be_free(self) -> None:
+        """730 x 0.10 = $73 a month; the same cluster without its tag is production, and keeps its tier."""
+        self.assertEqual(self.fees(BY_NAME["aks-private"]), [(73, ()), (0, ())])
+        self.assertEqual(self.fees(invoked("plain", "cluster-private", PRIVATE, "Base")), [(0, ()), (0, ())])
+
+    def test_a_cluster_the_run_cant_read_pays_its_fees_all_the_same(self) -> None:
+        """Long-term support costs 730 x (0.60 - 0.10) = $365, and extended support 730 x 0.50 = $365."""
+        for name in ("aks-run-command-off", "eks-named"):
+            with self.subTest(name):
+                scenario = BY_NAME[name]
+                self.assertEqual(run(scenario).result.clusters, ())
+                self.assertEqual(self.fees(scenario), [(0, ()), (365, ())])
+
+    def test_fees_that_arent_known_are_named(self) -> None:
+        """The price list that can't be read, and the versions."""
+        private = BY_NAME["aks-private"]
+        fetches = [
+            Fetch(each.url, Failure("PriceListUnreachable", "refused")) if each is CLUSTER_FEES else each
+            for each in private.fetches
+        ]
+        refused = dataclasses.replace(private, fetches=fetches)
+        why = "cluster fees not readable for westeurope: refused"
+        self.assertEqual(self.fees(refused), [(0, (why,)), (0, ())])
+        versions = aws_failure(["eks", "describe-cluster-versions", "--region", EU], REFUSED_AWS)
+        why = "Kubernetes versions not readable for eu-west-1: access denied"
+        self.assertEqual(self.fees(with_call(BY_NAME["eks-named"], versions)), [(0, ()), (0, (why,))])
+
+
+class UnusedTest(unittest.TestCase):
+    """What the clusters of the scenarios pay for that nobody uses."""
+
+    def unused(self, scenario: KubernetesScenario) -> Saving:
+        """Give the scenario's row of it."""
+        (row,) = run(scenario).result.unused
+        return row
+
+    def test_machines_that_never_joined_count_at_their_price(self) -> None:
+        """The sixth D4s v5, 730 x 0.20 = $146, and the second m6i.large of the group, 730 x 0.10 = $73."""
+        one = "1 machine with no node"
+        for name, pool, dollars in (("aks-public", "system", 146.0), ("eks-node-kinds", "apps-on-demand", 73.0)):
+            row = self.unused(BY_NAME[name])
+            self.assertEqual([(each.name, each.change, each.dollars) for each in row.items], [(pool, one, dollars)])
+            self.assertEqual(row.unread, ())
+
+    def test_the_machines_of_a_cluster_are_read_after_its_nodes(self) -> None:
+        """So a machine deleted meanwhile isn't taken for one that never joined."""
+        for name, machines in (("aks-public", "aks-managed-poolName"), ("eks-node-kinds", RUNNING_ONLY)):
+            asked = run(BY_NAME[name]).asked
+            first = [next(at for at, call in enumerate(asked) if text in call) for text in ("/api/v1/nodes", machines)]
+            self.assertEqual(first, sorted(first), name)
+
+    def test_a_cluster_with_no_apps_counts_whole_and_in_no_other_row(self) -> None:
+        """The machine the steps leave, $166 with its P10, and its fee, $73; the Free tier isn't counted for it too."""
+        result = result_of("aks-no-apps")
+        self.assertEqual((result.today, after(result)), (332, 166))
+        ((item,),) = [row.items for row in result.unused]
+        self.assertEqual((item.name, item.change, round(item.dollars, 2)), ("cluster-idle", "no apps", 239.0))
+        self.assertEqual([row.items for row in result.fees], [(), ()])
+
+    def test_the_clusters_with_apps_are_those_read_and_those_that_werent(self) -> None:
+        """The one with no apps isn't among them, nor one that doesn't run; one of no known region is in no place."""
+        idle, region = result_of("aks-no-apps"), Place(AZURE, SUB, REGION)
+        self.assertEqual(idle.with_apps, ())
+        self.assertEqual(idle.places, (dataclasses.replace(region, cluster="cluster-idle"),))
+        public = (dataclasses.replace(region, cluster="cluster-public"),)
+        self.assertEqual((result_of("aks-public").with_apps, result_of("aks-public").places), (public, public))
+        named, waits = result_of("eks-named"), ["cluster-private", "cluster-public"]
+        self.assertEqual([each.cluster for each in named.with_apps], waits)
+        self.assertEqual([each.cluster for each in named.places], ["cluster-creating", *waits])
+        self.assertEqual({each.cloud for each in (*named.with_apps, *named.places)}, {AWS})
+        odd = result_of("aks-odd-records")
+        self.assertEqual([each.name for each in odd.not_assessed], ["cluster-odd", NO_NAME])
+        self.assertEqual([each.cluster for each in odd.places], [NO_NAME])
+
+    def test_machines_that_cant_be_read_are_named(self) -> None:
+        """The region's instances are refused."""
+        why = "machines with no node: EC2 instances not readable for eu-west-1: access denied"
+        self.assertEqual(self.unused(BY_NAME["eks-instances-refused"]).unread, (why,))
+
+
 class PartOneTest(unittest.TestCase):
     """The rows the steps count in, on the clusters of the scenarios."""
 
@@ -273,33 +436,28 @@ class PartOneTest(unittest.TestCase):
         for scenario in SCENARIOS:
             with self.subTest(scenario.name):
                 result = run(scenario).result
-                self.assertEqual(sum(row.month for row in part_one(result)), result.saving)
+                self.assertEqual(sum(row.month for row in part_one(result)), result.today - after(result))
 
-    def test_a_row_says_what_it_assumes_and_what_the_customer_does(self) -> None:
+    def test_a_row_says_what_it_assumes_and_how_it_is_saved(self) -> None:
         """The quiet-hours cluster saves 332 + 166 on its machines, 83 and 83 at quiet times, and 117 on spot."""
         rows = part_one(result_of("aks-quiet-hours"))
         any_pool = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
         started = "a start-up step needs no more reserved than its app's running containers do; its limit stays"
-        again = "the pods that nothing recreates are created again on other machines"
+        again = "you create these pods again once, and they then run on other machines"
         copies = "2 copies hold each app for 12 hours a day"
         minimum = "a minimum of 2 holds each app for 12 hours a day"
         spot = "20% of the machines, rounded up, run on spot: the ones where it saves the most"
         self.assertEqual(
             [(row.row, row.assumption, row.todo, row.month) for row in rows],
             [
-                ("smaller pods, spare machines and one big pool", any_pool, "Direct.", 498),
-                ("cheaper machine types", "", "Direct.", 0),
-                ("start-up containers", started, "Direct.", 0),
-                (
-                    "pods that nothing recreates",
-                    again,
-                    "Indirect: create these pods again once; their machines then go.",
-                    0,
-                ),
-                ("fewer copies at quiet times", copies, "Direct.", 83),
-                ("autoscalers at quiet times", minimum, "Direct.", 83),
-                ("machine disks on gp3", "", "Direct.", 0),
-                ("spot", spot, "Direct.", 117),
+                ("smaller pods, spare machines and one big pool", any_pool, DIRECT, 498),
+                ("cheaper machine types", "", DIRECT, 0),
+                ("start-up containers", started, DIRECT, 0),
+                ("pods that nothing recreates", again, INDIRECT, 0),
+                ("fewer copies at quiet times", copies, DIRECT, 83),
+                ("autoscalers at quiet times", minimum, DIRECT, 83),
+                ("machine disks on gp3", "", INDIRECT, 0),
+                ("spot", spot, DIRECT, 117),
             ],
         )
 
