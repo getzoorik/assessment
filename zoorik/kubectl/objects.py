@@ -2,8 +2,8 @@
 
 One allowlist serves both read methods. The direct read keeps each page's allowed fields with slim_page; the
 command-invoke read runs jq_filter, which is generated from the same rules, inside the cluster. Both then read what was
-kept into the typed objects below. Env values, images, commands, what an annotation says and every other field are
-never read.
+kept into the typed objects below. Env values, images, commands, what an annotation says (but the size that Fargate gave
+a pod) and every other field are never read.
 """
 
 import string
@@ -57,6 +57,8 @@ WRITTEN_MINIMUM = "f:minReplicas"
 DEFAULT_MINIMUM = 1
 # The policy of an autoscaler told never to scale down.
 DISABLED = "Disabled"
+# Fargate writes the size it gave a pod in this annotation.
+PROVISIONED = "CapacityProvisioned"
 
 
 @dataclass(frozen=True)
@@ -199,7 +201,15 @@ NODE = Fields(
 )
 POD = Fields(
     {
-        "metadata": Fields({"name": WHOLE, "namespace": WHOLE, "ownerReferences": OWNERS, "labels": PodLabels()}),
+        "metadata": Fields(
+            {
+                "name": WHOLE,
+                "namespace": WHOLE,
+                "ownerReferences": OWNERS,
+                "labels": PodLabels(),
+                "annotations": Fields({PROVISIONED: WHOLE}),
+            }
+        ),
         "spec": Fields(
             {
                 "nodeName": WHOLE,
@@ -602,6 +612,8 @@ class Pod:
     claims: Tuple[str, ...]
     # It claims a device, such as a GPU, by a resource claim.
     device_claims: bool
+    # The size Fargate gave it, such as 0.25vCPU 0.5GB; "" for a pod that isn't on Fargate.
+    provisioned: str = ""
 
     @property
     def static(self) -> bool:
@@ -891,6 +903,7 @@ def read_pod(record: Record) -> Pod:
         spread=tuple(_spread(item) for item in _records(spec, "topologySpreadConstraints")),
         claims=tuple(_claim(item, metadata.text("name")) for item in _records(spec, "volumes")),
         device_claims=bool(_records(spec, "resourceClaims")),
+        provisioned=_text(metadata.optional_record("annotations"), PROVISIONED),
     )
 
 

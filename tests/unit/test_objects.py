@@ -37,6 +37,7 @@ from zoorik.kubectl.objects import (
     POD,
     PODS,
     PRESENT,
+    PROVISIONED,
     REQUIRED,
     VOLUME,
     WHOLE,
@@ -129,7 +130,7 @@ class SlimTest(unittest.TestCase):
         )
 
     def test_a_pod_keeps_only_its_allowed_fields(self) -> None:
-        """A pod keeps no image, command, env, annotation or preferred term, and only the controller owner."""
+        """A pod keeps no image, command, env or preferred term, no annotation's text, and only the controller owner."""
         raw = SMALL.objects["pods"][0]
         self.assertEqual(
             slim(raw, POD, "pods[0]"),
@@ -139,6 +140,7 @@ class SlimTest(unittest.TestCase):
                     "namespace": "shop",
                     "ownerReferences": [{"kind": "ReplicaSet", "name": "web-6d4b75cb6d", "controller": True}],
                     "labels": WEB_LABELS,
+                    "annotations": {},
                 },
                 "spec": {
                     "nodeName": "node-one",
@@ -543,6 +545,17 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(kept["spec"]["resourceClaims"], [{}])
         self.assertIs(read_pod(Record(kept, "pod")).device_claims, True)
         self.assertEqual({item.device_claims for item in self.read.pods}, {False})
+
+    def test_of_the_annotations_only_the_size_fargate_gave_is_read(self) -> None:
+        """A pod on Fargate says its size; one with other annotations, or none, says nothing."""
+        raw = pod("shop", "web-0", "fargate-one", [container("web")])
+        raw["metadata"]["annotations"][PROVISIONED] = "0.25vCPU 0.5GB"
+        kept = slim(raw, POD, "pod")
+        self.assertEqual(kept["metadata"]["annotations"], {PROVISIONED: "0.25vCPU 0.5GB"})
+        self.assertEqual(read_pod(Record(kept, "pod")).provisioned, "0.25vCPU 0.5GB")
+        del raw["metadata"]["annotations"]
+        self.assertEqual(read_pod(Record(slim(raw, POD, "pod"), "pod")).provisioned, "")
+        self.assertEqual({item.provisioned for item in self.read.pods}, {""})
 
     def test_an_init_containers_host_ports_are_read(self) -> None:
         """Of an init container's ports, sidecar or not, those on the node are kept, as a container's are."""

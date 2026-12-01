@@ -62,7 +62,7 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
 
 In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges and HorizontalPodAutoscalers. It keeps only these fields:
 - **nodes:** name, labels, provider id, taints, capacity, allocatable and kubelet version;
-- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), whether it has a device claim, the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
+- **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), whether it has a device claim, the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Of the annotations, only `CapacityProvisioned`, the size AWS Fargate gave the pod. Pods that have ended (Succeeded or Failed) are left out;
 - **ReplicaSets and Jobs:** name, namespace and controller;
 - **volume claims and volumes:** names, the claim's namespace and volume, the volume's id, zone and region labels, node affinity, CSI driver and disk type;
 - **CSINodes:** each node's CSI drivers and their attach limits;
@@ -74,7 +74,7 @@ A cluster whose nodes, pods, ReplicaSets or Jobs can't be read is named as not a
 - without its LimitRanges, its pods keep today's requests (no steps 1 and 5);
 - without its HorizontalPodAutoscalers, no app runs fewer copies at quiet times (no steps 7 and 8).
 
-It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, pod IPs or what an annotation says.
+It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, pod IPs or what any other annotation says.
 
 **Usage,** with `kubectl top pods -A --containers`: one sample at the start, then one every 30 seconds for the sample window (5 minutes, or `--sample-minutes`). It keeps each container's peak. A sample that fails or gives no answer in time is skipped, and so is a line that isn't a container's CPU and memory.
 
@@ -90,7 +90,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 - for AKS, `az rest` gives each subscription's plan of Microsoft Defender for Containers: whether it is on, and what is left of its trial. A cluster's record says whether it is of AKS Automatic;
 - for EKS, a node's labels say whether EKS Auto Mode runs it.
 
-**Machine prices,** each region's list, for today's machines and the types step 4 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the lists the disk part uses, and their fees from the same two price lists.
+**Machine prices,** each region's list, for today's machines and the types step 4 compares, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the lists the disk part uses, and their fees from the same two price lists. Fargate's prices of a vCPU and of a GB of memory come from the AWS Price List API, for each region where a pod on Fargate would be smaller.
 
 ### Disks
 
@@ -249,7 +249,7 @@ kubectl create clusterrolebinding zoorik-assess-read --clusterrole=zoorik-assess
 
 Each cluster's saving is worked out in steps. Each step works on what the step before left.
 
-**Machines and pools.** Each node belongs to the pool that provisions it: its Karpenter NodePool, its AKS node pool, its EKS managed node group, or else its Auto Scaling group. Its machine type, zone, CPU architecture and operating system come from its labels, and whether it runs on spot from its labels or, for an EKS node whose labels don't say, from its EC2 instance. An AKS pool is a system pool when any of its nodes' labels says so. Fargate nodes, virtual nodes and the nodes AKS hosts in a subscription of its own (the managed system nodes of AKS Automatic) are not machines, and neither is a node that gives pods no CPU, no memory or no pod slots: they are counted, and their pods are left out.
+**Machines and pools.** Each node belongs to the pool that provisions it: its Karpenter NodePool, its AKS node pool, its EKS managed node group, or else its Auto Scaling group. Its machine type, zone, CPU architecture and operating system come from its labels, and whether it runs on spot from its labels or, for an EKS node whose labels don't say, from its EC2 instance. An AKS pool is a system pool when any of its nodes' labels says so. Fargate nodes, virtual nodes and the nodes AKS hosts in a subscription of its own (the managed system nodes of AKS Automatic) are not machines, and neither is a node that gives pods no CPU, no memory or no pod slots: they are counted, and their pods are left out. The pods on Fargate have [a row of their own](#what-you-can-change-on-a-cluster-yourself).
 
 **One big pool.** A cluster is one pool of machines: an app may run on any of them. A node selector or required node affinity on a pool's name, or on a label that only its pools' machines carry, ties no app to a pool, and neither does a taint that all of a pool's machines carry. The report states this assumption beside the figure.
 - What holds is the machine's own: its architecture, operating system and zone, its machine type's labels, how it is bought, the platform's own taints (a cordoned machine, spot on AKS, a GPU) and the cluster autoscaler's, and a label or taint that only some of a pool's machines carry. So do a pod's zonal and local volumes, disk tiers, host ports, spread, affinity and anti-affinity, and the machines' attach limits. A pod that must stay off every pool of a kind, as Karpenter's own pods must off its NodePools, stays off them.
@@ -344,6 +344,16 @@ Only Linux machines are priced. A machine whose labels don't give its type, or t
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
 - Without metrics-server there is no usage. The cluster's pods then keep today's requests, and the report says why.
 
+### What you can change on a cluster yourself
+
+No step above changes these. Each is its own row, at list prices over 730 hours a month.
+
+**Fargate pods made smaller (EKS).** Fargate runs each pod at the first of its sizes that holds the pod's CPU, and its memory and 256 MiB more, and bills that size, whatever the pod uses. A pod's CPU or memory is the larger of what its containers ask for in all and the most that a start-up container asks for.
+- The size today is the one Fargate gave the pod. The size after is the one for the requests that steps 1 and 5 would give it, and no pod is held back for room. An app that runs on machines too gets one request for all its pods, which holds the busiest one. The limits follow the requests. A pod whose use wasn't read keeps its size.
+- A size costs its vCPUs and its memory at the region's list prices. A pod's storage isn't priced. An app saves what its pods cost less, and a pod of it that would be larger counts against that.
+- An app keeps its number of copies. An autoscaler that follows its CPU or memory would add some once it asks for less, so its target is raised too.
+- A pod counts when a ReplicaSet, a StatefulSet or a ReplicationController keeps it running. A Job's pod, one with no controller and one that an operator runs are named instead, because their hours a month aren't known. So is a pod whose requests today lead to no size, or to one with less CPU or memory than it has, because its size after isn't known.
+
 ### Disks
 
 The run estimates a saving for each Linux VM whose disk usage was read: the data disks it can move to a pool of new disks that costs less.
@@ -406,6 +416,7 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
 - in an assessed cluster: machines with no list price, machines' own disks that couldn't be read or have no list price, fees of machines that couldn't be read or aren't counted, machine disks on gp3 where it has no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies and autoscalers at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), and why fewer than 20% of the machines run on spot (types with no spot price or no spot machines);
+- in an EKS cluster with Fargate: the pods whose hours or size after aren't known, usage that couldn't be read, and Fargate prices that couldn't be read or aren't listed;
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size that takes no premium disks or has fewer than 8 data-disk slots;

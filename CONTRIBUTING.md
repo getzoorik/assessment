@@ -56,15 +56,16 @@ zoorik/
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
-                   Prices API), machines.py, fees.py (the fees a machine pays), disks.py, azure_disks.py and aws_ebs.py
+                   Prices API), machines.py, fees.py (the fees a machine pays), disks.py, azure_disks.py, aws_ebs.py
+                   and fargate_prices.py
   kubernetes/      the Kubernetes part: discovery.py (which clusters, and how each is read), collect.py (pools,
                    machines and pods), one_pool.py (the cluster as one big pool), placement.py (where a pod may run),
                    packing.py, catalogue.py (the machine types a region offers), allocatable.py (what a type a pool
                    doesn't run gives its pods), kubelet.py (what each platform documents that its nodes keep),
                    extras.py, azure_extras.py and aws_extras.py (what a machine costs besides its price),
-                   autoscalers.py (who sets an autoscaler's minimum), shares.py, model.py, assessment.py and steps/
+                   autoscalers.py (who sets an autoscaler's minimum), shares.py, model.py, assessment.py, steps/
                    (the saving steps, in order, and part_search.py, the search for the cheapest mix of machine
-                   types)
+                   types) and aws_fargate.py (the pods on Fargate, made smaller)
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
                    inside a VM), pools.py, model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
@@ -153,6 +154,7 @@ A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds i
 - **Regions** come from the cloud at run time, and prices are looked up by region, so most new regions need no code. If a report says there is no list price in a region, first check that the public price list has that region.
 - **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/disks/facts.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
 - **Disk sizes and limits:** the Premium SSD sizes and performance and the Premium SSD v2 and gp3 limits in `zoorik/disks/pools.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. The pool sizing constants at the top of that file are the disk method's own; please open an issue before changing one.
+- **Fargate sizes:** the sizes, the memory Fargate adds to a pod and how it counts a pod's containers, in `zoorik/kubernetes/aws_fargate.py`, come from AWS's documentation. Link the page you used.
 
 ## Code style
 
