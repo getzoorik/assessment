@@ -4,7 +4,7 @@ import io
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, List, Optional, Sequence, Tuple
 
 from tests.replay.fake_cloud import CapturingConsole
 from tests.unit.account import EASTUS, TO_V2, VIRGINIA, VM, EbsPrices, Uses, azure_prices, busy, disk, free, spec
@@ -26,6 +26,7 @@ P10 = spec("Premium_LRS", 128)
 P30 = spec("Premium_LRS", 1024)
 GP2 = spec("gp2", 500, "", 1500)
 NOTHING = Uses({})
+FAILED = CommandFailed("Azure Monitor gave no metrics")
 CACHE = "host caching is on, and without 14 days of metrics what it answers is not known"
 
 
@@ -44,13 +45,17 @@ def rows(
     uses: Uses,
     ebs: Optional[DiskPrices] = None,
     part: Optional[ConsolePart] = None,
+    elsewhere: AbstractSet[str] = frozenset(),
 ) -> Tuple[Saving, Saving]:
-    """Give the two rows of disks, with East US's and us-east-1's prices and what each disk did."""
+    """Give the two rows of disks, with East US's and us-east-1's prices and what each disk did.
+
+    The disks in elsewhere, by their ids, are saved on elsewhere.
+    """
     clouds = {
         AZURE: CloudDisks(azure_prices(), AzureDiskTypes(azure_prices(), uses), uses),
         AWS: CloudDisks(ebs or EbsPrices(), AwsDiskTypes(), uses),
     }
-    return CheaperDisks(clouds, WINDOW, part or CapturingConsole().part("Account")).savings(disks)
+    return CheaperDisks(clouds, WINDOW, part or CapturingConsole().part("Account")).savings(disks, elsewhere)
 
 
 def row(disks: Sequence[AccountDisk], uses: Uses, ebs: Optional[DiskPrices] = None) -> Saving:
@@ -224,6 +229,49 @@ class MeasuredTest(unittest.TestCase):
         plain = replace(other, cached=False)
         self.assertEqual([item.name for item in row([one, plain], uses).items], ["b"])
 
+    def test_a_cached_disks_vm_must_do_what_its_other_disks_need_too(self) -> None:
+        """Those of a pool, of a cluster's machine and hard disks, which are in no row: 3,900 and 3,900 are over 6,400.
+
+        3,000 x 1.3 = 3,900 IOPS of the cached one leave 2,500: 1,923 x 1.3 = 2,499.9 fits and 1,924 x 1.3 = 2,501.2
+        does not. 82.2272 + 900 x 0.000007 x 730 = 86.8262, $86.83: $48.34. A hard disk without metrics may do its 500,
+        and a P10 its 3,500.
+        """
+        cached = data("a", P30, cached=True)
+        for other in (
+            data("pool", P30),
+            data("os", P30, held=Held.MACHINE),
+            data("hdd", spec("Standard_LRS", 128, "", 3000, 60)),
+        ):
+            for iops, count in ((1923, 1), (1924, 0)):
+                with self.subTest(other.name, iops=iops):
+                    uses = Uses({"a": busy(EASTUS, 3000, 10), other.name: busy(EASTUS, iops, 10)})
+                    found = rows([cached, other], uses, elsewhere={"/disks/pool"})[0]
+                    self.assertEqual([(item.name, item.dollars) for item in found.items], [("a", 48.34)][:count])
+        cached = data("a", P30, cached=True, vm_mbps=1000)
+        hdd = data("hdd", spec("Standard_LRS", 128, "", 500, 60))
+        os_disk = data("os", P10, held=Held.SCALE_SET)
+        # 4,538 x 1.3 = 5,899.4, and with 500 that is 6,400; 4,539 x 1.3 = 5,900.7.
+        # 2,230 x 1.3 = 2,899, and with 3,500 that is 6,399; 2,231 x 1.3 = 2,900.3.
+        for other, most in ((hdd, 4538), (os_disk, 2230)):
+            for iops, count in ((most, 1), (most + 1, 0)):
+                with self.subTest(other.name, iops=iops):
+                    for uses in (measured(cached, iops, 10), Uses({"a": busy(EASTUS, iops, 10), other.name: FAILED})):
+                        self.assertEqual(len(row([cached, other], uses).items), count)
+                        self.assertEqual(row([cached, other], uses).unread, ())
+
+    def test_what_other_disks_do_is_read_only_beside_a_cached_one_that_is_measured(self) -> None:
+        """Nothing else goes by it."""
+        held = data("os", P10, lun=OS_DISK, held=Held.MACHINE)
+        for found, asked in (
+            (data("a", P30, cached=True), ["/disks/a", "/disks/os"]),
+            (data("a", P30), ["/disks/a"]),
+            (data("a", P30, cached=True, new=True), []),
+            (data("a", P30, cached=True, vm=MetricKey("/vms/vm-two", "sub-one", "eastus")), ["/disks/a"]),
+        ):
+            uses = Uses({"a": busy(EASTUS, 100, 10)})
+            row([found, held], uses)
+            self.assertEqual([disk for disk, _, _, _ in uses.asked], asked)
+
     def test_a_cached_disk_may_take_a_lower_tier_whatever_its_vm_does(self) -> None:
         """Its host goes on caching it: 200 x 1.3 = 260 IOPS are in a P10."""
         found = disk("os", spec("Premium_LRS", 128, "P30"), EASTUS, lun=OS_DISK, cached=True, vm_iops=0, vm_mbps=0)
@@ -271,9 +319,8 @@ class NotMeasuredTest(unittest.TestCase):
 
     def test_metrics_that_cannot_be_read_are_named(self) -> None:
         """The disk counts by what its type can do; the third's type has no cheaper one, so it isn't named."""
-        failed = CommandFailed("Azure Monitor gave no metrics")
         disks = [data("a", P10), data("b", P10), data("c", spec("Standard_LRS", 128))]
-        result = row(disks, Uses({"a": failed, "b": failed, "c": failed}))
+        result = row(disks, Uses({"a": FAILED, "b": FAILED, "c": FAILED}))
         self.assertEqual([(item.name, item.dollars) for item in result.items], [("a", 5.07), ("b", 5.07)])
         text = "2 attached disks not measured: Azure Monitor gave no metrics"
         self.assertEqual(result.unread, (text,))

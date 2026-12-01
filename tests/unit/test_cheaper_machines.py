@@ -319,4 +319,5 @@ class TextsTest(unittest.TestCase):
             case.same.todo,
             "Resize each VM (one restart; a scale set or group: change its size, then replace its machines).",
         )
-        self.assertEqual(case.arm.todo, "Rebuild the VM from an arm64 image.")
+        text = "Rebuild each VM from an arm64 image on this type, also where the row above has another one for it."
+        self.assertEqual(case.arm.todo, text)

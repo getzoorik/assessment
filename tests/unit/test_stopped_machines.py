@@ -35,7 +35,10 @@ class StoppedMachinesTest(unittest.TestCase):
         """Windows' D2s v5 is 0.188 x 730 = $137.24, and D8s v5 0.384 x 730 = $280.32, the largest first: $418."""
         row = counted(stopped("windows", windows=True), stopped("large", D8S))
         items = (Item(Kind.VM, "large", EASTUS, "", 280.32), Item(Kind.VM, "windows", EASTUS, "", 137.24))
-        text = "Deallocate them (az vm deallocate, or Stop in the portal): shutting down from inside keeps the bill."
+        text = (
+            "Deallocate them (Stop in the portal, az vm deallocate, or az vmss deallocate for a scale set's): shutting "
+            "down from inside keeps the bill."
+        )
         self.assertEqual(row, Saving("Stopped VMs still billed", "", text, items, unread=()))
         self.assertEqual(row.month, 418)
 

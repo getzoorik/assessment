@@ -1,14 +1,15 @@
 """AWS's EC2 instances with data volumes, region by region, with each instance type's EBS limits.
 
 The nodes of EKS clusters are left out: the Kubernetes part counts them, so each cost is counted once. A node of a
-self-managed cluster that isn't EKS stays. An instance whose record can't be read, or doesn't name its root volume, is
-named, and a volume whose record can't be read is one its instance has no record of.
+self-managed cluster that isn't EKS stays. An instance whose record can't be read, or doesn't name its root volume, or
+whose volumes have other prices than the region's, or that a service of AWS's runs, is named. A volume whose record
+can't be read is one its instance has no record of.
 """
 
 from dataclasses import dataclass
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-from zoorik.cloud.aws import AwsCli, AwsScope, EbsVolume, Ec2Instance, InstanceType
+from zoorik.cloud.aws import ELSEWHERE, AwsCli, AwsScope, EbsVolume, Ec2Instance, InstanceType, priced_here, serviced
 from zoorik.cloud.fields import Listed
 from zoorik.cloud.keys import AWS
 from zoorik.console import Progress
@@ -21,6 +22,8 @@ NO_VOLUME = "volume details not readable"
 NO_SSM = "Systems Manager does not manage it (no SSM agent reporting)"
 NO_ID = "an instance with no id"
 NO_ROOT = "its root volume is not named"
+MANAGED = "another AWS service manages its disk"
+SERVICED = "run by another AWS service: it is left to that service"
 
 
 @dataclass(frozen=True)
@@ -73,8 +76,9 @@ class AwsInventory:
         instances = self._cli.instances(region)
         volumes = self._cli.volumes(region)
         others, named = self._without_eks_nodes(region, [each for each in instances.read if has_data(each)])
-        kept = [instance for instance in others if instance.root_device is not None]
-        named += [self._named(region, each.name, NO_ROOT) for each in others if each.root_device is None]
+        reasons = [left_out(region, instance) for instance in others]
+        kept = [instance for instance, reason in zip(others, reasons) if not reason]
+        named += [self._named(region, instance.name, reason) for instance, reason in zip(others, reasons) if reason]
         for row in instances.unreadable:
             named.append(self._named(region, row.record.known_text("InstanceId") or NO_ID, row.reason))
         by_id = {volume.id: volume for volume in volumes.read}
@@ -134,6 +138,15 @@ def has_data(instance: Ec2Instance) -> bool:
     return any(attached.device != instance.root_device for attached in instance.volumes)
 
 
+def left_out(region: str, instance: Ec2Instance) -> str:
+    """Say why an instance isn't assessed, by its own record; "" for one that is."""
+    if serviced(instance):
+        return SERVICED
+    if not priced_here(region, instance.facts.zone, instance.facts.outpost):
+        return ELSEWHERE
+    return NO_ROOT if instance.root_device is None else ""
+
+
 def linux(instance: Ec2Instance) -> bool:
     """Tell whether the instance runs Linux: AWS names only Windows as a platform."""
     return instance.platform is None or instance.platform.lower() != "windows"
@@ -180,7 +193,8 @@ def data_disks(instance: Ec2Instance, volumes: Mapping[str, EbsVolume], region: 
         if record is None:
             disks.append(DataDisk(lun, None, None, NO_VOLUME, volume.device))
         else:
-            disks.append(DataDisk(lun, record.size_gib, ebs_disk(record, region), "", volume.device))
+            note = MANAGED if record.managed else ""
+            disks.append(DataDisk(lun, record.size_gib, ebs_disk(record, region), note, volume.device))
     return tuple(disks)
 
 

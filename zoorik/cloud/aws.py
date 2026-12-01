@@ -131,6 +131,8 @@ GROUP_TAG = "aws:autoscaling:groupName"
 # What started an instance for a cluster tags it with its own name under one of these: a managed node group, Karpenter's
 # NodePool, EKS Auto Mode's, or an Auto Scaling group, which a node group's instances are in too.
 POOL_TAGS = ("eks:nodegroup-name", "karpenter.sh/nodepool", "eks:kubernetes-node-pool-name", GROUP_TAG)
+# The tags that EMR and Batch give their instances, whose sizes and number are theirs to set.
+SERVICE_TAGS = ("aws:elasticmapreduce:job-flow-id", "AWSBatchServiceTag")
 # The tenancies of an instance on hardware that no other customer's instances run on, and of them the one on a dedicated
 # host, which is charged for whatever runs on it.
 ON_HOST = "host"
@@ -154,6 +156,8 @@ TAGS_AT_ONCE = 20
 # What an ARN of a load balancer holds before the name its metrics have.
 BALANCER_ARN = ":loadbalancer/"
 LAST_PORT = 65535
+# Why an instance or volume has other prices than its region's.
+ELSEWHERE = "in a Local or Wavelength Zone or on an Outpost, at other prices than the region's"
 
 
 @dataclass(frozen=True)
@@ -522,6 +526,16 @@ class SecurityGroup:
 
     tags: Mapping[str, str]
     inbound: Tuple[InboundRule, ...]
+
+
+def priced_here(region: str, zone: str, outpost: str) -> bool:
+    """Tell whether a disk or VM has its region's prices: it is in one of the region's own zones, and on no Outpost."""
+    return not outpost and zone[:-1] in ("", region)
+
+
+def serviced(instance: Ec2Instance) -> bool:
+    """Tell whether a service of AWS's manages an instance."""
+    return instance.facts.managed or any(tag in (instance.tags or {}) for tag in SERVICE_TAGS)
 
 
 def balancer_name(arn: str) -> str:

@@ -138,12 +138,13 @@ class AccountAssessment:
     def _on_disks(self, account: AccountRead, taken: AbstractSet[str]) -> Iterable[Saving]:
         """Give what can be saved on the disks."""
         elsewhere = lowercase(taken)
-        disks = [disk for estate in account.estates for disk in estate.disks if disk.id.lower() not in elsewhere]
+        disks = [disk for estate in account.estates for disk in estate.disks]
         clouds = {cloud.key: cloud.disks for cloud in self._clouds}
         prices = {key: cloud.prices for key, cloud in clouds.items()}
         unread = [text for estate in account.estates for text in estate.disks_unread]
-        yield lacking(unread, free_disks(disks, prices, self._console.progress("unattached disk prices")))
-        for row in CheaperDisks(clouds, self._window, self._console).savings(disks):
+        free = [disk for disk in disks if disk.id.lower() not in elsewhere]
+        yield lacking(unread, free_disks(free, prices, self._console.progress("unattached disk prices")))
+        for row in CheaperDisks(clouds, self._window, self._console).savings(disks, elsewhere):
             yield lacking(unread, row)
 
 

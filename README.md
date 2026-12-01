@@ -558,7 +558,7 @@ The run estimates a saving for each Linux VM whose disk usage was read: the data
 
 1. **Used space** is the space used on the data-disk mounts the pool takes. A shared disk (an Azure disk attached to several VMs, or an AWS Multi-Attach volume) is never pooled; it stays as it is.
    - Mounts that share a data disk, directly or through others (several file systems on one disk, or one over several disks), move together, as one group.
-   - A group stays on its disks when one of its mounts is `/` or has no used space reported, or when one of its disks is shared or has no details, list price or metrics. An Azure disk that was detached from a VM in the last 14 days counts as one without metrics: they don't follow it to its new place. The pool takes the other groups. If no group is left, the VM is not estimated.
+   - A group stays on its disks when one of its mounts is `/` or a Kubernetes volume, or has no used space reported, or when one of its disks is shared, another AWS service's, or has no details, list price or metrics. An Azure disk that was detached from a VM in the last 14 days counts as one without metrics: they don't follow it to its new place. The pool takes the other groups. If no group is left, the VM is not estimated.
 2. **Pool size:**
    - **Azure:** used + 20% of used (at least 50 GB), rounded up. Each mount is first rounded up to a whole GB.
    - **AWS:** used × 1.03 (btrfs's own space), held at most 90% full and with at least 10 GB free, rounded up to whole GB. One reading has no growth or burst to add.
@@ -616,7 +616,7 @@ Every attached disk that no pool replaces, OS disks, root volumes and the volume
 
 1. **What a disk must go on doing** is its busiest minute of the last 14 days × 1.3, in IOPS and in MB/s, with reads and writes added, and no more than its type can do today.
    - A disk without those metrics must go on doing all that its type can do, its bursts too. That is a disk made, attached or moved in the last 14 days, one that several VMs share, one with no activity, or on AWS one that isn't on a Nitro instance.
-   - The metrics of an Azure disk with host caching hold what the cache answered too, which the new disk must do itself. Premium SSD v2 has no such cache, so what all the VM's disks need together must be within its size's uncached limits too. Without metrics such a disk stays, and is named.
+   - The metrics of an Azure disk with host caching hold what the cache answered too, which the new disk must do itself. Premium SSD v2 has no such cache, so what all the VM's disks need together, a pool's and a cluster machine's own too, must be within its size's uncached limits too. Without metrics such a disk stays, and is named.
 2. **What it may become** answers as soon as today's type and keeps its speed as much of the time, as the cloud publishes both, and has the fewest IOPS and MB/s that do the work.
 
 | Today | May become | When the cloud allows it | What it takes |
@@ -733,11 +733,11 @@ Every figure is at list prices. Where your bill is below them, a line under the 
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
   - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size that takes no premium disks or has fewer than 8 data-disk slots;
-  - on AWS, an instance whose record doesn't name its root volume, or an instance type that isn't Nitro, because each volume must be an NVMe device named by its volume id;
+  - on AWS, an instance that another service runs, such as Amazon EMR, one in a Local or Wavelength Zone or on an Outpost, whose volumes have other prices than the region's, one whose record doesn't name its root volume, or an instance type that isn't Nitro, because each volume must be an NVMe device named by its volume id;
   - disk usage not read, for example because you answered no, the VM is not running, or Systems Manager doesn't manage the instance;
   - not enough free data-disk slots to build the pool beside today's disks;
   - a pool that would cost no less;
-  - no group of mounts that can move: each one holds `/`, has a mount with no used space reported, or has a disk with no details, list price or metrics;
+  - no group of mounts that can move: each one holds `/` or a Kubernetes volume, has a mount with no used space reported, or has a disk that another AWS service manages, or one with no details, list price or metrics;
 - in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
 - how many disks, attached and attached to nothing, have no list price, and how many a cluster or another service may manage;
 - how many attached disks have no metrics the run could read, host caching and no metrics, or no list price for a type they could become or for its operations;
