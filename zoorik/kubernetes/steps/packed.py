@@ -2,18 +2,19 @@
 
 Spare machines packs each pool's pods onto its own machines. One big pool packs the pods of every open machine onto the
 open machines of the whole cluster, with those that an earlier step removed among them. A pod that may not move keeps
-its machine, and so does one that finds no other. A cluster with machines in System pools keeps at least one of them,
-which opens first.
+its machine, and so does one that finds no other. A packing that breaks the spread of a pod that an earlier one moved,
+and that it doesn't move again, is left out. A cluster with machines in System pools keeps at least one of them, which
+opens first.
 """
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from typing import AbstractSet, Iterable, List, Mapping, Sequence, Tuple
+from typing import AbstractSet, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.model import MEMORY, ClusterState, Machine, Phase, Pod, Resources
-from zoorik.kubernetes.packing import Job, pack
-from zoorik.kubernetes.placement import Placed, demand_of, empty_room, overheads
+from zoorik.kubernetes.packing import Job, pack, spreads
+from zoorik.kubernetes.placement import Board, Placed, demand_of, empty_room, overheads
 from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, fleet_month, grows
 
 # Cheapest first: a machine's month per share of the pods' demand, or, for a machine with no room for that demand, last.
@@ -77,7 +78,8 @@ def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
         return state
     left = (*among.others, *packing.machines)
     cheaper = fleet_month(left) < fleet_month(state.machines) and not grows(left, state.machines)
-    return moved(state, left, packing.where) if cheaper else state
+    after = moved(state, left, packing.where)
+    return after if cheaper and keeps_spread(state, after, packing.placed) else state
 
 
 def first_opened(ranked: Sequence[Machine], kept: AbstractSet[str], others: Sequence[Machine]) -> List[Machine]:
@@ -99,6 +101,29 @@ def moved(state: ClusterState, machines: Sequence[Machine], where: Mapping[str, 
             for pod in state.pods
         ),
     )
+
+
+def keeps_spread(before: ClusterState, after: ClusterState, placed: AbstractSet[str]) -> bool:
+    """Tell whether no skew grows past its maximum for a pod that an earlier step moved, other than those placed since.
+
+    Such a pod isn't placed again, and a machine more or a pod less in the domains it spreads over may break its spread.
+    """
+    moving = [pod for pod in before.pods if pod.node != pod.source.node and spreads(pod) and not pod.overhead]
+    kept = {pod.key for pod in moving} - placed
+    if not kept:
+        return True
+    was, now = excesses(before, kept), excesses(after, kept)
+    return all(now[key] <= was[key] for key in kept)
+
+
+def excesses(state: ClusterState, keys: AbstractSet[str]) -> Dict[str, int]:
+    """Give how far the skew of each pod of keys is past its maximum where it is."""
+    machines = {machine.name: machine for machine in state.machines}
+    board = Board(state.machines, {}, frozenset())
+    pods = [pod for pod in state.pods if not pod.overhead]
+    for pod in pods:
+        board.place(pod, machines[pod.node])
+    return {pod.key: board.excess(pod, machines[pod.node]) for pod in pods if pod.key in keys}
 
 
 def open_machines(machines: Iterable[Machine]) -> List[Machine]:

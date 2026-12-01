@@ -58,6 +58,8 @@ class Packing:
 
     machines: Tuple[Machine, ...]
     where: Mapping[str, str]
+    # The pods it placed; the others stay on their machines.
+    placed: FrozenSet[str]
     rounds: int
 
 
@@ -68,9 +70,12 @@ def largest_share(request: Resources, room: Resources) -> float:
 
 def limited(pod: Pod) -> bool:
     """Tell whether other pods limit where the pod may go: by its anti-affinity, or by a spread it must keep."""
-    return bool(pod.source.anti_affinity) or any(
-        constraint.when_unsatisfiable == DO_NOT_SCHEDULE for constraint in pod.source.spread
-    )
+    return bool(pod.source.anti_affinity) or spreads(pod)
+
+
+def spreads(pod: Pod) -> bool:
+    """Tell whether the pod must keep a spread."""
+    return any(constraint.when_unsatisfiable == DO_NOT_SCHEDULE for constraint in pod.source.spread)
 
 
 def by_mark(pods: Sequence[Pod]) -> Dict[Mark, List[Pod]]:
@@ -157,7 +162,8 @@ def pack(job: Job) -> Optional[Packing]:
         attempt = Round(job, pods, stuck)
         found = attempt.run()
         if not found:
-            return Packing(attempt.machines(), attempt.where, rounds)
+            placed = frozenset(pod.key for pod in pods) - {pod.key for pod in stuck}
+            return Packing(attempt.machines(), attempt.where, placed, rounds)
         stuck += found
     return None
 

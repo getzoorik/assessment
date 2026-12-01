@@ -183,6 +183,28 @@ class SpreadAndAffinityTest(unittest.TestCase):
         self.assertEqual(len({after_machine.zone for after_machine in after.machines}), 2)
         self.assertEqual(len(after.machines), 2)
 
+    def test_a_pools_packing_keeps_the_spread_of_the_pods_another_pools_moved(self) -> None:
+        """Web's w1 is on a1 in zone 1, w2 on b2 in zone 2 and w3 on a3 in zone 3; v, of web too, spreads over nothing.
+
+        V is on b3 in zone 3. A1, b2, and a5 in zone 3 have a pod that stays. The first pool's packing puts w3 on a1:
+        two of web in zone 1, and one in zones 2 and 3. The second's, v on b2, would leave none in zone 3, where a5 is:
+        so $730 becomes 4 x 146 = $584, and not $438.
+        """
+        zones = {"a1": "zone-1", "a3": "zone-3", "a5": "zone-3", "b2": "zone-2", "b3": "zone-3"}
+        pools = {"a": pool(), "b": pool("other")}
+        rules: Dict[str, Any] = {"labels": {"app": "web"}, "spread": (spread(ZONE_LABEL),)}
+        nodes = {"w1": "a1", "w2": "b2", "w3": "a3"}
+        pods = [placed(api_pod(name, **rules), node, pools[node[0]].id) for name, node in nodes.items()]
+        pods.append(placed(api_pod("v", labels=rules["labels"]), "b3", pools["b"].id))
+        pods += [
+            placed(api_pod(f"stays-{node}", controller=None), node, pools[node[0]].id, stays=NO_CONTROLLER)
+            for node in ("a1", "a5", "b2")
+        ]
+        machines = [machine(name, zone, pools[name[0]].id) for name, zone in zones.items()]
+        before = state(list(pools.values()), machines, pods)
+        after = SpareMachines().apply(before)
+        self.assertEqual((month(before), month(after), names(after)), (730, 584, ["a1", "a5", "b2", "b3"]))
+
     def test_required_affinity_places_a_pod_after_its_target(self) -> None:
         """The larger pod needs the cache's machine, so it is placed after the cache, and lands beside it."""
         near = AffinityTerm(LabelSelector({"app": "cache"}, ()), (), None, HOSTNAME, (), ())

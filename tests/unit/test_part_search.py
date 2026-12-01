@@ -747,6 +747,23 @@ class MixTest(unittest.TestCase):
         first = f"new/1/{TYPE}/zone-1/1"
         self.assertEqual(homes, [["m0", "m1", "m2"], [f"{first}/2", f"{first}/3"]])
 
+    def test_a_mix_keeps_the_spread_of_the_pods_an_earlier_step_moved(self) -> None:
+        """Web, spread over machines, has w0 and w1 on m0 at $0.05, beside p0, and w2 on m1 at $0.30, beside p1.
+
+        Two machines of 3 cores at $0.12, 2 x 87.6, for p1 (3 cores) and w2 make $256 into 36.5 + 175.2 = $212. One of
+        them has none of web, so w0 and w1 couldn't both be started on m0: they are there today, or it stays $256.
+        """
+        web: Dict[str, Any] = {"labels": {"app": "web"}, "spread": (spread_over(HOSTNAME),)}
+        machines = [machine("m0", hourly=0.05, machine_type="small"), *on_b(2)[1:]]
+        others = [placed(api_pod("p0", 2000), "m0"), placed(api_pod("p1", 3000), "m1")]
+        for node, expected in (("m0", 212), ("gone", 256)):
+            with self.subTest(node):
+                pods = [placed(api_pod(f"w{n}", 1000, **web), f"m{n // 2}") for n in range(3)]
+                pods[:2] = [with_rules(pod, node=node) for pod in pods[:2]]
+                before = state([pool()], machines, [*others, *pods])
+                after = cheaper(before, [offer("x", 0.12, 3)]).apply(before)
+                self.assertEqual((month(before), month(after)), (256, expected))
+
     def test_a_pod_that_finds_no_machine_keeps_the_one_it_has(self) -> None:
         """V needs to be on h's rack, and no new machine has one: v keeps m2, w joins it there, and m3 goes: $292.
 
@@ -954,6 +971,20 @@ class SystemTest(unittest.TestCase):
         machines = [machine("m0", system=True), machine("m1")]
         before = state([pool()], machines, [stays, placed(api_pod("p", 500), "m1")])
         self.assertEqual(types_of(moved_to(before, offer("Standard_D4as_v5", 0.1, 4))), [TYPE])
+
+    def test_the_kept_system_machine_is_one_of_those_a_spread_counts(self) -> None:
+        """Web's four pods of 0.9 cores, spread over machines, are on m0, System, and on m1, with a pod that stays.
+
+        M1 has the room for all four, but the System machine of 1 core that the cluster keeps then has none of them. So
+        it has one, and one more new machine another: $292 to 146 + 2 x 36.5 = $219, where 146 + 36.5 is $183.
+        """
+        web: Dict[str, Any] = {"labels": {"app": "web"}, "spread": (spread_over(HOSTNAME),)}
+        stays = placed(api_pod("stays", 100, controller=None), "m1", stays=NO_CONTROLLER)
+        pods = [placed(api_pod(f"w{n}", 900, **web), f"m{n % 2}") for n in range(4)]
+        before = state([pool()], [machine("m0", system=True), machine("m1")], [*pods, stays])
+        after = moved_to(before, offer("small", 0.05, 1))
+        self.assertEqual((month(before), month(after)), (292, 219))
+        self.assertEqual(types_of(after), [TYPE, "small", "small"])
 
     def test_new_spot_machines_are_not_system_machines(self) -> None:
         """A System pool can't run spot, so the regular System machine outside the part stays the one kept."""

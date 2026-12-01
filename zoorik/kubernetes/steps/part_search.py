@@ -11,17 +11,19 @@ reaches the cheapest cost found. Then, from the cheaper of the part as it is and
 the pods of its k least-full machines (ties: the last opened) move to new machines of each offer, in the same order and
 with the same stop, while its other machines keep their pods. The cheapest of these mixes is the next one's base, until
 none costs less. An offer that another covers, at least as much room in the same zones for no more, is never packed for
-the same pods. A search stops at a bound on the checks of a pod against a machine it makes, the same on every computer.
+the same pods. A packing that breaks the spread of a pod that an earlier one moved, and that it doesn't move again, is
+left out. One that leaves no System machine in a cluster that keeps one is packed again with a new one. A search stops
+at a bound on the checks of a pod against a machine it makes, the same on every computer.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Callable, Dict, FrozenSet, Hashable, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.kubectl.objects import DO_NOT_SCHEDULE, Taint
 from zoorik.kubernetes.collect import TYPE_LABEL
 from zoorik.kubernetes.model import ONE_POOL, ClusterState, Machine, Pod, Rate, Resources
-from zoorik.kubernetes.packing import ROUNDS, Job, largest_share, pack
+from zoorik.kubernetes.packing import ROUNDS, Job, Packing, largest_share, pack
 from zoorik.kubernetes.placement import (
     ARCH_LABEL,
     HOSTNAME,
@@ -41,7 +43,7 @@ from zoorik.kubernetes.placement import (
     zone_label,
 )
 from zoorik.kubernetes.steps import fleet_month, grows
-from zoorik.kubernetes.steps.packed import sides
+from zoorik.kubernetes.steps.packed import keeps_spread, moved, sides
 from zoorik.pricing.machines import Capacity
 
 BETA_TYPE_LABEL = "beta.kubernetes.io/instance-type"
@@ -106,6 +108,8 @@ class Outcome:
     cost: float
     machines: Tuple[Machine, ...]
     where: Mapping[str, str]
+    # The pods its packing placed; the others are where they were.
+    placed: FrozenSet[str]
 
 
 @dataclass(frozen=True)
@@ -241,6 +245,7 @@ class PartSearch:
 
     def __init__(self, state: ClusterState, part: Part, search: Search) -> None:
         """Search part, as state has it, among search's offers."""
+        self._state = state
         self._part = part
         self._search = search
         self._today = tuple(machine for machine in state.machines if part.has(machine))
@@ -277,7 +282,8 @@ class PartSearch:
 
     def best(self) -> Optional[Outcome]:
         """Give the cheapest way the search finds to hold the part's pods, when it costs less than the part does."""
-        today = Outcome(cost_of(self._today), self._today, {pod.key: pod.node for pod in self._sides.moving})
+        where = {pod.key: pod.node for pod in self._sides.moving}
+        today = Outcome(cost_of(self._today), self._today, where, frozenset())
         best = self._cheapest(self._singles(), today)
         while True:
             mix = self._cheapest(self._mixes(best), best)
@@ -294,9 +300,15 @@ class PartSearch:
             if self._work >= WORK:
                 break
             outcome = self._pack(each, base)
-            if outcome is not None and outcome.cost < best.cost:
+            if outcome is not None and outcome.cost < best.cost and self._keeps_spread(base, outcome):
                 best = outcome
         return best
+
+    def _keeps_spread(self, base: Outcome, outcome: Outcome) -> bool:
+        """Tell whether the spread of the pods that stay where base has them holds as it did."""
+        others = self._sides.others
+        before, after = (moved(self._state, (*others, *each.machines), each.where) for each in (base, outcome))
+        return keeps_spread(before, after, outcome.placed)
 
     # -------------------------------------------------------- single types
 
@@ -392,20 +404,30 @@ class PartSearch:
             others=(*self._sides.others, *split.closed),
             overheads=self._overheads,
         )
-        packing = pack(job)
-        rounds = ROUNDS if packing is None else packing.rounds
-        placing = PLACING * (len(job.pods) + len(job.fixed))
-        self._work += rounds * (placing + len(job.pods) * (len(job.opened) + each.needed))
+        packing = self._packed(job, each.needed)
+        if packing is not None and self._lacks_system((*split.closed, *packing.machines)):
+            zone = next(zone for zone in self._search.zones if zone.name in offer.zones)
+            job = replace(job, opened=(*job.opened, self._machine(offer, zone)))
+            packing = self._packed(job, each.needed)
         if packing is None:
             return None
         machines = (*split.closed, *packing.machines)
-        if self._keeps_system and not any(machine.system for machine in machines):
-            zone = next(zone for zone in self._search.zones if zone.name in offer.zones)
-            machines = (*machines, self._machine(offer, zone))
         if grows(machines, self._today):
             return None
         where = {**{placed.pod.key: placed.machine.name for placed in split.staying}, **packing.where}
-        return Outcome(cost_of(machines), machines, where)
+        return Outcome(cost_of(machines), machines, where, packing.placed)
+
+    def _packed(self, job: Job, needed: int) -> Optional[Packing]:
+        """Pack a job that needs so many new machines, and count the checks it makes."""
+        packing = pack(job)
+        rounds = ROUNDS if packing is None else packing.rounds
+        placing = PLACING * (len(job.pods) + len(job.fixed))
+        self._work += rounds * (placing + len(job.pods) * (len(job.opened) + needed))
+        return packing
+
+    def _lacks_system(self, machines: Sequence[Machine]) -> bool:
+        """Tell whether the part's machines leave the cluster without the System machine it keeps."""
+        return self._keeps_system and not any(machine.system for machine in machines)
 
     def _templates(self, offer: Offer, pods: Sequence[Pod]) -> Tuple[Machine, ...]:
         """Give the machine new ones of the offer are made after, in each zone where one may take one of the pods."""

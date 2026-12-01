@@ -275,7 +275,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 
 **Step 2, spare machines.** Each pool's pods are packed onto as few of its machines as hold them, the machines that give the most room for their cost first.
 - A pod goes only where Kubernetes would let it run: every resource it requests, its volumes' CSI drivers, their attach limits and their kinds of Azure disk (premium disks, Ultra Disk), its node selector and required node affinity, taints with the NoSchedule and NoExecute effects against its tolerations, topology spread with DoNotSchedule, required pod affinity and anti-affinity in both directions, host ports, the machine's operating system, CPU architecture and type labels, and its volumes' node affinity and zone and region labels.
-- The pods that other pods limit (by required anti-affinity, or topology spread with DoNotSchedule) are placed first, then the largest, and a pod with required affinity after the pods it selects. Spread over machines counts the machines that stay, not those that go.
+- The pods that other pods limit (by required anti-affinity, or topology spread with DoNotSchedule) are placed first, then the largest, and a pod with required affinity after the pods it selects. Spread over machines counts the machines that stay, not those that go. A packing that would break the spread of a pod that an earlier one moved, and that it doesn't move again, is left out.
 - A pod that finds no machine stays on its own, which stays too, and the rest is packed again. So does a pod that the required affinity of a pod that stays needs beside it.
 - A packing that doesn't cost less is not applied.
 
