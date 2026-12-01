@@ -89,7 +89,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once. What you could save yourself is counted on every managed disk and EBS volume, those of Kubernetes volume claims too.
 
 **Azure:**
-- **Azure Resource Graph:** your VMs, with their tags and how each is bought, placed and set up; your managed disks, with their tags and what holds each; which resource groups another Azure service manages; and which disks were attached or detached, and which VMs and scale sets took another size, in the last 14 days. The VMs in a resource group that an AKS cluster manages are its nodes.
+- **Azure Resource Graph:** your VMs, with their tags and how each is bought, placed and set up; your scale sets, with the same, and which of them Azure Monitor autoscales; your managed disks, with their tags and what holds each; your resource groups and subscriptions, with their tags, each subscription's offer and which groups another Azure service manages; and which disks were attached or detached, and which VMs and scale sets took another size, in the last 14 days. The VMs in a resource group that an AKS cluster manages are its nodes.
 - **Azure Compute:**
   - each VM size's data-disk slots;
   - each VM size's uncached disk IOPS and throughput limits;
@@ -101,7 +101,8 @@ The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubern
 **AWS, in each enabled region:**
 - **EC2:** your instances and EBS volumes, and the EBS limits of each instance type with data volumes (volume slots, baseline IOPS and throughput, whether its volumes are NVMe devices). For the types of your VMs, also each type's vCPUs, memory, processor, speeds and features, and which zones offer it (`describe-instance-type-offerings`). An instance tagged `eks:cluster-name`, `eks:eks-cluster-name` or `aws:eks:cluster-name`, or tagged `kubernetes.io/cluster/<name>` for an EKS cluster of its region, is an EKS node.
 - **Systems Manager:** which instances its agent manages.
-- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, and for every other attached volume that a cheaper type may replace, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. For each instance that runs, also CPUUtilization, NetworkIn and NetworkOut, and the CloudWatch agent's mem_used_percent where the agent reports it. CloudWatch charges $0.01 for each 1,000 metrics read, so 250 volumes cost 1 cent.
+- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, and for every other attached volume that a cheaper type may replace, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. For each instance that runs, also CPUUtilization, NetworkIn and NetworkOut, and the CloudWatch agent's mem_used_percent where the agent reports it. CloudWatch charges $0.01 for each 1,000 metrics read, so 250 volumes or instances cost 1 cent.
+- **EC2 Auto Scaling:** the groups of your instances.
 - **The AWS Price List API:** EBS and EC2 list prices, through `aws pricing get-products`.
 
 ## What it changes
