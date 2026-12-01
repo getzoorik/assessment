@@ -255,7 +255,7 @@ def invoked(state: str, *, logs: Optional[str] = None, reason: Optional[str] = N
 
 def invoke_call(script: str, value: Dict[str, object]) -> Call:
     """Make the command invoke of script in cluster-one, and its answer."""
-    where = ("--subscription", "sub-one", "--resource-group", "group-one", "--name", "cluster-one")
+    where = ("--subscription", "sub-one", "--resource-group=group-one", "--name", "cluster-one")
     return answer(az("aks", "command", "invoke", *where, "--command", script), value)
 
 
@@ -572,8 +572,7 @@ class ClusterTest(CloudTestCase):
             "get-credentials",
             "--subscription",
             "sub-one",
-            "--resource-group",
-            "group-one",
+            "--resource-group=group-one",
             "--name",
             "cluster-one",
             "--file",
@@ -583,6 +582,25 @@ class ClusterTest(CloudTestCase):
         host, _ = self.host([answer(argv, None)])
         record = self.read(cluster())[0]
         self.assertEqual(AzureCli(host, StartedCommands()).write_kubeconfig(record), path)
+
+    def test_a_group_whose_name_starts_with_a_dash_is_no_option(self) -> None:
+        """Azure lets a resource group be called -a, which az would read as its own short option for --admin."""
+        record = replace(self.read(cluster())[0], resource_group="-a")
+        path = kubeconfig_file(self.temp_root, ("aks", "sub-one", "-a", "cluster-one"))
+        host, runner = self.host(
+            [
+                answer(
+                    az(
+                        *("aks", "get-credentials", "--subscription", "sub-one", "--resource-group=-a"),
+                        *("--name", "cluster-one", "--file", "<temp>/kube/" + os.path.basename(path)),
+                        "--overwrite-existing",
+                    ),
+                    None,
+                )
+            ]
+        )
+        self.assertEqual(AzureCli(host, StartedCommands()).write_kubeconfig(record), path)
+        self.assertNotIn("-a", runner.argvs[0])
 
     def test_command_invoke_gives_the_logs_and_is_kept_as_started(self) -> None:
         """A command invoke that ended while az waited gives its logs, and the run keeps that it started there."""
