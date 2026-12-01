@@ -99,7 +99,7 @@ class DirectReadTest(CloudTestCase):
         return str(raised.exception)
 
     def test_every_kind_is_listed_in_pages_of_500(self) -> None:
-        """/version comes first, then each of the nine kinds page by page, then the samples."""
+        """/version comes first, then each of the ten kinds page by page, then the samples."""
         calls = direct_calls(SMALL, {kind.name: 1 for kind in (*KINDS, *OPTIONAL_KINDS)})
         self.read(calls)
         self.assertEqual(self.keys(), [made.key for made in calls])
@@ -120,11 +120,11 @@ class DirectReadTest(CloudTestCase):
         self.assertEqual(self.read(direct_calls(SMALL)), kept_snapshot(SMALL, usage))
 
     def test_the_time_is_taken_once_the_kinds_are_listed(self) -> None:
-        """Nine lists of 5 s each end at 9:30:45, whatever the samples take."""
+        """Ten lists of 5 s each end at 9:30:50, whatever the samples take."""
         calls = [
             dataclasses.replace(made, seconds=5.0) if "?" in made.argv[-1] else made for made in direct_calls(SMALL)
         ]
-        self.assertEqual(self.read(calls).read_at, READ_AT + timedelta(seconds=45))
+        self.assertEqual(self.read(calls).read_at, READ_AT + timedelta(seconds=50))
 
     def test_samples_start_30_seconds_apart_however_long_each_takes(self) -> None:
         """Each sample starts 30 s after the one before, counted from the first, even when each takes 5 s."""

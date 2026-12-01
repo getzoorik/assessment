@@ -75,7 +75,8 @@ STEPS = (
     " 10. spot: 20% of the machines, rounded up, all month\n"
     "\n"
     "What you can change on your clusters yourself, on what those steps leave:\n"
-    "  - broken pods: delete the apps whose every pod crashes or can't start"
+    "  - broken pods: delete the apps whose every pod crashes or can't start\n"
+    "  - scheduled jobs: run each in a pool that scales to 0 between its runs"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78

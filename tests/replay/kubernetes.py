@@ -18,10 +18,12 @@ from tests.replay.clusters import (
     autoscaler,
     claim,
     container,
+    cron_job,
     csi_node,
     direct_calls,
     invoke_logs,
     invoke_text,
+    job,
     kubectl,
     long_invoke_calls,
     node,
@@ -92,6 +94,10 @@ REFUSED_AWS = "An error occurred (AccessDeniedException) when calling the operat
 REFUSED_AUTOSCALERS = (
     'Error from server (Forbidden): horizontalpodautoscalers.autoscaling is forbidden: User "someone" cannot list '
     'resource "horizontalpodautoscalers" in API group "autoscaling" at the cluster scope\n'
+)
+REFUSED_CRON_JOBS = (
+    'Error from server (Forbidden): cronjobs.batch is forbidden: User "someone" cannot list resource "cronjobs" in API '
+    'group "batch" at the cluster scope\n'
 )
 REFUSED_VOLUMES = (
     'Error from server (Forbidden): persistentvolumes is forbidden: User "someone" cannot list resource '
@@ -332,6 +338,7 @@ def worked_figure(window: SampleWindow = WINDOW) -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [],
+        "cronjobs": [],
     }
     sample = top(*(f"shop  {name}  app  700m  1000Mi" for names in layout.values() for name in names))
     return Cluster(objects, (sample,) * window.samples)
@@ -370,6 +377,7 @@ def quiet_hours() -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [scaled],
+        "cronjobs": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
 
@@ -378,16 +386,20 @@ def own_steps() -> Cluster:
     """Make a System pool of one machine that only critical add-ons tolerate, and a pool apps of nine, a pod on each.
 
     Each pod asks 3000m and 2 GiB and peaks at 2700m and 1000 MiB. Both of old's have crashed for three hours, 40 times
-    each. nightly's is a CronJob's. api runs 5, and its autoscaler, which Helm installed, has a minimum of 5. web is 1.
+    each. report's is a CronJob's that runs at 9:00 each day, for an hour yesterday and for 50 minutes the day before.
+    api runs 5, and its autoscaler, which Helm installed, has a minimum of 5. web is 1.
     """
     scaled = autoscaler("shop", "api", labels={"app.kubernetes.io/managed-by": "Helm"})
     scaled["spec"]["minReplicas"] = 5
     critical = [{"key": "CriticalAddonsOnly", "value": "true", "effect": "NoSchedule"}]
-    copies = {"old": 2, "nightly": 1, "api": 5, "web": 1}
+    copies = {"old": 2, "report": 1, "api": 5, "web": 1}
     names = [(app, f"{app}-{number}") for app in copies for number in range(1, copies[app] + 1)]
-    crashing = {"started": "2026-01-05T06:30:00Z", "statuses": [status("app", "CrashLoopBackOff", 40)]}
+    doing: Dict[str, Dict[str, Json]] = {
+        "old": {"started": "2026-01-05T06:30:00Z", "statuses": [status("app", "CrashLoopBackOff", 40)]},
+        "report": {"started": "2026-01-05T09:00:00Z"},
+    }
     controllers = {app: owner("ReplicaSet", f"{app}-7b9c8d6f5") for app in copies}
-    controllers["nightly"] = owner("Job", "nightly-29459640")
+    controllers["report"] = owner("Job", "report-3")
     pods = [
         pod(
             "shop",
@@ -396,7 +408,7 @@ def own_steps() -> Cluster:
             [container("app", {"cpu": "3", "memory": "2Gi"})],
             labels={"app": app},
             owners=[controllers[app]],
-            **(crashing if app == "old" else {}),
+            **doing.get(app, {}),
         )
         for number, (app, name) in enumerate(names, 1)
     ]
@@ -406,12 +418,17 @@ def own_steps() -> Cluster:
         "replicasets": [
             owned("shop", controllers[app]["name"], [owner("Deployment", app)]) for app in ("old", "api", "web")
         ],
-        "jobs": [owned("shop", controllers["nightly"]["name"], [owner("CronJob", "nightly")])],
+        "jobs": [
+            job("shop", "report-1", "report", "2026-01-03T09:00:00Z", "2026-01-03T09:50:00Z"),
+            job("shop", "report-2", "report", "2026-01-04T09:00:00Z", "2026-01-04T10:00:00Z"),
+            job("shop", "report-3", "report", "2026-01-05T09:00:00Z"),
+        ],
         "persistentvolumeclaims": [],
         "persistentvolumes": [],
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [scaled],
+        "cronjobs": [cron_job("shop", "report", "0 9 * * *")],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  2700m  1000Mi" for _, name in names)),))
 
@@ -451,6 +468,7 @@ def with_disks() -> Cluster:
         "csinodes": [csi_node(machine, drivers) for machine in layout],
         "limitranges": [],
         "horizontalpodautoscalers": [],
+        "cronjobs": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  700m  700Mi" for name in layout.values())),))
 
@@ -560,6 +578,8 @@ def aks_own_steps() -> KubernetesScenario:
     one big pool the System machine, whose taint is its pool's, takes one of the nine, so apps needs eight machines: a
     saving of $166. Two of the nine move to spot, at 730 x 0.04 + 20 = 49.20 each: 98 + 7 x 166 is $1,260. Without old's
     two pods the cluster has seven machines, two of them on spot: 98 + 5 x 166 is $928, so the customer saves $332.
+    report's machine runs for 7 x 2 of the week's 168 hours, at 166 / 12 = $14. The other six pods need six machines,
+    two of them on spot: 14 + 98 + 4 x 166 is $776, so the customer saves $152.
     """
     return azure_scenario("aks-own-steps", d4s_reads("cluster-steps", own_steps(), None), D4S_PRICES)
 
@@ -723,6 +743,7 @@ def node_kinds(window: SampleWindow = WINDOW) -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [],
+        "cronjobs": [],
     }
     sample = top(
         "shop  web-1  app  100m  200Mi",
@@ -946,6 +967,7 @@ def auto_mode() -> Cluster:
         "csinodes": [],
         "limitranges": [],
         "horizontalpodautoscalers": [],
+        "cronjobs": [],
     }
     return Cluster(objects, (top(*(f"shop  web-{number}  app  450m  900Mi" for number in machines)),))
 

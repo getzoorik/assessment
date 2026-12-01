@@ -150,9 +150,11 @@ class StepTest(unittest.TestCase):
             fleet_rows(CLUSTER, today, [BrokenApps({OLD: OLD_PODS}, [OneBigPool(today.machines)])], []),
             (
                 Saving(
-                    "broken pods",
-                    "the broken apps aren't needed",
-                    "Delete each broken app or scale it to 0.",
+                    "Broken pods, and jobs for the hours they run",
+                    "the broken apps aren't needed, and each scheduled job takes as long as its longest kept run and "
+                    "an hour",
+                    "Delete each broken app or scale it to 0, and run each scheduled job in a pool that scales to 0 "
+                    "between runs.",
                     (
                         Item(
                             Kind.WORKLOAD,

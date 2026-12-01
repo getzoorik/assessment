@@ -86,6 +86,9 @@ class Pool:
 # The pool of the machines a step makes: it has every type, and runs all the cluster's DaemonSets.
 ONE_POOL = Pool("one big pool", "one big pool", "node pool")
 
+# The pool of the machines that run for a scheduled job alone, each at its price for the job's share of the week.
+JOBS_POOL = "scheduled jobs"
+
 
 @dataclass(frozen=True)
 class Machine:

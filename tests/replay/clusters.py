@@ -19,11 +19,12 @@ from tests.replay.scenarios import FACTS, az_call, call
 from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster
 from zoorik.cloud.cli import utc_text
 from zoorik.cloud.fields import Record
-from zoorik.kubectl.api import PAGE_SIZE, Scaling, Snapshot, Storage, snapshot
+from zoorik.kubectl.api import PAGE_SIZE, Scaling, Schedules, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
 from zoorik.kubectl.objects import (
     AUTOSCALER,
     AUTOSCALERS,
+    CRON_JOBS,
     KINDS,
     LIMIT_RANGES,
     OPTIONAL_KINDS,
@@ -39,7 +40,8 @@ from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, MEBIBYTE, SampleWindow,
 # When the kinds of a made-up cluster had been listed: no list takes any time of the run's clock.
 READ_AT = FACTS.started.replace(tzinfo=None)
 NOW = utc_text(READ_AT)
-# Since when the pods run.
+# When the nodes were made, and since when the pods run.
+MADE = "2025-12-01T00:00:00Z"
 STARTED = "2026-01-01T00:00:00Z"
 KUBECONFIG = "<temp>/kube/one.yaml"
 TOP = ("top", "pods", "-A", "--containers", "--no-headers")
@@ -104,6 +106,7 @@ def node(name: str, zone: str, **changes: Json) -> Json:
                 "kubernetes.azure.com/mode": "system",
             },
             "annotations": {"node.alpha.kubernetes.io/ttl": "0"},
+            "creationTimestamp": MADE,
         },
         "spec": {
             "providerID": f"azure:///subscriptions/sub-one/resourceGroups/group-one-nodes/providers/"
@@ -190,6 +193,23 @@ def owned(namespace: str, name: str, owners: Optional[List[Json]]) -> Json:
         metadata["ownerReferences"] = owners
     template = {"spec": {"containers": [container("app")]}}
     return {"metadata": metadata, "spec": {"replicas": 1, "template": template}, "status": {"replicas": 1}}
+
+
+def job(namespace: str, name: str, cron_job: str, started: str, ended: str = "") -> Json:
+    """Make a Job of a CronJob, which has completed or still runs, with fields the run never reads."""
+    record = owned(namespace, name, [owner("CronJob", cron_job)])
+    suspended = {"type": "Suspended", "status": "False", "lastTransitionTime": STARTED, "reason": "JobResumed"}
+    complete = {"type": "Complete", "status": "True", "lastTransitionTime": ended, "message": "private-message"}
+    conditions = [suspended, complete] if ended else [suspended]
+    return {**record, "status": {"startTime": started, "conditions": conditions, "active": 1}}
+
+
+def cron_job(namespace: str, name: str, schedule: str, *, suspend: bool = False) -> Json:
+    """Make a CronJob with its job template, which the run never reads."""
+    template = {"spec": {"template": {"spec": {"containers": [container("app")]}}}}
+    spec = {"schedule": schedule, "suspend": suspend, "timeZone": "Etc/UTC", "jobTemplate": template}
+    metadata = {"name": name, "namespace": namespace, "uid": f"uid-{name}"}
+    return {"metadata": metadata, "spec": spec, "status": {"lastScheduleTime": STARTED}}
 
 
 def claim(namespace: str, name: str, volume: Optional[str]) -> Json:
@@ -415,7 +435,11 @@ def small_objects() -> Dict[str, List[Json]]:
             owned("shop", "old-5c4b3a2190", None),
             owned("shop", "manual-7f6e5d4c3b", [owner("Deployment", "manual", controller=False)]),
         ],
-        "jobs": [owned("batch", "report-28100000", [owner("CronJob", "report")]), owned("batch", "once", None)],
+        "jobs": [
+            job("batch", "report-28100000", "report", STARTED),
+            job("batch", "report-28099000", "report", "2025-12-31T00:00:00Z", "2025-12-31T01:00:00Z"),
+            owned("batch", "once", None),
+        ],
         "persistentvolumeclaims": [claim("shop", "data-db-0", "pv-data-db-0"), claim("shop", "waiting", None)],
         "persistentvolumes": [
             volume(
@@ -482,6 +506,7 @@ def small_objects() -> Dict[str, List[Json]]:
             )
         ],
         "horizontalpodautoscalers": [autoscaler("shop", "web")],
+        "cronjobs": [cron_job("batch", "report", "0 0 * * *")],
     }
 
 
@@ -617,6 +642,8 @@ def without(read: Snapshot, kind: Kind, reason: str) -> Snapshot:
         return replace(read, limit_ranges=(), usage=Usage({}, reason))
     if kind is AUTOSCALERS:
         return replace(read, scaling=Scaling((), reason))
+    if kind is CRON_JOBS:
+        return replace(read, schedules=Schedules((), reason, read.schedules.runs))
     return replace(read, storage=Storage((), (), (), reason))
 
 
@@ -864,5 +891,6 @@ def large_cluster() -> Cluster:
         "csinodes": [csi_node(name, drivers) for name in names],
         "limitranges": [limit_range(f"team-{index:02d}", container_max) for index in range(TEAMS)],
         "horizontalpodautoscalers": [autoscaler(namespace, app) for namespace, app in deployments[::2]],
+        "cronjobs": [],
     }
     return Cluster(objects, [top_rows(pods, sample) for sample in range(SampleWindow(DEFAULT_SAMPLE_MINUTES).samples)])

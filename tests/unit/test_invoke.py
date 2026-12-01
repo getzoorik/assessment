@@ -275,13 +275,13 @@ class ScriptTest(InvokeTestCase):
         self.assertEqual(read, self.direct(SMALL, SHORT_WINDOW))
         self.assertEqual(read, expected(SMALL))
         sample = "kubectl top pods -A --containers --no-headers --request-timeout=60s"
-        lists = [(kind, "") for kind in (*KINDS, *OPTIONAL_KINDS) if kind is not AUTOSCALERS]
-        lists.append((AUTOSCALERS, " --show-managed-fields"))
+        more = {AUTOSCALERS.name: " --show-managed-fields"}
         self.assertEqual(
             calls,
             [
-                f"kubectl get {kind.versioned} -A -o json --chunk-size=500 --request-timeout=60s{option}"
-                for kind, option in lists
+                f"kubectl get {kind.versioned} -A -o json --chunk-size=500 --request-timeout=60s"
+                + more.get(kind.name, "")
+                for kind in (*KINDS, *OPTIONAL_KINDS)
             ]
             + ["date -u +%Y-%m-%dT%H:%M:%SZ", sample, "sleep 30", sample, "sleep 30", sample],
         )
@@ -304,6 +304,7 @@ class ScriptTest(InvokeTestCase):
                 "csinodes.v1.storage.k8s.io",
                 "limitranges",
                 "horizontalpodautoscalers.v2.autoscaling",
+                "cronjobs.v1.batch",
             ],
         )
 

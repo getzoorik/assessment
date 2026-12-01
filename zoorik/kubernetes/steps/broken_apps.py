@@ -24,9 +24,10 @@ from zoorik.kubernetes.shares import Freed
 from zoorik.kubernetes.steps import Pipeline, Step, without
 from zoorik.savings import Kind
 
-ROW = "broken pods"
-ASSUMPTION = "the broken apps aren't needed"
-TODO = "Delete each broken app or scale it to 0."
+# The row that the scheduled jobs count in too, what it rests on, and what the customer does for it.
+ROW = "Broken pods, and jobs for the hours they run"
+ASSUMPTION = "the broken apps aren't needed, and each scheduled job takes as long as its longest kept run and an hour"
+TODO = "Delete each broken app or scale it to 0, and run each scheduled job in a pool that scales to 0 between runs."
 
 # Why a container waits that crashed and is started again later and later.
 CRASHING = "CrashLoopBackOff"

@@ -14,6 +14,7 @@ from tests.replay.kubernetes import (
     MACHINE_PRICES,
     REFUSED_AWS,
     REFUSED_AZURE,
+    REFUSED_CRON_JOBS,
     REFUSED_VOLUMES,
     SCENARIOS,
     VM_TYPES,
@@ -22,6 +23,7 @@ from tests.replay.kubernetes import (
     aks_node,
     azure_scenario,
     d4s_reads,
+    own_steps,
     quiet_hours,
     with_disks,
 )
@@ -34,7 +36,7 @@ from zoorik.cloud.cli import Host
 from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
-from zoorik.kubectl.objects import VOLUMES
+from zoorik.kubectl.objects import CRON_JOBS, VOLUMES
 from zoorik.kubernetes.assessment import (
     ClusterCloud,
     KubernetesAssessment,
@@ -57,6 +59,7 @@ BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 FEWER = "Fewer copies at quiet times"
 GP3 = "Machine disks on gp3"
 ACCESS_DENIED = f"access denied (it needs cluster-wide read access; {DOCS})"
+NO_CRON_JOBS = f"cannot list cronjobs.batch: {ACCESS_DENIED}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -279,12 +282,21 @@ class QuietHoursTest(unittest.TestCase):
 class OwnStepsTest(unittest.TestCase):
     """What the customer saves with steps of their own, on a cluster read with kubectl."""
 
-    def test_the_customers_steps_take_the_cluster_from_1260_to_928(self) -> None:
-        """Without old's two pods: 98 for two machines on spot, and 5 x 166 for the others. It asked 2 x 2970m."""
+    def test_the_customers_steps_take_the_cluster_from_1260_to_928_to_776(self) -> None:
+        """Without old's two pods: 98 for two machines on spot, and 5 x 166 for the others. Then report's is $14."""
         cluster = only_cluster("aks-own-steps")
         self.assertEqual((cluster.today, cluster.after), (1660, 1260))
         rows = [(row.row, [(item.name, item.change, item.dollars) for item in row.items]) for row in cluster.manual]
-        self.assertEqual(rows, [("broken pods", [("old", "2 pods in CrashLoopBackOff", 332)])])
+        old, report = ("old", "2 pods in CrashLoopBackOff", 332), ("report", "14 of 168 hours a week", 152)
+        self.assertEqual(rows, [("Broken pods, and jobs for the hours they run", [old, report])])
+
+    def test_unread_cron_jobs_leave_the_scheduled_jobs_as_they_are_and_say_why(self) -> None:
+        """Old's 332 stays, and the row has the reason. A cluster with no scheduled job's pods has none."""
+        for cluster, reasons in ((own_steps(), (f"scheduled jobs: {NO_CRON_JOBS}",)), (quiet_hours(), ())):
+            with self.subTest(reasons):
+                calls = d4s_reads("cluster-one", cluster, (CRON_JOBS, REFUSED_CRON_JOBS))
+                row = run(azure_scenario("own", calls, D4S_PRICES)).result.manual[0]
+                self.assertEqual((row.month, row.unread), (332 if reasons else 0, reasons))
 
 
 class PartOneTest(unittest.TestCase):

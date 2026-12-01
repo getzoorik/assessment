@@ -1,10 +1,10 @@
 """Step 10, spot: 20% of the cluster's machines, rounded up, run on spot all month: the ones where it saves the most.
 
 A machine saves the difference of its two prices in the hours it runs; its disk and its fee stay. All of the cluster's
-machines count, and those on spot today are among the 20%. Another machine takes the place of one that moves, so one
-with a pod that couldn't go there isn't chosen, nor is a closed one, one with no spot price below its own, or the last
-regular machine of an AKS cluster's System pools, at quiet times too. An app that has to spread, join or keep apart by
-how machines are bought keeps them all as they are.
+machines count but those that a scheduled job has to itself, and those on spot today are among the 20%. Another machine
+takes the place of one that moves, so one with a pod that couldn't go there isn't chosen, nor is a closed one, one with
+no spot price below its own, or the last regular machine of an AKS cluster's System pools, at quiet times too. An app
+that has to spread, join or keep apart by how machines are bought keeps them all as they are.
 """
 
 from dataclasses import replace
@@ -14,7 +14,7 @@ from zoorik.cloud.keys import SPOT_LABELS
 from zoorik.kubectl.objects import DO_NOT_SCHEDULE
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.collect import NO_CONTROLLER
-from zoorik.kubernetes.model import ClusterState, Machine, Pod
+from zoorik.kubernetes.model import JOBS_POOL, ClusterState, Machine, Pod
 from zoorik.kubernetes.placement import HOSTNAME, Board, node_selected, term_of
 from zoorik.kubernetes.steps import DIRECT, everywhere
 from zoorik.pricing.machines import Capacity
@@ -65,7 +65,8 @@ def unpriced(state: ClusterState) -> FrozenSet[str]:
 def chosen(state: ClusterState, worth: Mapping[str, float]) -> FrozenSet[str]:
     """Name the machines to move to spot: those of worth that are worth the most, until 20% of all run on it."""
     spot = {machine.name for machine in state.machines if machine.capacity is Capacity.SPOT}
-    wanted = -(-len(state.machines) // SPOT_PART) - len(spot)
+    count = sum(1 for machine in state.machines if machine.pool != JOBS_POOL)
+    wanted = -(-count // SPOT_PART) - len(spot)
     held = kept(state)
     systems = [
         {machine.name for machine in phase.machines if machine.system and machine.name not in spot}

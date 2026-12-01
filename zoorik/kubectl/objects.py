@@ -59,6 +59,9 @@ WRITTEN_MINIMUM = "f:minReplicas"
 DEFAULT_MINIMUM = 1
 # The policy of an autoscaler told never to scale down.
 DISABLED = "Disabled"
+# The conditions of a Job that has ended, and what says that one holds.
+ENDED = ("Complete", "Failed")
+HOLDS = "True"
 
 
 @dataclass(frozen=True)
@@ -196,7 +199,7 @@ AFFINITY_TERM = Fields(
 STATUSES = Each(Fields({"restartCount": WHOLE, "state": Fields({"waiting": Fields({"reason": WHOLE})})}))
 NODE = Fields(
     {
-        "metadata": Fields({"name": WHOLE, "labels": WHOLE}),
+        "metadata": Fields({"name": WHOLE, "labels": WHOLE, "creationTimestamp": WHOLE}),
         "spec": Fields({"providerID": WHOLE, "taints": Each(Fields({"key": WHOLE, "value": WHOLE, "effect": WHOLE}))}),
         "status": Fields({"capacity": WHOLE, "allocatable": WHOLE, "nodeInfo": Fields({"kubeletVersion": WHOLE})}),
     }
@@ -239,7 +242,25 @@ POD = Fields(
         ),
     }
 )
-OWNED = Fields({"metadata": Fields({"name": WHOLE, "namespace": WHOLE, "ownerReferences": OWNERS})})
+OWNED_METADATA = Fields({"name": WHOLE, "namespace": WHOLE, "ownerReferences": OWNERS})
+OWNED = Fields({"metadata": OWNED_METADATA})
+JOB = Fields(
+    {
+        "metadata": OWNED_METADATA,
+        "status": Fields(
+            {
+                "startTime": WHOLE,
+                "conditions": Each(Fields({"type": WHOLE, "status": WHOLE, "lastTransitionTime": WHOLE})),
+            }
+        ),
+    }
+)
+CRON_JOB = Fields(
+    {
+        "metadata": Fields({"name": WHOLE, "namespace": WHOLE}),
+        "spec": Fields({"schedule": WHOLE, "suspend": WHOLE}),
+    }
+)
 CLAIM = Fields({"metadata": Fields({"name": WHOLE, "namespace": WHOLE}), "spec": Fields({"volumeName": WHOLE})})
 VOLUME = Fields(
     {
@@ -312,7 +333,7 @@ REPLICASETS = Kind(
     OWNED,
     NonEmpty(("metadata", "ownerReferences")),
 )
-JOBS = Kind("jobs", "jobs.batch", "/apis/batch/v1/jobs", "Job", OWNED, NonEmpty(("metadata", "ownerReferences")))
+JOBS = Kind("jobs", "jobs.batch", "/apis/batch/v1/jobs", "Job", JOB, NonEmpty(("metadata", "ownerReferences")))
 CLAIMS = Kind(
     "persistentvolumeclaims",
     "persistentvolumeclaims",
@@ -333,8 +354,9 @@ AUTOSCALERS = Kind(
     AUTOSCALER,
     option="--show-managed-fields",
 )
+CRON_JOBS = Kind("cronjobs", "cronjobs.batch", "/apis/batch/v1/cronjobs", "CronJob", CRON_JOB)
 # A cluster where one of these can't be read is read without it, and only what needs it is left out of the saving.
-OPTIONAL_KINDS = (CLAIMS, VOLUMES, CSI_NODES, LIMIT_RANGES, AUTOSCALERS)
+OPTIONAL_KINDS = (CLAIMS, VOLUMES, CSI_NODES, LIMIT_RANGES, AUTOSCALERS, CRON_JOBS)
 
 
 # ---------------------------------------------------------------- keeping the allowed fields
@@ -467,7 +489,7 @@ class Taint:
 
 @dataclass(frozen=True)
 class Node:
-    """A node: its labels and taints, and its capacity and allocatable in scheduler units."""
+    """A node: its labels and taints, its capacity and allocatable in scheduler units, and when it was made."""
 
     name: str
     labels: Mapping[str, str]
@@ -477,6 +499,8 @@ class Node:
     capacity: Mapping[str, int]
     allocatable: Mapping[str, int]
     kubelet_version: Optional[str]
+    # In UTC.
+    created: Optional[datetime] = None
 
 
 @dataclass(frozen=True)
@@ -637,6 +661,28 @@ class Owned:
 
 
 @dataclass(frozen=True)
+class CronJob:
+    """A CronJob: when it runs, unless it is suspended."""
+
+    namespace: str
+    name: str
+    schedule: str
+    suspended: bool
+
+
+@dataclass(frozen=True)
+class Run:
+    """A Job that a CronJob made: when it started and when it ended, in UTC."""
+
+    namespace: str
+    # The CronJob's.
+    name: str
+    started: datetime
+    # None for one that hasn't ended.
+    ended: Optional[datetime]
+
+
+@dataclass(frozen=True)
 class PersistentVolumeClaim:
     """A claim and the volume bound to it."""
 
@@ -776,6 +822,7 @@ def read_node(record: Record) -> Node:
         capacity=_resources(status, "capacity"),
         allocatable=_resources(status, "allocatable"),
         kubelet_version=version,
+        created=utc_time(_text(metadata, "creationTimestamp")),
     )
 
 
@@ -929,6 +976,27 @@ def read_owned(record: Record, kind: str) -> Owned:
     return Owned(
         kind, metadata.text("namespace"), metadata.text("name"), OwnerRef(owner.text("kind"), owner.text("name"))
     )
+
+
+def read_run(record: Record) -> Optional[Run]:
+    """Read one Job as a CronJob's run; None for one that another controller made, or that hasn't started."""
+    metadata, status = record.record("metadata"), record.optional_record("status")
+    owner, started = metadata.records("ownerReferences")[0], utc_time(_text(status, "startTime"))
+    if owner.text("kind") != CRON_JOBS.item_kind or started is None:
+        return None
+    ends = (
+        utc_time(_text(each, "lastTransitionTime"))
+        for each in _records(status, "conditions")
+        if each.text("type") in ENDED and each.text("status") == HOLDS
+    )
+    return Run(metadata.text("namespace"), owner.text("name"), started, next(ends, None))
+
+
+def read_cron_job(record: Record) -> CronJob:
+    """Read one CronJob."""
+    metadata, spec = record.record("metadata"), record.record("spec")
+    suspended = bool(spec.optional_flag("suspend"))
+    return CronJob(metadata.text("namespace"), metadata.text("name"), spec.text("schedule"), suspended)
 
 
 def read_claim(record: Record) -> PersistentVolumeClaim:

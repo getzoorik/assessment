@@ -62,9 +62,9 @@ zoorik/
                    packing.py, catalogue.py (the machine types a region offers), allocatable.py (what a type a pool
                    doesn't run gives its pods), kubelet.py (what each platform documents that its nodes keep),
                    extras.py, azure_extras.py and aws_extras.py (what a machine costs besides its price),
-                   autoscalers.py (who sets an autoscaler's minimum), shares.py, manual.py (what the customer can save
-                   with steps of their own), model.py, assessment.py and steps/ (the saving steps, in order, and
-                   part_search.py, the search for the cheapest mix of machine types)
+                   autoscalers.py (who sets an autoscaler's minimum), schedule.py (how often a CronJob runs), shares.py,
+                   manual.py (what the customer can save with steps of their own), model.py, assessment.py and steps/
+                   (the saving steps, in order, and part_search.py, the search for the cheapest mix of machine types)
   disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
                    inside a VM), pools.py, model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
