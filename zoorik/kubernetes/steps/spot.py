@@ -15,7 +15,7 @@ from zoorik.kubectl.objects import DO_NOT_SCHEDULE
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.collect import NO_CONTROLLER
 from zoorik.kubernetes.model import ClusterState, Machine, Pod
-from zoorik.kubernetes.placement import HOSTNAME, Board, node_selected, term_of
+from zoorik.kubernetes.placement import Board, name_labels, node_selected, term_of, volumes_reach
 from zoorik.kubernetes.steps import DIRECT, everywhere
 from zoorik.pricing.machines import Capacity
 
@@ -23,8 +23,6 @@ ROW = "spot"
 ASSUMPTION = "20% of the machines, rounded up, run on spot: the ones where it saves the most"
 # One machine in so many runs on spot.
 SPOT_PART = 5
-# What a pod's node selection finds on the spot machine in its machine's place, besides its name, which it can't know.
-SPOT_MACHINE = {**SPOT_LABELS, HOSTNAME: ""}
 
 
 class Spot:
@@ -85,10 +83,20 @@ def kept(state: ClusterState) -> FrozenSet[str]:
         pods = [pod for pod in phase.pods if not pod.overhead]
         if any(goes_by_capacity(pod.source) for pod in pods):
             return frozenset(machine.name for machine in state.machines)
-        labels = {machine.name: {**machine.labels, **SPOT_MACHINE} for machine in phase.machines}
-        names.update(pod.node for pod in pods if stuck(pod) or not node_selected(pod.source, labels[pod.node], ""))
+        labels = {machine.name: in_its_place(machine) for machine in phase.machines}
+        names.update(pod.node for pod in pods if stuck(pod) or not follows(pod, labels[pod.node]))
         names.update(pod.node for pod in alone(pods, {machine.name: machine for machine in phase.machines}))
     return frozenset(names)
+
+
+def in_its_place(machine: Machine) -> Dict[str, str]:
+    """Give the labels a pod finds on the spot machine in a machine's place: its own, but the name can't be known."""
+    return {**machine.labels, **SPOT_LABELS, **{key: "" for key in name_labels(machine)}}
+
+
+def follows(pod: Pod, labels: Mapping[str, str]) -> bool:
+    """Tell whether a pod's node selection and its volumes allow the spot machine in its machine's place, by labels."""
+    return node_selected(pod.source, labels, "") and volumes_reach(pod.volumes, labels, "")
 
 
 def alone(pods: Sequence[Pod], machines: Mapping[str, Machine]) -> Sequence[Pod]:

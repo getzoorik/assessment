@@ -144,6 +144,12 @@ def gpu_label(key: str) -> bool:
     return key.startswith(GPU_LABELS)
 
 
+def name_labels(machine: Machine) -> FrozenSet[str]:
+    """Name the labels that hold a machine's name, such as a local volume driver's: another machine has its own."""
+    names = (machine.name, machine.labels.get(HOSTNAME))
+    return frozenset(key for key, value in machine.labels.items() if value in names)
+
+
 # ---------------------------------------------------------------- selectors
 
 

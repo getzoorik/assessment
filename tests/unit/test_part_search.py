@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any, Dict, FrozenSet, List, Mapping, Sequence, Tuple
 from unittest import mock
 
-from tests.unit.fleet import APPS, GIB, TYPE, api_pod, disk, machine, placed, pool, state, taint
+from tests.unit.fleet import APPS, GIB, TYPE, api_pod, disk, local_volume, machine, placed, pool, state, taint
 from zoorik.kubectl.objects import (
     AffinityTerm,
     Container,
@@ -480,6 +480,27 @@ class UnsureLabelTest(unittest.TestCase):
                 ),
             ),
         )
+
+    def test_a_label_that_holds_a_machines_name_is_not_another_machines(self) -> None:
+        """Each machine is the only one of its zone, and a local volume driver's label holds its name.
+
+        p0 stays with its volume on m0, at $219, and p1 goes to a new machine in zone 1: 219 + 146 = $365. Two new
+        ones, at 2 x 146 = $292, hold the pods once p0 has no volume.
+        """
+        key = "topology.example.test/node"
+        names = {"m0": "zone-1", "m1": "zone-2"}
+        machines = [
+            machine(name, zone, labels={key: name}, hourly=0.3, machine_type=TYPE_B) for name, zone in names.items()
+        ]
+        pods = one_each(2)
+        pods[0] = replace(pods[0], volumes=(replace(local_volume("data", "m0", key), driver=None),))
+        in_zone_1 = offer(TYPE_A, 0.2, 4)
+        self.assertEqual(month(moved_to(state([pool()], machines, pods), in_zone_1)), 365)
+        pods[0] = replace(pods[0], volumes=())
+        self.assertEqual(month(moved_to(state([pool()], machines, pods), in_zone_1)), 292)
+        [zone] = zones_of(machines[:1], frozenset())
+        self.assertNotIn(key, zone.labels)
+        self.assertEqual(zone.unsure, frozenset({key}))
 
 
 class ZoneTest(unittest.TestCase):

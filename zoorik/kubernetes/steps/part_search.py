@@ -35,6 +35,7 @@ from zoorik.kubernetes.placement import (
     empty_room,
     gpu_label,
     host_ports,
+    name_labels,
     overheads,
     resources_fit,
     type_label,
@@ -162,8 +163,8 @@ def zones_of(machines: Sequence[Machine], reads: FrozenSet[str]) -> Tuple[Zone, 
     """Give a part's zones, each with the labels of a new machine there, for pods that read the labels reads.
 
     A new machine has what the part's machines there all carry, less their names and their types' labels. It may have or
-    not what only some of them carry, a pool's name that only some machines of the part carry, and the labels of its
-    type that pods read, but those that tell of a GPU, which it has not.
+    not what only some of them carry, a pool's name that only some machines of the part carry, a label that holds a
+    machine's name, and the labels of its type that pods read, but those that tell of a GPU, which it has not.
     """
     carried = {key for machine in machines for key in machine.labels}
     pools = POOL_LABELS.intersection(carried - shared_labels(machines).keys())
@@ -173,7 +174,8 @@ def zones_of(machines: Sequence[Machine], reads: FrozenSet[str]) -> Tuple[Zone, 
         here = [machine for machine in machines if machine.zone == name]
         shared = shared_labels(here)
         apart = {key for machine in here for key in machine.labels} - shared.keys()
-        unsure = frozenset({*apart, *pools, *types} - NAME_LABELS)
+        named = {key for machine in here for key in name_labels(machine)}
+        unsure = frozenset({*apart, *pools, *types, *named} - NAME_LABELS)
         own = {key for key in shared if key in NAME_LABELS or type_label(key)}
         labels = {key: value for key, value in shared.items() if key not in unsure and key not in own}
         found.append(Zone(name, labels, unsure))
