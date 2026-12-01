@@ -71,6 +71,8 @@ INVENTORY_PROGRESS = {AZURE: "VM size lists", AWS: "regions"}
 MICROSOFT = re.compile(r"^Microsoft[.]")
 # The mount the VM runs from, which can't move to a pool.
 ROOT = "/"
+# Where a kubelet, whatever its root folder, mounts pods' volumes: each is on the one disk that its claim is bound to.
+POD_VOLUME = re.compile(r"/kubelet/(pods|plugins)/")
 
 # Mounts on the VM's data disks, each with the LUNs of the disks under it.
 Mounts = Dict[str, List[int]]
@@ -515,6 +517,8 @@ def priced_disks(
     if ROOT in group:
         return f"{ROOT} stays on its disks"
     for mount in group:
+        if POD_VOLUME.search(mount):
+            return f"{mount} stays on its disks: it is a Kubernetes volume"
         # A mount whose used space isn't reported can't be sized.
         if mount not in guest.mounts:
             return f"used space on {mount} not reported"

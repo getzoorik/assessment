@@ -40,6 +40,7 @@ from zoorik.disks.model import (
     Inventory,
     NotAssessed,
     Price,
+    Saving,
     ScopeRead,
     Unread,
     Vm,
@@ -359,6 +360,37 @@ class AssessTest(unittest.TestCase):
         if saving is None:
             raise AssertionError("the pool takes /a")
         self.assertEqual((result.left, saving.monthly, saving.staying_cost), (("/ stays on its disks",), 116.0, 70.0))
+
+    def test_a_kubernetes_volume_stays_on_its_disk(self) -> None:
+        """Its claim has that disk: the pool takes /a alone, 500 - 384 = 116. Other data of a kubelet is no volume.
+
+        /var/lib/kubelet and /a hold 200 GiB, 240 with 20% of growth: three 128 GiB members, 570 - 384 = 186.
+        """
+        csi = "plugins/kubernetes.io/csi/ebs.csi.aws.com/0a1b/globalmount"
+        pod = "pods/0a1b-2c3d/volumes/kubernetes.io~csi/pvc-1/mount"
+        for mount in (
+            f"/var/lib/kubelet/{csi}",
+            f"/var/lib/kubelet/{pod}",
+            f"/var/lib/k0s/kubelet/{csi}",
+        ):
+            with self.subTest(mount):
+                saving, left = self._beside_a(mount)
+                kept = (f"{mount} stays on its disks: it is a Kubernetes volume",)
+                self.assertEqual((saving.monthly, saving.staying_cost, left), (116.0, 70.0, kept))
+        for mount in ("/var/lib/kubelet", "/srv/kubelet/pods", "/data/pods/a"):
+            with self.subTest(mount):
+                saving, left = self._beside_a(mount)
+                self.assertEqual((saving.monthly, saving.staying_cost, left), (186.0, 0.0, ()))
+
+    def _beside_a(self, mount: str) -> Tuple[Saving, Tuple[str, ...]]:
+        """Give the saving of a VM with /a on a disk of $500 and a mount on one of $70, and why a mount stays."""
+        machine = vm("vm-one", attached(0, disk("data-one")), attached(1, disk("data-two")))
+        found = guest({0: ("/a",), 1: (mount,)}, {"/a": 100, mount: 100})
+        activity = {"data-one": busy(100), "data-two": busy(100)}
+        result = self.assess(machine, found, {"data-one": 500.0, "data-two": 70.0}, activity)
+        if result.saving is None:
+            raise AssertionError("the pool takes /a")
+        return result.saving, result.left
 
     def test_a_vm_whose_every_group_stays_says_why_for_each(self) -> None:
         """/a's use isn't reported and /b's disk has no price: no pool, and both are named."""
