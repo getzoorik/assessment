@@ -60,7 +60,8 @@ DEFAULT_MINIMUM = 1
 # The policy of an autoscaler told never to scale down.
 DISABLED = "Disabled"
 # The conditions of a Job that has ended, and what says that one holds.
-ENDED = ("Complete", "Failed")
+COMPLETE = "Complete"
+ENDED = (COMPLETE, "Failed")
 HOLDS = "True"
 # Fargate writes the size it gave a pod in this annotation.
 PROVISIONED = "CapacityProvisioned"
@@ -702,6 +703,8 @@ class Run:
     started: datetime
     # None for one that hasn't ended.
     ended: Optional[datetime]
+    # It did all its work, which one that failed or hasn't ended didn't.
+    completed: bool
 
 
 @dataclass(frozen=True)
@@ -1006,12 +1009,13 @@ def read_run(record: Record) -> Optional[Run]:
     owner, started = metadata.records("ownerReferences")[0], utc_time(_text(status, "startTime"))
     if owner.text("kind") != CRON_JOBS.item_kind or started is None:
         return None
-    ends = (
-        utc_time(_text(each, "lastTransitionTime"))
+    ends = {
+        each.text("type"): utc_time(_text(each, "lastTransitionTime"))
         for each in _records(status, "conditions")
         if each.text("type") in ENDED and each.text("status") == HOLDS
-    )
-    return Run(metadata.text("namespace"), owner.text("name"), started, next(ends, None))
+    }
+    ended, completed = next(iter(ends.values()), None), ends.get(COMPLETE) is not None
+    return Run(metadata.text("namespace"), owner.text("name"), started, ended, completed)
 
 
 def read_cron_job(record: Record) -> CronJob:

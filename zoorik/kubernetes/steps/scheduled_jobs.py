@@ -57,12 +57,15 @@ def stood(pod: ApiPod, node: Optional[Node]) -> bool:
 def running(job: CronJob, runs: Sequence[Run], read_at: datetime) -> Optional[timedelta]:
     """Give how long a CronJob's machines run in a week; None when its schedule or its runs don't tell.
 
-    A run that hasn't ended is as long as it has run, and tells only beside one that has.
+    A run that failed may have ended early, and how long one takes that hasn't ended isn't known. So some run has to
+    have completed, and none that goes on may have gone on for longer than the longest that ended.
     """
     often = None if job.suspended else runs_a_week(job.schedule)
-    if often is None or all(run.ended is None for run in runs):
+    took = [run.ended - run.started for run in runs if run.ended is not None]
+    going = [read_at - run.started for run in runs if run.ended is None]
+    if often is None or not any(run.completed for run in runs) or any(each > max(took) for each in going):
         return None
-    return often * (max((run.ended or read_at) - run.started for run in runs) + HOUR)
+    return often * (max(took) + HOUR)
 
 
 def job_hours(snapshot: Snapshot) -> Dict[Workload, timedelta]:
