@@ -28,14 +28,17 @@ from zoorik.account.assessment import (
     azure_account,
 )
 from zoorik.account.aws_billing import AwsBills
+from zoorik.account.aws_unused import AwsUnused
 from zoorik.account.azure_billing import AzureBills
+from zoorik.account.azure_unused import AzureUnused
 from zoorik.account.billing import BillReader, Bills, bill_days, read_bills, with_discounts
+from zoorik.account.unused import Found, unused_resources
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope, OtherDirectory
-from zoorik.cloud.cli import Host
+from zoorik.cloud.cli import Host, Window
 from zoorik.cloud.shell import CloudShell, cloud_shell
 from zoorik.cloud.started import StartedCommands
-from zoorik.console import Console, Progress
+from zoorik.console import Console, ConsolePart
 from zoorik.disks.assessment import SCOPE_WORDS, DiskCloud, DisksAssessment, aws_disks, azure_disks
 from zoorik.disks.model import DisksResult
 from zoorik.errors import AssessmentError, ReportNotWritable, ToolNotInstalled
@@ -52,7 +55,6 @@ from zoorik.kubernetes.assessment import (
     part_one,
 )
 from zoorik.kubernetes.aws_balancers import AwsBalancers
-from zoorik.kubernetes.balancers import Shared
 from zoorik.kubernetes.discovery import Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult, LineResult
 from zoorik.kubernetes.steps.gp3_disks import ROW as GP3_ROW
@@ -64,8 +66,9 @@ from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.balancer_prices import BalancerPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.http import UrllibHttpClient
-from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
+from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices, Capacity, System
 from zoorik.pricing.price_list import PriceList
+from zoorik.pricing.unused_prices import AwsUnusedPrices, AzureUnusedPrices
 from zoorik.report.closing import CloudUnread
 from zoorik.report.document import Run, report
 from zoorik.report.figures import titled
@@ -78,6 +81,8 @@ from zoorik.system.runtime import Runtime, real_runtime
 KUBERNETES = "Kubernetes"
 DISKS = "Disks"
 ACCOUNT = "Account"
+# What the account's part reads, on the status line.
+BALANCERS, UNUSED = "load balancers", "resource lists"
 # A run a signal stops exits with 128 plus the signal's number, as a shell reports it: Ctrl-C gives 130.
 SIGNAL_EXIT = 128
 # How often the main thread wakes while it waits, so a stop signal's handler runs at once on every system.
@@ -113,7 +118,8 @@ STEPS = (
     "  - machines that never joined their cluster, and clusters with no apps\n"
     "  - disks attached to nothing, and cheaper types for the others\n"
     "  - stopped VMs that are still billed\n"
-    "  - cheaper VM types, and ARM ones"
+    "  - cheaper VM types, and ARM ones\n"
+    "  - unused resources, such as public IPs and load balancers"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78
@@ -204,15 +210,26 @@ class Clouds:
 
 
 @dataclass(frozen=True)
+class Resources:
+    """What a cloud charges for beside machines and disks: the load balancers that clusters can share, and the rest."""
+
+    shared: Tuple[Saving, ...]
+    unused: Found
+
+
+# Reads a cloud's resources, with the clusters whose Ingresses may share a load balancer and the metric window.
+ResourceReader = Callable[[Sequence[Place], Window, ConsolePart], Resources]
+
+
+@dataclass(frozen=True)
 class CloudParts:
-    """One cloud as each part of the run reads it, and what reads its bills and its clusters' load balancers."""
+    """One cloud as each part of the run reads it, and what reads its bills and its other resources."""
 
     clusters: ClusterCloud
     disks: DiskCloud
     account: AccountCloud
     bills: BillReader
-    # None where Ingresses share a load balancer by themselves.
-    balancers: Tuple[AwsBalancers, ...]
+    resources: ResourceReader
 
 
 @dataclass(frozen=True)
@@ -370,25 +387,37 @@ def azure_parts(cli: AzureCli, scope: AzureScope, readers: Readers, runtime: Run
     """Make the parts of the subscriptions of scope, which keep each price list and each metric they read."""
     machines, disks = AzureMachinePrices(runtime.http), AzureDiskPrices(runtime.http)
     prices, use = PriceLists(machines, disks, AzureFees(runtime.http)), AzureUse(cli, scope)
+    hourly = partial(machines.hourly, capacity=Capacity.REGULAR, system=System.LINUX)
+    subscriptions = tuple(subscription.id for subscription in scope.subscriptions)
+    unused = AzureUnused(cli, AzureUnusedPrices(runtime.http, hourly), subscriptions)
     return CloudParts(
         clusters=azure_clusters(cli, scope, prices, readers, runtime.clock),
         disks=azure_disks(cli, scope, disks, use),
         account=azure_account(cli, scope, disks, machines, use),
         bills=AzureBills(cli, machines, disks),
-        balancers=(),
+        # An AKS cluster's Ingresses share a load balancer by themselves.
+        resources=lambda _clusters, _window, part: Resources((), unused.read(part.progress(UNUSED))),
     )
 
 
 def aws_parts(cli: AwsCli, scope: AwsScope, readers: Readers, runtime: Runtime) -> CloudParts:
     """Make the parts of the account of scope, which keep each price list and each metric they read."""
     machines, disks, clock = AwsMachinePrices(cli, runtime.clock), AwsEbsPrices(cli), runtime.clock
-    prices, use = PriceLists(machines, disks, AwsFees(cli)), AwsUse(cli)
+    prices, use, listed = PriceLists(machines, disks, AwsFees(cli)), AwsUse(cli), PriceList(cli)
+    balancers = AwsBalancers(cli, BalancerPrices(listed), clock.now())
+
+    def resources(with_apps: Sequence[Place], window: Window, part: ConsolePart) -> Resources:
+        """Read the load balancers first: those that are to be shared are not unused."""
+        shared = balancers.shared(with_apps, part.progress(BALANCERS))
+        unused = AwsUnused(cli, AwsUnusedPrices(listed), scope, window, shared.taken)
+        return Resources(shared.savings, unused.read(part.progress(UNUSED)))
+
     return CloudParts(
         clusters=aws_clusters(cli, scope, prices, readers, clock),
         disks=aws_disks(cli, scope, disks, use, clock),
         account=aws_account(cli, scope, disks, machines, use),
         bills=AwsBills(cli, machines, disks),
-        balancers=(AwsBalancers(cli, BalancerPrices(PriceList(cli)), clock.now()),),
+        resources=resources,
     )
 
 
@@ -415,13 +444,13 @@ def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runti
     nodes = cluster_machines(clusters, pools, estate)
     pools, estate = pools.without(nodes), estate.without(nodes)
     readers = {cloud.account.key: cloud.bills for cloud in clouds}
-    rows, bills, shared = side_by_side(
+    rows, bills, resources = side_by_side(
         lambda: account.count(estate, pools.taken, pools.pooled_vms),
         lambda: read_bills(readers, *billed(clusters, pools, estate), bill_days(clock.now())),
-        lambda: shared_balancers(clouds, clusters, part.progress("load balancers")),
+        lambda: read_resources(clouds, clusters, estate.window, part),
     )
     commitment = account.commitment(estate, (*clusters.all_day, *rows.all_day), bills)
-    return Results(clusters, pools, manual_rows(clusters, shared, rows, commitment), bills)
+    return Results(clusters, pools, manual_rows(clusters, rows, commitment, resources), bills)
 
 
 def cluster_machines(clusters: KubernetesResult, pools: DisksResult, estate: AccountRead) -> FrozenSet[str]:
@@ -438,14 +467,12 @@ def billed(clusters: KubernetesResult, pools: DisksResult, estate: AccountRead) 
     return [*clusters.places, *vms, *machines], [*clusters.places, *vms, *disks]
 
 
-def shared_balancers(clouds: Sequence[CloudParts], clusters: KubernetesResult, progress: Progress) -> List[Shared]:
-    """Count the load balancers that the Ingresses of each cluster with apps can share."""
-    found = [
-        (reader, [place for place in clusters.with_apps if place.cloud == cloud.account.key])
-        for cloud in clouds
-        for reader in cloud.balancers
-    ]
-    return [reader.shared(places, progress) for reader, places in found]
+def read_resources(
+    clouds: Sequence[CloudParts], clusters: KubernetesResult, window: Window, part: ConsolePart
+) -> Tuple[Resources, ...]:
+    """Read every cloud's load balancers and unused resources, side by side; a load balancer counts in one of them."""
+    places = [[place for place in clusters.with_apps if place.cloud == cloud.account.key] for cloud in clouds]
+    return side_by_side(*(partial(cloud.resources, each, window, part) for cloud, each in zip(clouds, places)))
 
 
 @overload
@@ -456,6 +483,10 @@ def side_by_side(first: Callable[[], First], second: Callable[[], Second], /) ->
 def side_by_side(
     first: Callable[[], First], second: Callable[[], Second], third: Callable[[], Third], /
 ) -> Tuple[First, Second, Third]: ...
+
+
+@overload
+def side_by_side(*calls: Callable[[], First]) -> Tuple[First, ...]: ...
 
 
 def side_by_side(*calls: Callable[[], Any]) -> Tuple[Any, ...]:
@@ -480,17 +511,18 @@ def side_by_side(*calls: Callable[[], Any]) -> Tuple[Any, ...]:
 
 
 def manual_rows(
-    kubernetes: KubernetesResult, shared: Sequence[Shared], account: AccountRows, commitment: Saving
+    kubernetes: KubernetesResult, account: AccountRows, commitment: Saving, resources: Sequence[Resources]
 ) -> Tuple[Saving, ...]:
     """Give what the customer can save with steps of their own, row by row, in the order the report gives them."""
     return (
         account.scheduled,
         commitment,
         *kubernetes.fees,
-        *(row for each in shared for row in each.savings),
+        *(row for each in resources for row in each.shared),
         *kubernetes.unused,
         *account.disks,
         *account.machines,
+        unused_resources(each.unused for each in resources),
     )
 
 

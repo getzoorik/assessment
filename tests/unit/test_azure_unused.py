@@ -7,7 +7,7 @@ from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, az, failing
 from zoorik.account.azure_unused import AzureUnused
 from zoorik.account.unused import Found
-from zoorik.cloud.azure import GRAPH_URL, MANAGED_GROUPS_QUERY, RESOURCES_QUERY, AzureCli
+from zoorik.cloud.azure import GRAPH_URL, MANAGED_GROUPS_QUERY, RESOURCES_QUERY, SUBSCRIPTIONS_QUERY, AzureCli
 from zoorik.cloud.keys import AZURE
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import PriceNotFound
@@ -224,11 +224,15 @@ def cards(pools: str, pool: str) -> List[Row]:
     return [{"properties": {}}, {"properties": {"ipConfigurations": addresses}}]
 
 
-def graph(query: str, data: Sequence[Row]) -> Tuple[List[str], object]:
-    """Give a Resource Graph call over sub-1, and the answer that holds data."""
+def graph(query: str, data: Sequence[Row], subscriptions: Sequence[str] = ("sub-1",)) -> Tuple[List[str], object]:
+    """Give a Resource Graph call over subscriptions, and the answer that holds data."""
     options = {"$top": 1000, "resultFormat": "objectArray"}
-    body = json.dumps({"subscriptions": ["sub-1"], "query": query, "options": options})
+    body = json.dumps({"subscriptions": list(subscriptions), "query": query, "options": options})
     return az("rest", "--method", "post", "--url", GRAPH_URL, "--body", body), {"data": list(data)}
+
+
+# Resource Graph can read sub-1, of sub-1 alone.
+READABLE = answer(*graph(SUBSCRIPTIONS_QUERY, [{"subscriptionId": "sub-1"}]))
 
 
 def still(done: int, total: int) -> None:
@@ -244,8 +248,8 @@ class AzureUnusedTest(CloudTestCase):
     def found(self, *rows: Row, groups: Sequence[Row] = ()) -> Found:
         """Find the unused resources among rows, with the resource groups something manages."""
         graphs = [answer(*graph(RESOURCES_QUERY, rows)), answer(*graph(MANAGED_GROUPS_QUERY, groups))]
-        host, _ = self.host([*graphs, self.vms])
-        return AzureUnused(AzureCli(host, StartedCommands()), Prices(), ["sub-1"]).read(still)
+        host, _ = self.host([READABLE, *graphs, self.vms])
+        return AzureUnused(AzureCli(host, StartedCommands()), Prices(), ("sub-1",)).read(still)
 
     def assert_unused(self, dollars: float, change: str, *rows: Row) -> None:
         """Check that of rows only the one named thing is unused, and what it costs a month."""
@@ -697,11 +701,31 @@ class ReadTest(AzureUnusedTest):
     def test_no_resource_is_read_where_resource_graph_fails(self) -> None:
         """Its failure is said once, and nothing is counted."""
         argv, _ = graph(RESOURCES_QUERY, ())
-        host, _ = self.host([failing(argv, "ERROR: (AuthorizationFailed) no access")])
-        found = AzureUnused(AzureCli(host, StartedCommands()), Prices(), ["sub-1"]).read(still)
+        host, _ = self.host([READABLE, failing(argv, "ERROR: (AuthorizationFailed) no access")])
+        found = AzureUnused(AzureCli(host, StartedCommands()), Prices(), ("sub-1",)).read(still)
         self.assertEqual(found.items, ())
         self.assertEqual(len(found.unread), 1)
         self.assertTrue(found.unread[0].startswith("Azure's unused resources not read: Resource Graph: "))
+
+    def test_nothing_is_asked_where_the_subscriptions_cannot_be_listed(self) -> None:
+        """What Resource Graph says is what the disks and the VMs weren't read for either."""
+        argv, _ = graph(SUBSCRIPTIONS_QUERY, ())
+        host, _ = self.host([failing(argv, "ERROR: (AuthorizationFailed) no access")])
+        found = AzureUnused(AzureCli(host, StartedCommands()), Prices(), ("sub-1",)).read(still)
+        self.assertEqual(found, Found((), ("Azure's subscriptions not read: access denied",)))
+
+    def test_a_subscription_that_resource_graph_cannot_read_is_left_out(self) -> None:
+        """The others are read, and it is counted: also where the others' resources can't be read."""
+        reason = "1 subscription not counted: Resource Graph cannot read it (no Reader access?)"
+        listed = answer(*graph(SUBSCRIPTIONS_QUERY, [{"subscriptionId": "sub-1"}], ("sub-1", "sub-2")))
+        refused = failing(graph(RESOURCES_QUERY, ())[0], "ERROR: (AuthorizationFailed) no access")
+        read = [answer(*graph(RESOURCES_QUERY, [address()])), answer(*graph(MANAGED_GROUPS_QUERY, ()))]
+        failed = "Azure's unused resources not read: Resource Graph: access denied"
+        for calls, dollars, unread in ((read, [3.65], (reason,)), ([refused], [], (reason, failed))):
+            with self.subTest(unread):
+                host, _ = self.host([listed, *calls])
+                found = AzureUnused(AzureCli(host, StartedCommands()), Prices(), ("sub-1", "sub-2")).read(still)
+                self.assertEqual(([item.dollars for item in found.items], found.unread), (dollars, unread))
 
     def test_one_that_cannot_be_read_leaves_out_only_what_it_may_use(self) -> None:
         """What another of its kind uses stays and isn't named, and the address, 0.005 x 730 = $3.65, counts."""

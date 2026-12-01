@@ -95,6 +95,7 @@ from tests.replay.scenarios import (
     az_failure,
     instance,
 )
+from tests.replay.unused import AZURE_UNUSED, aws_unused, azure_resources, azure_unused_prices, network_balancer
 from zoorik.cloud.azure import SUBSCRIPTIONS_QUERY
 from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS
 from zoorik.kubectl.usage import SampleWindow
@@ -226,6 +227,8 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     - vm-stopped is shut down and still charged for, 0.20 x 730 = $146.
     - vm-build needs 2 vCPUs x 30% more and 8 GiB x 30% more of its D8s v5's 8 and 32, which a D4s v5 has: 0.20 x 730 =
       $146. Rebuilt for ARM on a D4ps v5 it saves 0.04 x 730 = $29 more.
+    - Nothing uses an address, 0.005 x 730 = 3.65, and a NAT gateway, 0.045 x 730 = 32.85, on Azure, and an address,
+      3.65, and a load balancer, 0.0252 x 730 = 18.40, on AWS: 58.55, $59.
     """
     others = (BUILD, STOPPED)
     clusters_azure = aks_public(FIVE_MINUTES)
@@ -237,13 +240,14 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
         *aws_signed_in(),
         *clusters_azure.calls,
         *clusters_aws.calls,
-        balancer_list(*map(ingress_balancer, INGRESSES)),
+        balancer_list(*map(ingress_balancer, INGRESSES), network_balancer("balancer-idle")),
         *shared_reads(INGRESSES),
         *disks_azure.calls,
         *disk_instance_reads(),
         vm_use(vms),
         *instance_use({**quiet, "i-07": 90.0, "i-09": 20.0}),
         spot_group("workers-self"),
+        *aws_unused("balancer-idle"),
         *aws_bill(
             used=[(("EU-BoxUsage:m6i.2xlarge", "RunInstances"), "720", "Hrs", "259.2")],
             disks=[(("EBS:VolumeUsage.gp2",), "1000", "GB-Month", "100")],
@@ -256,6 +260,7 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     )
     shared = [
         bill,
+        azure_resources(*AZURE_UNUSED),
         skus(*VM_TYPES, D8S_SIZE),
         instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE),
         region_volumes(*DISK_INSTANCE_VOLUMES, BATCH_VOLUME, FREE_VOLUME),
@@ -265,6 +270,7 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     nodes = [f"node-{number}" for number in range(1, 7)]
     calls = azure_reads(reads, [LINUX_VM, *others], [*LINUX_DISKS, BUILD_DISK, FREE_DISK], nodes)
     prices = [machine_prices(*D4S_ITEMS, *F4S_ITEMS, *D8S_ITEMS, D4PS_ITEM), ACCOUNT_DISK_PRICES]
+    prices += azure_unused_prices()
     run = scenario(name, answered_once(calls, shared), prices, (True, True), ("az", "aws", "kubectl"))
     return Estate(run, options)
 

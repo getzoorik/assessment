@@ -22,8 +22,9 @@ from typing import (
     Union,
 )
 
+from zoorik.account.reading import left_out
 from zoorik.account.unused import Found, Reasons, Unused, not_counted, part_unused, priced
-from zoorik.cloud.azure import MANAGED_CLUSTER, AzureCli, ManagedGroup, ReservedMachines, region_of
+from zoorik.cloud.azure import MANAGED_CLUSTER, NO_GRAPH, AzureCli, ManagedGroup, ReservedMachines, region_of
 from zoorik.cloud.fields import Record, listed
 from zoorik.cloud.keys import AZURE
 from zoorik.console import Progress
@@ -181,9 +182,9 @@ class Others:
 
 
 class AzureUnused:
-    """Azure's unused resources, in the subscriptions given."""
+    """Azure's unused resources, in those of the subscriptions given that Resource Graph can read."""
 
-    def __init__(self, cli: AzureCli, prices: UnusedPrices[AzureMeter], subscriptions: Sequence[str]) -> None:
+    def __init__(self, cli: AzureCli, prices: UnusedPrices[AzureMeter], subscriptions: Tuple[str, ...]) -> None:
         """Read through cli, in subscriptions, and price at prices."""
         self._cli = cli
         self._prices = prices
@@ -192,12 +193,17 @@ class AzureUnused:
     def read(self, progress: Progress) -> Found:
         """Find the resources that nothing uses, and price them."""
         try:
-            rows = self._cli.resources(self._subscriptions)
+            subscriptions = self._cli.readable_subscriptions(self._subscriptions)
+        except AssessmentError as error:
+            return Found((), (f"Azure's subscriptions not read: {error}",))
+        closed = left_out("subscription", len(self._subscriptions) - len(subscriptions), NO_GRAPH)
+        try:
+            rows = self._cli.resources(subscriptions)
             reservations = listed(of_type(rows, RESERVATION), lambda row: row.text("id")).read
             reserved = dict(zip(reservations, parallel(self._cli.reserved_machines, reservations, progress)))
-            others = others_of(rows, self._cli.managed_groups(self._subscriptions), reserved)
+            others = others_of(rows, self._cli.managed_groups(subscriptions), reserved)
         except AssessmentError as error:
-            return Found((), (f"Azure's unused resources not read: Resource Graph: {error}",))
+            return Found((), (*closed, f"Azure's unused resources not read: Resource Graph: {error}"))
         things: List[Unused[AzureMeter]] = []
         unreadable: Reasons = Counter()
         for rule in rules(others):
@@ -205,7 +211,7 @@ class AzureUnused:
             things += [thing for thing in found.read if thing is not None]
             unreadable.update((rule.what, row.reason) for row in found.unreadable)
         result = priced(things, self._prices, progress)
-        return Found(result.items, (*not_counted(unreadable), *result.unread))
+        return Found(result.items, (*closed, *not_counted(unreadable), *result.unread))
 
 
 def of_type(rows: Iterable[Record], kind: str) -> List[Record]:

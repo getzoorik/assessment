@@ -35,6 +35,7 @@ from tests.unit.vms import machine
 from zoorik import CONTACT, __version__
 from zoorik.account.assessment import AccountRead, AccountRows
 from zoorik.account.model import AccountEstate
+from zoorik.account.unused import ROW, Found
 from zoorik.cli import (
     ASSESS,
     KUBERNETES,
@@ -42,6 +43,7 @@ from zoorik.cli import (
     NOTHING,
     START,
     Options,
+    Resources,
     billed,
     cluster_machines,
     figures,
@@ -52,7 +54,6 @@ from zoorik.cli import (
 from zoorik.cloud.keys import AZURE
 from zoorik.console import RUN
 from zoorik.disks.model import DisksResult, Vm, VmResult
-from zoorik.kubernetes.balancers import Shared
 from zoorik.kubernetes.model import KubernetesResult, NotAssessed
 from zoorik.metrics.model import metric_window
 from zoorik.savings import Place
@@ -448,7 +449,7 @@ class WholeEstateTest(unittest.TestCase):
         """
         second = finished(whole_estate()).pages[1]
         figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]
-        self.assertEqual(figures, ["169", "139", "18", "219", "30", "24", "9", "146", "146", "29", "929"])
+        self.assertEqual(figures, ["169", "139", "18", "219", "30", "24", "9", "146", "146", "29", "59", "988"])
 
 
 class DiscountsTest(unittest.TestCase):
@@ -518,10 +519,12 @@ class ManualRowsTest(unittest.TestCase):
         """The rows of both, nights and weekends and a commitment, stand where those of the clusters do."""
         kubernetes = KubernetesResult((), (), (), {}, (saving("fees", 1), saving("support", 1)), (saving("idle", 1),))
         account = AccountRows(saving("nights", 1), (saving("free disks", 1),), (saving("stopped VMs", 1),), ())
-        shared = [Shared((saving("balancers", 1),), frozenset())]
-        rows = manual_rows(kubernetes, shared, account, saving("commitment", 1))
-        order = ["nights", "commitment", "fees", "support", "balancers", "idle", "free disks", "stopped VMs"]
+        item = saving("unused", 2).items
+        resources = [Resources((saving("balancers", 1),), Found(item, ())), Resources((), Found(item, ("not read",)))]
+        rows = manual_rows(kubernetes, account, saving("commitment", 1), resources)
+        order = ["nights", "commitment", "fees", "support", "balancers", "idle", "free disks", "stopped VMs", ROW]
         self.assertEqual([row.row for row in rows], order)
+        self.assertEqual(([item.dollars for item in rows[-1].items], rows[-1].unread), ([2, 2], ("not read",)))
 
 
 class AnonymizeTest(unittest.TestCase):
@@ -551,6 +554,10 @@ class AnonymizeTest(unittest.TestCase):
             "vm-batch",
             "vol-root-09",
             "vol-free",
+            "ip-free",
+            "nat-free",
+            "203.0.113.7",
+            "balancer-idle",
             "subscription-one",
             ACCOUNT,
         ]

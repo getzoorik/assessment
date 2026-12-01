@@ -44,6 +44,7 @@ from tests.replay.kubernetes import (
 )
 from tests.replay.recording import Call
 from tests.replay.scenarios import ACCOUNT, EU, GROUP, SUB, Json, aws_call, az_call, call, instance
+from tests.replay.unused import azure_resources
 from tests.unit.clis import get_metric_data
 from zoorik.cloud.aws import CloudWatchSeries
 from zoorik.cloud.azure import AUTOSCALE_QUERY, SCALE_SET_QUERY, SET_VM_QUERY
@@ -67,9 +68,9 @@ NODES: Json = {"subscriptionId": SUB, "name": NODE_GROUP, "managedBy": CLUSTER_I
 
 
 def azure_account(vms: Sequence[Json] = (), disks: Sequence[Json] = (), nodes: Sequence[str] = ()) -> List[Call]:
-    """Make what Resource Graph says of the subscription's VMs and disks, and of what they are in.
+    """Make what Resource Graph says of the subscription's VMs and disks, of what they are in, and of the rest.
 
-    It has no scale set but a cluster's, whose machines are called nodes.
+    It has no scale set but a cluster's, whose machines are called nodes, and no other resource.
     """
     return [
         *azure_inventory(vms, disks, [NODES])[1:],
@@ -78,6 +79,7 @@ def azure_account(vms: Sequence[Json] = (), disks: Sequence[Json] = (), nodes: S
         az_call(graph_args(SET_VM_QUERY), {"data": [set_machine(name) for name in nodes]}),
         az_call(graph_args(SCALE_SET_QUERY), {"data": []}),
         az_call(graph_args(AUTOSCALE_QUERY), {"data": []}),
+        azure_resources(),
     ]
 
 

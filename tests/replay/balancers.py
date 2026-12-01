@@ -60,8 +60,8 @@ def tags_of(tags: Dict[str, str]) -> List[Json]:
     return [{"Key": key, "Value": value} for key, value in tags.items()]
 
 
-def elb_hours(name: str, unit: str, price: str) -> str:
-    """Make one product of the Price List's load balancers in the region."""
+def listed_price(name: str, unit: str, price: str) -> str:
+    """Make one product of the Price List in the region: its usage type, its unit and its price."""
     dimension = {"unit": unit, "pricePerUnit": {"USD": price}}
     terms = {"OnDemand": {"term": {"priceDimensions": {"rate": dimension}}}}
     return json.dumps({"product": {"attributes": {"usagetype": f"EU-{name}"}}, "terms": terms})
@@ -69,7 +69,7 @@ def elb_hours(name: str, unit: str, price: str) -> str:
 
 def balancer_prices() -> Call:
     """Make the prices of an Application Load Balancer: $0.0252 an hour, and $0.008 a capacity unit's hour."""
-    products = [elb_hours("LoadBalancerUsage", "Hrs", "0.0252"), elb_hours("LCUUsage", "LCU-Hrs", "0.008")]
+    products = [listed_price("LoadBalancerUsage", "Hrs", "0.0252"), listed_price("LCUUsage", "LCU-Hrs", "0.008")]
     return price_list(ELB_PRICES, (("regionCode", EU), *APP_BALANCERS), products)
 
 
