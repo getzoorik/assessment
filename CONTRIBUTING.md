@@ -39,7 +39,7 @@ From the clone's root, `python -m zoorik.cli assess --help` runs your working co
 ```
 zoorik/
   __init__.py      the version, and the address the report asks to be sent to
-  cli.py           the command line: builds the real runtime and the typed clients, runs both parts side by side,
+  cli.py           the command line: builds the real runtime and the typed clients, runs the parts side by side,
                    writes the report, the exit codes and the stop
   errors.py        one exception type per kind of failure
   console.py       the terminal: whole lines, the one status line, lines held while a question is open

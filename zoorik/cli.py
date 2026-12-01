@@ -87,8 +87,9 @@ BALANCERS, UNUSED = "load balancers", "resource lists"
 SIGNAL_EXIT = 128
 PACKAGE = os.path.dirname(os.path.abspath(__file__))
 DESCRIPTION = (
-    "Zoorik's free cloud cost assessment. It reads the AKS and EKS clusters and the VM data disks of every Azure and "
-    f"AWS account the az and aws CLIs are signed in to, and writes one PDF report for you to email to {CONTACT}."
+    "Zoorik's free cloud cost assessment. It reads the AKS and EKS clusters, VMs, disks, load balancers and other "
+    "resources of every Azure and AWS account the az and aws CLIs are signed in to, and writes one PDF report for you "
+    f"to email to {CONTACT}."
 )
 ASSESS = "read every signed-in Azure and AWS account and write the report"
 # What the parts count, below the options of assess --help.
@@ -106,6 +107,9 @@ STEPS = (
     "     of 2 for 12 hours a day\n"
     "  9. machine disks on gp3 (EKS): where that costs less than gp2\n"
     " 10. spot: 20% of the machines, rounded up, all month\n"
+    "\n"
+    "The disk saving: a VM's data disks become one pool of the size that what they\n"
+    "hold needs. The run asks before it reads inside VMs for it.\n"
     "\n"
     "What you can save yourself, counted apart from that:\n"
     "  - non-production off at nights and weekends\n"

@@ -4,7 +4,7 @@
 
 # Zoorik cloud cost assessment
 
-Zoorik's free cloud cost assessment. One command reads your AKS and EKS clusters and the data disks of your VMs on Azure and AWS, and estimates how much you could reduce your cloud cost. It sends nothing anywhere: it writes one PDF report for you to email to founders@zoorik.com.
+Zoorik's free cloud cost assessment. One command reads your AKS and EKS clusters and the VMs, disks, load balancers and other resources of your Azure and AWS accounts, and estimates how much you could reduce your cloud cost. It sends nothing anywhere: it writes one PDF report for you to email to founders@zoorik.com.
 
 ```bash
 npx zoorik assess
@@ -15,6 +15,7 @@ Or with pip: `pip install zoorik`, then `zoorik assess`. Either way it needs Pyt
 [What the assessment covers](https://github.com/getzoorik/assessment/blob/main/docs/assessment-coverage.pdf) (PDF) lists every saving it counts.
 
 - [Where to run it](#where-to-run-it)
+- [What it counts](#what-it-counts)
 - [What it reads](#what-it-reads)
 - [What it changes](#what-it-changes)
 - [What it sends](#what-it-sends)
@@ -41,9 +42,45 @@ It reads every cloud whose CLI is signed in:
 
 A cloud whose CLI isn't installed is skipped. A CLI that is installed but can't read, for example because it isn't signed in, is named with the reason. With neither CLI installed, the run says so and stops.
 
-A run takes a little over 5 minutes, because it samples each cluster's usage for 5 minutes. Many or large clusters take longer, and so does the read inside VMs if you answer y to it.
+Where it finds clusters, a run takes a little over 5 minutes, because it samples their usage for 5 minutes. Many clusters, VMs or regions take longer, and so does the read inside VMs if you answer y to it. It runs at most 16 programs (`az`, `aws` and `kubectl`) at once.
 
 Both Cloud Shells close a session after about 20 minutes without a key press, even while the run goes on. In a Cloud Shell, the run reminds you at the start: press Enter now and then until the report's path appears, and if the run asks about disks first, answer it y or N, since Enter alone answers N.
+
+## What it counts
+
+The report has two parts, both in US dollars a month at public list prices. The second is worked out on what the first leaves and has a total of its own: the two are never added together. An assumption that a figure rests on stands beside it. [How the estimate works](#how-the-estimate-works) has the rules.
+
+**What Zoorik's products save.** *Direct* means that the product makes the change, and *indirect* that the cost goes with a change the product makes.
+
+| Saving | What changes | How |
+|---|---|---|
+| Smaller pods, spare machines and one big pool | Each container asks for its peak use × 1.1, and the pods run on as few of the cluster's machines as hold them, whatever their pools ([steps 1 to 3](#kubernetes)) | direct |
+| Cheaper machine types | The machines become the cheapest mix of types that holds every app (step 4) | direct |
+| Start-up containers | They ask for no more than their app needs once it runs (step 5) | direct |
+| Pods that nothing recreates | They move too, so their machines can go (step 6) | indirect |
+| Fewer copies at quiet times | An app with 3 or more copies and no autoscaler runs 2 for 12 hours a day (step 7) | direct |
+| Autoscalers at quiet times | Those that nothing else sets go to a minimum of 2 for 12 hours a day (step 8) | direct |
+| Machine disks on gp3 | An EKS machine's own gp2 volumes become gp3 ones, where that costs less (step 9) | indirect |
+| Spot | 20% of the machines, rounded up, run on spot (step 10) | direct |
+| VM data disks into one pool | A VM's data disks become [a pool](#vm-data-disks-into-one-pool) of the size that what they hold needs | direct |
+
+**What you can save with a few manual steps.** The report lists every thing that a row counts, with its dollars.
+
+| Saving | What you do |
+|---|---|
+| [Non-production off at nights and weekends](#non-production-off-at-nights-and-weekends) | Set a start and stop schedule |
+| [A 1-year commitment](#a-1-year-commitment) | Buy reservations (Azure) or a Savings Plan (AWS) for the machines that run all day |
+| [Cluster fees](#what-you-can-change-on-a-cluster-yourself) | Move a control plane to a cheaper tier |
+| Support fees | Upgrade a cluster to a Kubernetes version in standard support |
+| Shared load balancer (EKS) | Give the Ingresses that can share a load balancer one group |
+| Machines that never joined, clusters with no apps | Delete them |
+| [Disks attached to nothing](#disks-attached-to-nothing) | Delete them |
+| [Cheaper disk types](#cheaper-disk-types) | Change each disk's type, IOPS or MB/s |
+| [Cheaper disks with a 99% speed promise](#cheaper-disks-with-a-99-speed-promise) | Change each disk's type |
+| [Stopped VMs still billed](#stopped-vms-still-billed) (Azure) | Deallocate them |
+| [Cheaper VM types](#cheaper-vm-types) | Resize each VM |
+| [ARM VM types](#arm-vm-types) | Rebuild each VM from an arm64 image |
+| [Unused resources](#unused-resources-1) | Delete what nothing uses: IP addresses, load balancers, gateways, VPN connections, firewalls, App Service plans and reservations of machines |
 
 ## What it reads
 
@@ -105,9 +142,9 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 - the Application Load Balancers (state, scheme, network, zones, kind of addresses, security groups and when each was made) and their tags, from `aws elbv2`;
 - only where two or more of a cluster could share one: each one's target groups, number of targets, listeners, certificates (their ARNs) and rules, and your account's quotas, from `aws elbv2`; its web ACL's ARN, from `aws wafv2`; the region's security groups (tags and inbound rules), from `aws ec2`; its requests over 14 days, from CloudWatch (RequestCount, HTTP_Fixed_Response_Count and HTTPCode_ELB_3XX_Count, 4XX and 5XX, each day's Sum); and the list prices of an hour and of a capacity unit, from the AWS Price List API. CloudWatch charges $0.01 for each 1,000 metrics read, so 200 load balancers cost 1 cent.
 
-### Disks
+### VMs and disks
 
-The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once. What you could save yourself is counted on every managed disk and EBS volume, those of Kubernetes volume claims too.
+Your VMs, and every managed disk and EBS volume, those of Kubernetes volume claims too. A VM that is an AKS or EKS node is counted with its cluster, and so are its own disks, so each cost is counted once.
 
 **Azure:**
 - **Azure Resource Graph:** your VMs, with their tags and how each is bought, placed and set up; your scale sets, with the same, and which of them Azure Monitor autoscales; your managed disks, with their tags and what holds each; your resource groups and subscriptions, with their tags, each subscription's offer and which groups another Azure service manages; and which disks were attached or detached, and which VMs and scale sets took another size, in the last 14 days. The VMs in a resource group that an AKS cluster manages are its nodes.
@@ -232,7 +269,7 @@ Cost Management and Cost Explorer, which are among your cloud's APIs, receive th
 - It never overwrites an earlier report: a second report in the same minute gets `-2`, `-3` and so on.
 - Page 1 shows the saving, what it is worth with your current discounts where you have any, the monthly cost today, the cost after and the saving's share of the Kubernetes and disk cost, and one table with a line for each saving: which product makes it, whether it makes the change itself (direct) or the cost goes with a change it makes (indirect), and the assumption the figure rests on.
 - A second table has a line for each thing you can save yourself with a few manual steps: what to do for it, the assumption it rests on, and its dollars a month. It has a total of its own, which is not added to the saving. After the Kubernetes and Disks pages, every cluster and other thing it counts is listed, with its dollars.
-- The Kubernetes pages show each cluster's steps, node pools, workloads and the apps that run fewer copies at quiet times; the Disks pages show each account's VMs. Then Not in the saving yet lists everything the run couldn't read or count, with the reason. What couldn't be read for a saving is listed there once, with each saving that lacks it.
+- The Kubernetes pages show each cluster's steps that save something, its node pools, its workloads and the apps that run fewer copies at quiet times; the Disks pages show each account's VMs. Then Not in the saving yet lists everything the run couldn't read or count, with the reason. What couldn't be read for a saving is listed there once, with each saving that lacks it.
 - It names your subscriptions, AWS account ids, clusters, node pools, namespaces, workloads, VMs, disks and other resources, and in some reasons a mount point. `--anonymize` hides them.
 - When the run finds no cluster machine or VM data disk with a list price, and nothing you could save yourself, it writes no report, and it prints why.
 
@@ -251,7 +288,7 @@ npx zoorik assess --anonymize
 | `--no-invoke` | Never use `az aks command invoke`. The AKS clusters only it can read are named as not assessed. |
 | `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs, disks, other resources such as load balancers and IP addresses, and mount points) behind short hashes, salted for this run. Machine types, disk types and regions stay. The terminal still shows the real names. |
 
-`zoorik assess --help` lists them, with the Kubernetes steps, and `zoorik --version` prints the version.
+`zoorik assess --help` lists them, with what the run counts, and `zoorik --version` prints the version.
 
 ## Access it needs
 
@@ -291,6 +328,13 @@ kubectl create clusterrolebinding zoorik-assess-read --clusterrole=zoorik-assess
 ```
 
 ## How the estimate works
+
+Every figure is a month's, at list prices, and each dollar counts once. The first part comes first, and what it leaves is what the second part goes by:
+- a cluster's machines count with their cluster, and are in no row of VMs;
+- a data disk that a pool takes is in no row of disks, and a VM with such a pool keeps the speed of its disks;
+- a machine that never joined its cluster, and a cluster with no apps, are in no other row;
+- a load balancer that is to be shared isn't an unused one;
+- a VM counts for a cheaper type first, then for an ARM type, then for the schedule and then for the commitment, each on what the one before leaves. One that gets a schedule is in no commitment.
 
 ### Kubernetes
 
@@ -391,15 +435,6 @@ Only Linux machines are priced in the clusters. A machine whose labels don't giv
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
 - Without metrics-server there is no usage. The cluster's pods then keep today's requests, and the report says why.
 
-### With your current discounts
-
-Every figure is at list prices. Where your bill is below them, a line under the headline says what the saving is worth with the discounts you have: the dollars each cluster and each VM saves × what its bill pays for a dollar of list price. The percentage stays the same, and what you can save with manual steps has no such line.
-
-- Each subscription and account has a figure for its machines and one for its disks: what the bill of the 30 days says was paid, over what the same would cost at list prices. It is never above 1.
-- Its machines are Linux ones at their regular price, or that a reservation or a savings plan pays for. Spot machines aren't among them. The machine disks on gp3 and the VMs' data disks are worth the disks' figure, and the rest the machines'.
-- The line rests on an assumption, which the report states under it: the discount stays the same on what is left.
-- A bill that can't be read, or that has nothing with a list price on it, counts with no discount, and the report says so.
-
 ### What you can change on a cluster yourself
 
 No step above changes these. Each is its own row, at list prices over 730 hours a month.
@@ -426,7 +461,7 @@ A cluster pays these fees whether or not the run could read what is in it, so ea
 - Capacity units follow the traffic, except that each request may be tried on more rules, the first 10 of them free. Every request of the last 14 days is taken as tried on every rule of its port, and what that adds is taken off. For a load balancer made in those days, the whole days since are counted. One with none yet, or whose requests couldn't be read, shares only where no request of its own is tried on more than the free rules.
 - An Ingress that is in a group shares already. The controller's and Auto Mode's don't share with each other. In Auto Mode, a group is set in IngressClassParams. Network Load Balancers can't be shared this way.
 
-### Disks
+### VM data disks into one pool
 
 The run estimates a saving for each Linux VM whose disk usage was read: the data disks it can move to a pool of new disks that costs less.
 
@@ -576,6 +611,15 @@ A resource that is charged for by the hour though nothing uses it saves its list
   - a Site-to-Site VPN connection whose tunnels were down in every hour of 14 days;
   - the machines of a capacity reservation that no instance was in at any time of 14 days, at the machine's list price for its platform and tenancy. A reservation that another account owns or pays for, is paid for in advance, on an Outpost, interruptible, committed for longer, or ends by itself within 730 hours isn't counted.
 
+### With your current discounts
+
+Every figure is at list prices. Where your bill is below them, a line under the headline says what the saving is worth with the discounts you have: the dollars each cluster and each VM saves × what its bill pays for a dollar of list price. The percentage stays the same, and what you can save with manual steps has no such line.
+
+- Each subscription and account has a figure for its machines and one for its disks: what the bill of the 30 days says was paid, over what the same would cost at list prices. It is never above 1.
+- Its machines are Linux ones at their regular price, or that a reservation or a savings plan pays for. Spot machines aren't among them. The machine disks on gp3 and the VMs' data disks are worth the disks' figure, and the rest the machines'.
+- The line rests on an assumption, which the report states under it: the discount stays the same on what is left.
+- A bill that can't be read, or that has nothing with a list price on it, counts with no discount, and the report says so.
+
 ## What is not in the saving
 
 **Not counted:**
@@ -623,7 +667,7 @@ The figures are estimates at public list prices, not a quote.
 
 ## Next steps
 
-When the run ends, it prints the cost today, the saving and the report's full path.
+When the run ends, it prints the cost today, the saving, what that is worth with your current discounts where you have any, what a few manual steps save, and the report's full path.
 
 - **Azure Cloud Shell:** on the toolbar, choose **Manage files > Download**, then enter that path.
 - **AWS CloudShell:** choose **Actions > Download file**, then enter that path. This works only from the full CloudShell page. If **Actions** is missing, open CloudShell in a new browser tab.
