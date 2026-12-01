@@ -124,6 +124,14 @@ class FitTest(unittest.TestCase):
         room = Room({"cpu": 4000, "memory": 2 * GIB, "pods": 0}, set())
         self.assertFalse(fits_machine(placed(api_pod("d"), "m1"), target, room))
 
+    def test_a_resource_of_which_a_pod_asks_0_never_refuses_it(self) -> None:
+        """A machine whose pods ask for 500m more than it has takes a pod that asks for 0, and none that asks for 1m."""
+        room = Room({"cpu": -500, "memory": GIB, "pods": 8}, set())
+        for cpu, expected in ((0, True), (1, False)):
+            with self.subTest(cpu):
+                pod = placed(api_pod("a", cpu, GIB), "m1")
+                self.assertEqual(fits_machine(pod, machine("m1"), room), expected)
+
     def test_attach_limits_count_each_volume_once(self) -> None:
         """A driver that attaches one volume takes a pod whose volume is already attached, and no other."""
         target = machine("m1", attach={AZURE_DISK: 1})

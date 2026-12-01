@@ -295,8 +295,8 @@ class Room:
 
 
 def resources_fit(request: Resources, room: Room) -> bool:
-    """Tell whether a request fits the machine's free resources, every requested resource counted."""
-    return all(amount <= room.free.get(resource, 0) for resource, amount in request.items())
+    """Tell whether a request fits the machine's free resources; a resource it asks nothing of never refuses it."""
+    return all(amount <= max(0, room.free.get(resource, 0)) for resource, amount in request.items())
 
 
 def attach_fits(volumes: Sequence[PersistentVolume], attach: Mapping[str, int], room: Room) -> bool:
