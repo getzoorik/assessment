@@ -198,6 +198,7 @@ class AzureTypeTest(unittest.TestCase):
             ("Standard_B2s_v2", {}, 200),
             ("Standard_B2as_v2", {}, 230),
             ("Standard_D4as_v4", {}, 230),
+            ("Standard_E80ids_v4", {}, 195),
             ("Standard_E4ads_v4", {}, 230),
             ("Standard_D4ds_v5", {}, 200),
             ("Standard_E4s_v5", {}, 200),
