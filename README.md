@@ -143,7 +143,7 @@ What may be charged for though nothing uses it.
 
 ### What you pay today
 
-For each subscription and account with a cluster, a VM or a disk, what its machines and disks used and cost over the 30 whole days that end 3 days before the run, since the last days aren't all on a bill yet. It is read to leave out of the 1-year commitment what your commitments pay for already.
+For each subscription and account with a cluster, a VM or a disk, what its machines and disks used and cost over the 30 whole days that end 3 days before the run, since the last days aren't all on a bill yet. It is read for the line **With your current discounts**, and to leave out of the 1-year commitment what your commitments pay for already.
 
 - **Azure:** Cost Management gives, for each meter of your virtual machines and storage, the quantity, the cost in USD and whether a reservation or a savings plan pays for it.
 - **AWS:** Cost Explorer gives, for each usage type and operation of your EC2 instances and for each usage type of their disks and network, the quantity, the cost, and whether a Reserved Instance or a Savings Plan pays for it. AWS charges $0.01 for each request: three for an account, so $0.03, and one more for each further page.
@@ -230,7 +230,7 @@ Cost Management and Cost Explorer, which are among your cloud's APIs, receive th
 
 - It goes in the current folder, or in the folder `--out` names, made if it is missing. The run checks that it can write there before it reads anything.
 - It never overwrites an earlier report: a second report in the same minute gets `-2`, `-3` and so on.
-- Page 1 shows the monthly cost today, the cost after, the saving and its share of the Kubernetes and disk cost, and one table with a line for each saving: which product makes it, whether it makes the change itself (direct) or the cost goes with a change it makes (indirect), and the assumption the figure rests on.
+- Page 1 shows the saving, what it is worth with your current discounts where you have any, the monthly cost today, the cost after and the saving's share of the Kubernetes and disk cost, and one table with a line for each saving: which product makes it, whether it makes the change itself (direct) or the cost goes with a change it makes (indirect), and the assumption the figure rests on.
 - A second table has a line for each thing you can save yourself with a few manual steps: what to do for it, the assumption it rests on, and its dollars a month. It has a total of its own, which is not added to the saving. After the Kubernetes and Disks pages, every cluster and other thing it counts is listed, with its dollars.
 - The Kubernetes pages show each cluster's steps, node pools, workloads and the apps that run fewer copies at quiet times; the Disks pages show each account's VMs. Then Not in the saving yet lists everything the run couldn't read or count, with the reason. What couldn't be read for a saving is listed there once, with each saving that lacks it.
 - It names your subscriptions, AWS account ids, clusters, node pools, namespaces, workloads, VMs, disks and other resources, and in some reasons a mount point. `--anonymize` hides them.
@@ -390,6 +390,15 @@ Only Linux machines are priced in the clusters. A machine whose labels don't giv
 **Usage:**
 - Five minutes of samples can miss peaks. Use `--sample-minutes` for a longer window.
 - Without metrics-server there is no usage. The cluster's pods then keep today's requests, and the report says why.
+
+### With your current discounts
+
+Every figure is at list prices. Where your bill is below them, a line under the headline says what the saving is worth with the discounts you have: the dollars each cluster and each VM saves × what its bill pays for a dollar of list price. The percentage stays the same, and what you can save with manual steps has no such line.
+
+- Each subscription and account has a figure for its machines and one for its disks: what the bill of the 30 days says was paid, over what the same would cost at list prices. It is never above 1.
+- Its machines are Linux ones at their regular price, or that a reservation or a savings plan pays for. Spot machines aren't among them. The machine disks on gp3 and the VMs' data disks are worth the disks' figure, and the rest the machines'.
+- The line rests on an assumption, which the report states under it: the discount stays the same on what is left.
+- A bill that can't be read, or that has nothing with a list price on it, counts with no discount, and the report says so.
 
 ### What you can change on a cluster yourself
 
@@ -570,7 +579,7 @@ A resource that is charged for by the hour though nothing uses it saves its list
 ## What is not in the saving
 
 **Not counted:**
-- credits, and discounts: every figure is at list prices, before any discount or commitment. Only the 1-year commitment leaves out what your commitments pay for;
+- credits;
 - Kubernetes clusters other than AKS and EKS;
 - in clusters: storage other than the machines' own disks, network, the load balancers and control-plane fees that stay, licences, AKS Automatic's fee on machines, and pods not yet placed on a machine;
 - for VMs: charges for software other than Windows, data transfer and requests;
@@ -606,7 +615,7 @@ Every figure in the report is one of these:
 - read from the public price lists;
 - computed from those by the method above.
 
-One big pool, steps 5 to 8 and step 10 also rest on an assumption each, which the report states beside their figures: that an app may run in any pool, that a start-up step needs no more reserved than its app, that you create again the pods nothing recreates, that 2 copies, or a minimum of 2, hold an app for 12 hours a day, and that 20% of the machines run on spot.
+Some figures also rest on an assumption, which the report states beside each of them.
 
 When a figure can't be known, the report gives the reason instead of a number: a node pool with no list price shows Not priced and why, and a cluster or VM with no estimate is listed under Not in the saving yet, with the reason. Nothing is guessed or filled in.
 

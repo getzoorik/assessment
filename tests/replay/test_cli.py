@@ -403,12 +403,17 @@ class FiguresTest(unittest.TestCase):
     """The lines that end a run with a report."""
 
     def test_the_manual_steps_stand_apart_from_the_saving(self) -> None:
-        """$100 of clusters of which the products save $25: 25%. Manual steps save $40 more; without them, no line."""
+        """$100 of clusters of which the products save $25: 25%. Manual steps save $40 more; without them, no line.
+
+        With the customer's discounts the $25 are worth 20.
+        """
         cost = ["Cost today: $100 a month, at list prices", "Saving: $25 a month (25%)"]
         apart = "With a few manual steps: $40 a month, not added to the saving"
         self.assertEqual(figures(parts_of((100, 0), [saving("spot", 25)])), cost)
         both = parts_of((100, 0), [saving("spot", 25)], manual=[saving("Cluster fees", 40)])
         self.assertEqual(figures(both), [*cost, apart])
+        cheaper = parts_of((100, 0), [saving("spot", 25)], discounted=20, manual=[saving("Cluster fees", 40)])
+        self.assertEqual(figures(cheaper), [*cost, "With your current discounts: $20 a month", apart])
 
     def test_with_no_cost_today_the_manual_steps_are_all_there_is(self) -> None:
         """Nothing to add them to, and no cost to give."""
@@ -444,6 +449,30 @@ class WholeEstateTest(unittest.TestCase):
         second = finished(whole_estate()).pages[1]
         figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]
         self.assertEqual(figures, ["169", "139", "18", "219", "30", "24", "9", "146", "146", "29", "929"])
+
+
+class DiscountsTest(unittest.TestCase):
+    """What the whole estate's saving is worth with the discounts its bills have."""
+
+    def test_each_rows_dollars_are_worth_what_their_bill_pays(self) -> None:
+        """$977 of $1,179.
+
+        Azure's bill pays 540 and 108 for 1,800 and 360 hours at 0.40, 648 of 864, so 0.75 of a machine's price, and 180
+        of 200 for disks. AWS's pays 259.20 of 288 for machines, and all of 100 for disks. 586 x 0.75 is 439.50, the EKS
+        machines' 375 x 0.9 is 337.50, their gp3 disks' 1 is 1, and the pools' 176 x 0.9 and 41 are 158.40 and 41:
+        977.40.
+        """
+        run_of = finished(whole_estate())
+        self.assertIn("With your current discounts: $977 a month", run_of.lines[RUN])
+        paid = "At the prices you paid from 4 Dec 2025 to 2 Jan 2026."
+        line = f"With your current discounts: $977 a month . {paid} Assumption: the discount stays the same on what is"
+        self.assertIn(line, " ".join(run_of.pages[0]).replace("\u00a0", " "))
+
+    def test_a_bill_that_says_nothing_is_named(self) -> None:
+        """The saving counts with no discount, and so does the commitment."""
+        why = "Billing of 1 subscription shows nothing with a list price: it counts with no discount"
+        text = " ".join(report_text(disks_only()).split())
+        self.assertIn(f"A 1-year commitment; Your current discounts {why}", text)
 
 
 class BilledTest(unittest.TestCase):

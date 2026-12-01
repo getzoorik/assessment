@@ -29,7 +29,7 @@ from zoorik.account.assessment import (
 )
 from zoorik.account.aws_billing import AwsBills
 from zoorik.account.azure_billing import AzureBills
-from zoorik.account.billing import BillReader, bill_days, read_bills
+from zoorik.account.billing import BillReader, Bills, bill_days, read_bills, with_discounts
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.azure import AzureCli, AzureScope, OtherDirectory
 from zoorik.cloud.cli import Host
@@ -55,6 +55,7 @@ from zoorik.kubernetes.aws_balancers import AwsBalancers
 from zoorik.kubernetes.balancers import Shared
 from zoorik.kubernetes.discovery import Readers
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult, LineResult
+from zoorik.kubernetes.steps.gp3_disks import ROW as GP3_ROW
 from zoorik.metrics.aws import AwsUse
 from zoorik.metrics.azure import AzureUse
 from zoorik.output import report_folder, write_report
@@ -69,8 +70,8 @@ from zoorik.report.closing import CloudUnread
 from zoorik.report.document import Run, report
 from zoorik.report.figures import titled
 from zoorik.report.names import Names
-from zoorik.report.parts import Parts, disks_saving, gather
-from zoorik.savings import Place, Saving
+from zoorik.report.parts import Discount, Parts, disks_saving, gather
+from zoorik.savings import DIRECT, Place, Saving
 from zoorik.system.clock import SystemClock
 from zoorik.system.runtime import Runtime, real_runtime
 
@@ -125,6 +126,8 @@ NO_CLI = (
     "This needs the Azure CLI (az) or the AWS CLI (aws), signed in. Open Azure Cloud Shell (shell.azure.com) or AWS "
     "CloudShell and run it there."
 )
+# How the report names what isn't known of the bills.
+DISCOUNTS = "Your current discounts"
 NOTHING = "Nothing to report: the run found no cluster machine or VM data disk with a list price, and no other saving."
 STOPPED = "Stopped."
 DOWNLOAD: Dict[Optional[CloudShell], Tuple[str, ...]] = {
@@ -214,11 +217,25 @@ class CloudParts:
 
 @dataclass(frozen=True)
 class Results:
-    """What the parts found: the clusters, the VMs' disks, and what the customer can save, row by row."""
+    """What the parts found: the clusters, the VMs' disks, what the customer can save, row by row, and the bills."""
 
     kubernetes: KubernetesResult
     disks: DisksResult
     manual: Tuple[Saving, ...]
+    bills: Bills
+
+    @property
+    def parts(self) -> Parts:
+        """Give the report's two parts, with what the first is worth at the prices the customer pays."""
+        rows, pools = part_one(self.kubernetes), disks_saving(self.disks)
+        machines = [row for row in rows if row.row != GP3_ROW]
+        found = with_discounts(machines, [*(row for row in rows if row.row == GP3_ROW), pools], self.bills)
+        discount = None
+        if found.month is not None:
+            discount = Discount(found.month, self.bills.days.start.date(), self.bills.last.date())
+        unread = Saving(DISCOUNTS, "", DIRECT, (), found.unread)
+        today = (self.kubernetes.today, self.disks.today)
+        return gather(today, rows, [pools], [*self.manual, unread], discount)
 
 
 def main() -> None:
@@ -313,7 +330,7 @@ def assess(chosen: Options, runtime: Runtime, started: StartedCommands) -> int:
     results = run_parts(found, SampleWindow(chosen.sample_minutes), runtime)
     kubernetes, disks = results.kubernetes, results.disks
     console.clear_status()
-    parts = gather((kubernetes.today, disks.today), part_one(kubernetes), [disks_saving(disks)], results.manual, None)
+    parts = results.parts
     if parts.today == 0 and not parts.manual:
         return nothing_found(console, clouds, kubernetes, disks, parts)
     facts = Run(begun, chosen.sample_minutes, clouds.read, clouds.unread, clouds.elsewhere)
@@ -404,7 +421,7 @@ def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runti
         lambda: shared_balancers(clouds, clusters, part.progress("load balancers")),
     )
     commitment = account.commitment(estate, (*clusters.all_day, *rows.all_day), bills)
-    return Results(clusters, pools, manual_rows(clusters, shared, rows, commitment))
+    return Results(clusters, pools, manual_rows(clusters, shared, rows, commitment), bills)
 
 
 def cluster_machines(clusters: KubernetesResult, pools: DisksResult, estate: AccountRead) -> FrozenSet[str]:
@@ -523,13 +540,18 @@ def end_lines(parts: Parts, path: str, shell: Optional[CloudShell]) -> List[str]
 
 
 def figures(parts: Parts) -> List[str]:
-    """Give the lines of both parts' figures: the cost today and the saving, then what the manual steps save."""
+    """Give the lines of both parts' figures: the cost today and the saving, then what the manual steps save.
+
+    A saving that the customer's discounts make smaller has a line of its own for what it is worth with them.
+    """
     manual = [f"With a few manual steps: {usd(parts.manual_saving)} a month"] if parts.manual_saving > 0 else []
     if parts.today == 0:
         return manual
+    discount = [] if parts.discount is None else [f"With your current discounts: {usd(parts.discount.month)} a month"]
     return [
         f"Cost today: {usd(parts.today)} a month, at list prices",
         f"Saving: {usd(parts.saving)} a month ({parts.share}%)",
+        *discount,
         *(f"{line}, not added to the saving" for line in manual),
     ]
 

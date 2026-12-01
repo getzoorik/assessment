@@ -3,12 +3,12 @@
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Callable, Dict, Iterable, List, Mapping, Protocol, Sequence, Tuple, TypeVar
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar
 
 from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import BILLED
 from zoorik.errors import AssessmentError
-from zoorik.format import count, half_up, usd
+from zoorik.format import count, half_up
 from zoorik.pricing.machines import HOURS_PER_MONTH
 from zoorik.savings import Place, Saving
 
@@ -104,6 +104,11 @@ class Bills:
     read: Mapping[Owner, Billing]
     unread: Tuple[str, ...]
 
+    @property
+    def last(self) -> datetime:
+        """Give the last of the days they cover."""
+        return self.days.end - timedelta(days=1)
+
     def covered(self, cloud: str) -> float:
         """Give the regular price, for a month, of the machines that the cloud's commitments pay for today."""
         return sum(bill.covered for (billed, _), bill in self.read.items() if billed == cloud)
@@ -111,11 +116,9 @@ class Bills:
 
 @dataclass(frozen=True)
 class Discounts:
-    """The saving a month with today's discounts, its line and what it assumes: "" when they change no dollar."""
+    """The saving a month with today's discounts, in whole dollars: None when they change none of them."""
 
-    month: int
-    line: str
-    assumption: str
+    month: Optional[int]
     # What couldn't be read for it, each once.
     unread: Tuple[str, ...]
 
@@ -183,6 +186,8 @@ def with_discounts(machines: Sequence[Saving], disks: Sequence[Saving], bills: B
     """
     regular = sum(saving.month for saving in (*machines, *disks))
     exact = sum(item.dollars for saving in (*machines, *disks) for item in saving.items)
+    if exact == 0:
+        return Discounts(None, ())
     machine_bills = {key: bill.machines for key, bill in bills.read.items()}
     disk_bills = {key: bill.disks for key, bill in bills.read.items()}
     worth = _worth(machines, machine_bills) + _worth(disks, disk_bills)
@@ -193,21 +198,7 @@ def with_discounts(machines: Sequence[Saving], disks: Sequence[Saving], bills: B
     unread = (*bills.unread, *named(gaps))
     month = half_up(worth)
     # Each row is rounded apart, so what they add up to may pass what their things do, with no discount at all.
-    if month >= min(regular, half_up(exact)):
-        return Discounts(regular, "", "", unread)
-    # With a discount, a dollar of regular price never costs the whole dollar.
-    cents = min(99, half_up(100 * worth / exact))
-    last = bills.days.end - timedelta(days=1)
-    days = f"{bills.days.start.day} {bills.days.start:%b} to {last.day} {last:%b}"
-    return Discounts(
-        month=month,
-        line=f"With your current discounts: {usd(month)} a month.",
-        assumption=(
-            f"Your bill pays {count(cents, 'cent')} for each dollar of regular price, and the discount stays the same "
-            f"on the machines that are left ({days})."
-        ),
-        unread=unread,
-    )
+    return Discounts(month if month < min(regular, half_up(exact)) else None, unread)
 
 
 def _worth(savings: Iterable[Saving], paid: Mapping[Owner, Paid]) -> float:

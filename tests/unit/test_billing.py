@@ -9,6 +9,7 @@ from zoorik.account.billing import (
     Billing,
     BillRegions,
     Bills,
+    Discounts,
     Paid,
     a_month,
     added,
@@ -187,21 +188,13 @@ class WithDiscountsTest(unittest.TestCase):
     def test_the_saving_is_worth_what_the_bill_pays_for_it(self) -> None:
         """4 machines cost $40 at regular prices and $20 on the bill: a saving of $40 is worth 40 x 0.5 = $20."""
         found = with_discounts([row(SUB, 40.0)], [], bills({("azure", "sub-1"): bill(Paid(40.0, 20.0))}))
-        self.assertEqual(found.month, 20)
-        self.assertEqual(found.line, "With your current discounts: $20 a month.")
-        self.assertEqual(
-            found.assumption,
-            "Your bill pays 50 cents for each dollar of regular price, and the discount stays the same on the "
-            "machines that are left (14 Oct to 12 Nov).",
-        )
-        self.assertEqual(found.unread, ())
+        self.assertEqual(found, Discounts(20, ()))
 
     def test_disks_have_their_own_discount(self) -> None:
-        """40 x 0.5 + 30 at list = $50 of the $70, 71 cents of each dollar."""
+        """40 x 0.5 + 30 at list = $50 of the $70."""
         read = {("azure", "sub-1"): bill(Paid(40.0, 20.0), Paid(60.0, 60.0))}
         found = with_discounts([row(SUB, 40.0)], [disks(SUB, 10.0, 20.0)], bills(read))
         self.assertEqual(found.month, 50)
-        self.assertIn("Your bill pays 71 cents for each dollar", found.assumption)
         # The machines at list and the disks at a third: 40 + 30 / 3 = $50.
         read = {("azure", "sub-1"): bill(Paid(40.0, 40.0), Paid(60.0, 20.0))}
         self.assertEqual(with_discounts([row(SUB, 40.0)], [disks(SUB, 10.0, 20.0)], bills(read)).month, 50)
@@ -217,32 +210,36 @@ class WithDiscountsTest(unittest.TestCase):
         self.assertEqual(with_discounts(rows, [], bills(read)).month, 155)
 
     def test_no_discount_is_no_second_line(self) -> None:
-        """A bill at list, one that pays more, and one that isn't read: the saving stays $40, at 100 cents a dollar."""
+        """A bill at list, one that pays more, and one that isn't read: the saving stays $40."""
         for paid in (40.0, 46.0):
             found = with_discounts([row(SUB, 40.0)], [], bills({("azure", "sub-1"): bill(Paid(40.0, paid))}))
-            self.assertEqual((found.month, found.line, found.assumption, found.unread), (40, "", "", ()))
+            self.assertEqual(found, Discounts(None, ()))
         unread = "Billing of 1 subscription not read (access denied): it counts with no discount"
         found = with_discounts([row(SUB, 40.0)], [], bills({}, unread))
-        self.assertEqual((found.month, found.line, found.assumption, found.unread), (40, "", "", (unread,)))
+        self.assertEqual(found, Discounts(None, (unread,)))
+
+    def test_with_no_saving_nothing_is_said_of_the_bills(self) -> None:
+        """There is nothing that a discount could make smaller."""
+        unread = "Billing of 1 subscription not read (access denied): it counts with no discount"
+        self.assertEqual(with_discounts([row(SUB, 0.0)], [], bills({}, unread)), Discounts(None, ()))
 
     def test_a_discount_of_less_than_half_a_dollar_is_no_second_line(self) -> None:
         """40 x 0.99 = 39.6 rounds to the same $40; 40 x 0.98 = 39.2 rounds to $39."""
-        for paid, month, shown in ((99.0, 40, False), (98.0, 39, True)):
+        for paid, month in ((99.0, None), (98.0, 39)):
             found = with_discounts([row(SUB, 40.0)], [], bills({("azure", "sub-1"): bill(Paid(100.0, paid))}))
-            self.assertEqual((found.month, bool(found.line)), (month, shown))
+            self.assertEqual(found.month, month)
 
     def test_the_second_figure_never_passes_the_first(self) -> None:
         """Two disk rows of $10.40 are $10 each, $20 in all; their 20.80 at list, rounded once, would be $21."""
         rows = [disks(SUB, 10.4), disks(SUB, 10.4)]
         found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 50.0))}))
-        self.assertEqual((found.month, found.line), (20, ""))
+        self.assertIsNone(found.month)
         # At 98 cents they are worth 20.384, the $20 that the report says already.
         found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 49.0))}))
-        self.assertEqual((found.month, found.line), (20, ""))
-        # At half of list they are worth 20.80 x 0.5 = $10.40, 50 cents of each dollar.
+        self.assertIsNone(found.month)
+        # At half of list they are worth 20.80 x 0.5 = $10.40.
         found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 25.0))}))
         self.assertEqual(found.month, 10)
-        self.assertIn("Your bill pays 50 cents for", found.assumption)
 
     def test_rows_that_round_up_are_no_discount(self) -> None:
         """Two disk rows of $10.50 are $11 each, $22 in all; their 21.00 at list, rounded once, is no discount.
@@ -251,18 +248,9 @@ class WithDiscountsTest(unittest.TestCase):
         """
         rows = [disks(SUB, 10.5), disks(SUB, 10.5)]
         found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 50.0))}))
-        self.assertEqual((found.month, found.line, found.assumption), (22, "", ""))
+        self.assertIsNone(found.month)
         found = with_discounts([], rows, bills({("azure", "sub-1"): bill(NOTHING, Paid(50.0, 48.0))}))
-        self.assertEqual(found.line, "With your current discounts: $20 a month.")
-
-    def test_a_discount_never_costs_the_whole_dollar(self) -> None:
-        """$10,000 at 99.6 cents is $9,960: the line says 99 cents, never 100. At 1 cent, a dollar costs 1 cent."""
-        found = with_discounts([row(SUB, 10000.0)], [], bills({("azure", "sub-1"): bill(Paid(1000.0, 996.0))}))
-        self.assertEqual(found.month, 9960)
-        self.assertIn("Your bill pays 99 cents for", found.assumption)
-        found = with_discounts([row(SUB, 10000.0)], [], bills({("azure", "sub-1"): bill(Paid(1000.0, 10.0))}))
-        self.assertEqual(found.line, "With your current discounts: $100 a month.")
-        self.assertIn("Your bill pays 1 cent for", found.assumption)
+        self.assertEqual(found.month, 20)
 
     def test_a_bill_that_prices_nothing_a_saving_is_on_is_named(self) -> None:
         """sub-1's bill prices no machine, sub-2's and account-1's no disk: both count with no discount, and say so.
