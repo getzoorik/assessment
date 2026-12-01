@@ -183,7 +183,7 @@ class ScheduledJobs:
             less = self._cost(back)
             if less <= cost:
                 jobs, left, cost = others, back, less
-        if cost >= self._cost(state) or grows(left.machines, state.machines):
+        if not jobs or cost >= self._cost(state) or grows(left.machines, state.machines):
             return state
         return self._again.repeated(left)
 

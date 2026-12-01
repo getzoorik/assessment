@@ -262,14 +262,19 @@ class StepTest(unittest.TestCase):
         )
 
     def test_a_job_that_frees_no_more_than_it_costs_goes_back(self) -> None:
-        """Mail's core is beside web on m2, which stays for web: mail's copy would add $12. Report's frees m1."""
-        pods = [self.job("m1"), self.job("m2", 1000, MAIL), self.web("a", "m2")]
-        today = state([pool()], [machine("m1"), machine("m2")], pods)
-        step = self.step(today, {REPORT: 14 * HOUR, MAIL: 14 * HOUR})
+        """Mail's core is beside web on m2, which stays for web: mail's copy would add $12.17.
+
+        Report's copy frees m1 and sync's m3: 146 + 2 x 12.17.
+        """
+        sync = Workload("CronJob", "shop", "sync")
+        pods = [self.job("m1"), self.job("m2", 1000, MAIL), self.job("m3", job=sync), self.web("a", "m2")]
+        today = state([pool()], [machine("m1"), machine("m2"), machine("m3")], pods)
+        step = self.step(today, {job: 14 * HOUR for job in (REPORT, MAIL, sync)})
         left = step.apply(today)
-        self.assertEqual(month(left), 158)
-        self.assertEqual(where(left), {"report-m1": "job/shop/report/m1", "mail-m2": "m1", "a": "m1"})
-        self.assertEqual(list(step.changed(today, left)), [REPORT])
+        self.assertEqual(month(left), 170)
+        apart = {"report-m1": "job/shop/report/m1", "sync-m3": "job/shop/sync/m3"}
+        self.assertEqual(where(left), {**apart, "mail-m2": "m1", "a": "m1"})
+        self.assertEqual(list(step.changed(today, left)), [REPORT, sync])
 
     def test_a_job_that_frees_just_what_it_costs_goes_back(self) -> None:
         """Mail's copies of two machines cost half of $182.50 each, and free one of them for 182.50: web's 2 x 2 cores.
@@ -298,6 +303,13 @@ class StepTest(unittest.TestCase):
         left = step.apply(today)
         self.assertEqual((month(Spot().apply(today)), month(Spot().apply(left))), (803, 669))
         self.assertEqual(list(step.changed(today, left)), [REPORT])
+
+    def test_what_packing_alone_saves_is_no_jobs(self) -> None:
+        """Web's core on each of two machines fits one: $292 to 146. Report's beside it frees none, at 0.9 x 146."""
+        pods = [self.job("m1", 1000), self.web("a", "m1", 1000), self.web("b", "m2", 1000)]
+        today = state([pool()], [machine("m1"), machine("m2")], pods)
+        self.assertEqual(month(OneBigPool(today.machines).apply(today)), 146)
+        self.assertIs(self.run_on(today, hours=0.9 * 168 * HOUR), today)
 
     def test_jobs_that_cost_more_apart_stay(self) -> None:
         """Report and mail share m1 at 0.7 of the week each: 2 x 102.20 is more than 146, and one of them frees none."""
