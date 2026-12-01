@@ -1,12 +1,13 @@
 """The customer's own step on broken apps: which pods and apps are broken, and what their pods' going saves."""
 
 import unittest
+from dataclasses import replace
 from datetime import timedelta
-from typing import Any, List, Mapping, Sequence, Tuple
+from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.clusters import READ_AT
 from tests.unit.fleet import GIB, api_pod, machine, placed, pool, state
-from tests.unit.test_collect import snapshot
+from tests.unit.test_collect import node, snapshot
 from tests.unit.test_packed import names, where
 from tests.unit.test_part_search import cheaper, offer
 from zoorik.cloud.keys import AZURE, PLATFORM_NAMESPACES
@@ -26,6 +27,7 @@ GPU = "node pool gpu"
 CLUSTER = ClusterId(AZURE, "sub-one", "westeurope", "cluster-one")
 OLD = Workload("StatefulSet", "shop", "old")
 OLD_PODS = "1 pod in CrashLoopBackOff"
+DAY = timedelta(days=1)
 OFFERS = (offer("T4", 0.16, 4, 8), offer("T2", 0.1, 2, 8))
 
 
@@ -39,9 +41,10 @@ def crashing(name: str, **changes: Any) -> ApiPod:
     return waits(name, 120, Waiting(LOOP, 16), **changes)
 
 
-def found(*pods: ApiPod, owners: Sequence[Owned] = ()) -> Mapping[Workload, str]:
-    """Give the broken apps of a cluster of pods."""
-    return broken_apps(snapshot([], pods, owners=tuple(owners)))
+def found(*pods: ApiPod, owners: Sequence[Owned] = (), made: Optional[timedelta] = None) -> Mapping[Workload, str]:
+    """Give the broken apps of a cluster of pods, whose node n1 was made some time before the read, or isn't read."""
+    nodes = [] if made is None else [replace(node("n1", {}), created=READ_AT - made)]
+    return broken_apps(snapshot(nodes, pods, owners=tuple(owners)))
 
 
 def searched_twice(pod: Pod) -> ClusterState:
@@ -74,6 +77,7 @@ class FaultsTest(unittest.TestCase):
         for reason in ("ContainerCreating", "PodInitializing", ""):
             with self.subTest(reason):
                 self.assertEqual(faults(waits("a", 60, Waiting(reason, 0)), READ_AT), frozenset())
+                self.assertEqual(faults(waits("a", 60, Waiting(reason, 30)), READ_AT), frozenset())
 
     def test_a_pod_younger_than_an_hour_is_not_broken(self) -> None:
         """At 60 minutes it is, at 59 it isn't, and one that no node has had yet has no age."""
@@ -113,20 +117,36 @@ class BrokenAppsTest(unittest.TestCase):
         ]
         new = waits("api-2-a", 120, Waiting(PULL, 0), controller=("ReplicaSet", "api-2"))
         old = waits("api-1-a", 7200, controller=("ReplicaSet", "api-1"))
-        report = crashing("report-1-a", controller=("Job", "report-1"))
+        report = crashing("report-1-a", controller=("Job", "report-1"), node="n1")
         self.assertEqual(
-            found(new, old, report, owners=owners),
+            found(new, old, report, owners=owners, made=DAY),
             {Workload("CronJob", "shop", "report"): OLD_PODS},
         )
         self.assertIn(Workload("Deployment", "shop", "api"), found(new, owners=owners))
 
     def test_a_pod_that_nothing_recreates_is_an_app_of_its_own(self) -> None:
         """Beside a healthy one, a crashing bare pod is broken; each of its faults is in what is wrong with it."""
-        pod = waits("debug", 120, Waiting(PULL, 0), Waiting(LOOP, 16), controller=None)
+        pod = waits("debug", 120, Waiting(PULL, 0), Waiting(LOOP, 16), controller=None, node="n1")
         self.assertEqual(
-            found(pod, api_pod("shell", controller=None)),
+            found(pod, api_pod("shell", controller=None), made=DAY),
             {Workload("Pod", "shop", "debug"): "1 pod in CrashLoopBackOff and ImagePullBackOff"},
         )
+
+    def test_a_pod_that_may_end_is_broken_only_on_a_machine_that_didnt_come_for_it(self) -> None:
+        """A Job's, an operator's and a bare one, each 2 hours old: on a machine of a day, not on one a minute younger.
+
+        Nor on one that isn't read. A controller that keeps its pods running keeps their machine too, whatever its age.
+        """
+        for controller in (("Job", "report-1"), ("Workflow", "etl"), None):
+            with self.subTest(controller):
+                pod = crashing("a", controller=controller, node="n1")
+                self.assertEqual(list(found(pod, made=DAY).values()), [OLD_PODS])
+                self.assertEqual(found(pod, made=DAY - timedelta(minutes=1)), {})
+                self.assertEqual(found(pod), {})
+        for kind in ("ReplicaSet", "StatefulSet", "ReplicationController", "DaemonSet"):
+            with self.subTest(kind):
+                pod = crashing("a", controller=(kind, "a"), node="n1")
+                self.assertEqual(list(found(pod, made=timedelta(hours=2)).values()), [OLD_PODS])
 
     def test_what_the_platform_runs_is_not_the_customers_to_delete(self) -> None:
         """Nor is a static pod, in any of the platform's namespaces or with an add-on's label; a DaemonSet's is."""
@@ -134,7 +154,7 @@ class BrokenAppsTest(unittest.TestCase):
             with self.subTest(namespace):
                 self.assertEqual(found(crashing("a", namespace=namespace)), {})
         self.assertEqual(found(crashing("a", labels={ADDON_MODE: "EnsureExists"})), {})
-        self.assertEqual(found(crashing("a", controller=("Node", "m1"))), {})
+        self.assertEqual(found(crashing("a", controller=("Node", "n1"), node="n1"), made=DAY), {})
         daemons = found(crashing("a", controller=("DaemonSet", "agent")))
         self.assertEqual(daemons, {Workload("DaemonSet", "shop", "agent"): OLD_PODS})
 

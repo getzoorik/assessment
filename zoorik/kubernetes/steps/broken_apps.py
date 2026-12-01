@@ -5,11 +5,14 @@ at all, or crashes at least once every ten minutes on average since then: the ku
 ten minutes to be well again. An app is broken when every pod of it that the run read is. Static pods, and the pods that
 the platform runs for its own add-ons, aren't the customer's to delete.
 
+A Job's pod, and any that no lasting controller keeps, goes by itself some time, and a machine that came for it goes too
+and costs only those hours today. So such a pod is broken only on a machine that was made a day or more ago.
+
 The broken apps' pods go, with the closed machines that only they were on, and the cluster is packed and searched again.
 """
 
 from datetime import datetime, timedelta
-from typing import Dict, FrozenSet, List, Mapping, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from zoorik.cloud.keys import PLATFORM_NAMESPACES
 from zoorik.format import count
@@ -43,6 +46,10 @@ CANT_START = frozenset(
 )
 HOUR = timedelta(hours=1)
 SPELL = timedelta(minutes=10)
+# The controllers that keep their pods running all month. A Job's pods end, and another kind's may.
+LASTING = ("ReplicaSet", "StatefulSet", "ReplicationController", "DaemonSet")
+# A machine that has been there this long didn't come for a pod that ends.
+A_DAY = timedelta(days=1)
 
 
 def faults(pod: ApiPod, read_at: datetime) -> FrozenSet[str]:
@@ -58,6 +65,12 @@ def faults(pod: ApiPod, read_at: datetime) -> FrozenSet[str]:
     )
 
 
+def lasts(pod: ApiPod, made: Optional[datetime], read_at: datetime) -> bool:
+    """Tell whether a pod stays, or the machine it is on, made at some time, does when it goes."""
+    kept = pod.controller is not None and pod.controller.kind in LASTING
+    return kept or (made is not None and read_at - made >= A_DAY)
+
+
 def customers(pod: ApiPod) -> bool:
     """Tell whether a pod is the customer's to delete."""
     return not (pod.static or pod.namespace in PLATFORM_NAMESPACES or ADDON_MODE in pod.labels)
@@ -65,10 +78,12 @@ def customers(pod: ApiPod) -> bool:
 
 def broken_apps(snapshot: Snapshot) -> Dict[Workload, str]:
     """Give each broken app of a cluster, and what is wrong with its pods, such as 2 pods in CrashLoopBackOff."""
-    owners = owners_of(snapshot)
+    owners, read_at = owners_of(snapshot), snapshot.read_at
+    made = {node.name: node.created for node in snapshot.nodes}
     apps: Dict[Workload, List[FrozenSet[str]]] = {}
     for pod in snapshot.pods:
-        found = faults(pod, snapshot.read_at) if customers(pod) else frozenset()
+        counts = customers(pod) and lasts(pod, made.get(pod.node or ""), read_at)
+        found = faults(pod, read_at) if counts else frozenset()
         apps.setdefault(workload_of(pod, owners), []).append(found)
     return {
         app: f"{count(len(pods), 'pod')} in {' and '.join(sorted(frozenset().union(*pods)))}"
