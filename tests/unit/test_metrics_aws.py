@@ -145,6 +145,14 @@ class MachineTest(AwsUseCase):
         found = self.machine(agents(), machine(figures, {}, {}, short={"CPUUtilization"}), launched=WITHIN)
         self.assertEqual(found.hours, 0)
 
+    def test_an_instance_ran_no_time_beside_the_first_or_the_last_there_is(self) -> None:
+        """Nothing comes before the year 1 or after the year 9999, and nothing is written as a time that isn't one."""
+        for stamp in ("0001-01-01T00:00:00+00:00", "9999-12-31T23:55:00+00:00", "2026-01-04T11:00Z", "now"):
+            figures = {**every_5_minutes(11, 0, 5, 10), stamp: 10.0}
+            with self.subTest(stamp):
+                call = machine(figures, {}, {}, short={"CPUUtilization"})
+                self.assertEqual(self.machine(agents(), call, launched=WITHIN).hours, 1 / 12)
+
     def test_an_agent_covers_the_hours_of_an_instance_that_started_in_the_window(self) -> None:
         """Its memory is read by hours, and its CPU every 5 minutes: 75% used in the only hour leaves 8 GiB."""
         calls = (

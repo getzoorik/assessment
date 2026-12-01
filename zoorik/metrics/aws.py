@@ -4,7 +4,7 @@ CloudWatch keeps the figures of each minute, so an hour's Maximum is its busiest
 Nitro instance: AWS gives no busiest minute of the others, so they aren't measured.
 """
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar, Union
 
 from zoorik.cloud.aws import AwsCli, CloudWatchSeries, Maxima
@@ -204,9 +204,8 @@ def hour_of(stamp: str) -> str:
 
 def whole(stamps: Iterable[str]) -> int:
     """Count the short times an instance is sure to have run all of: those it ran before and after too."""
-    times = {time for time in map(utc_time, stamps) if time is not None}
-    step = timedelta(seconds=SHORT)
-    return sum(time - step in times and time + step in times for time in times)
+    times = {(time - datetime.min) // timedelta(seconds=SHORT) for time in map(utc_time, stamps) if time is not None}
+    return sum(time - 1 in times and time + 1 in times for time in times)
 
 
 def memory_left(used: Optional[float], memory: Optional[int]) -> Optional[float]:

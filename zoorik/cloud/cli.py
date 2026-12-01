@@ -74,9 +74,10 @@ def utc_text(moment: datetime) -> str:
 def utc_time(text: str) -> Optional[datetime]:
     """Read a UTC time as the clouds' APIs give it, to the second; None for a text that isn't one."""
     try:
-        return datetime.fromisoformat(text[: len("2026-01-05T09:00:00")])
+        moment = datetime.fromisoformat(text[: len("2026-01-05T09:00:00")])
     except ValueError:
         return None
+    return moment if moment.tzinfo is None else None
 
 
 def kubeconfig_file(temp_root: str, identity: Sequence[str]) -> str:
