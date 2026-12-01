@@ -207,6 +207,7 @@ class AzureTypeTest(unittest.TestCase):
         """As the size lists it, else as Microsoft's figures compare its series, else by its threads a core."""
         cases: List[Tuple[str, Dict[str, Any], float]] = [
             ("Standard_D4s_v3", {"ACUs": "160"}, 160),
+            ("Standard_D4s_v5", {"ACUs": "0"}, 200),
             ("Standard_B2ms", {}, 210),
             ("Standard_B2s_v2", {}, 200),
             ("Standard_B2as_v2", {}, 230),

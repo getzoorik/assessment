@@ -162,7 +162,7 @@ def sends(name: SizeName, vcpus: int) -> float:
 
 def core_of(sku: ComputeSku, name: SizeName, unknown: float) -> float:
     """Give how fast a size's vCPU is, in compute units, as its SKU lists them or Microsoft's benchmarks compare it."""
-    if sku.acus is not None:
+    if sku.acus:
         return sku.acus
     compared = CORES.get((name.series, name.version, AMD in name.letters))
     if compared is not None and ARM_LETTER not in name.letters:
