@@ -27,7 +27,7 @@ from zoorik.kubernetes.catalogue import (
 )
 from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, NODE_GROUP, NODE_POOL
 from zoorik.kubernetes.extras import Extra
-from zoorik.kubernetes.model import ClusterId, ClusterState, Machine, Rate
+from zoorik.kubernetes.model import ClusterId, ClusterState, Hold, Machine, Rate
 from zoorik.kubernetes.placement import ARCH_LABEL, OS_LABEL
 from zoorik.kubernetes.steps import Pipeline, month
 from zoorik.kubernetes.steps.cheaper_types import Candidate, CheaperTypes, Planned, disks_in, nodes_of, part_of, plans
@@ -397,6 +397,10 @@ class ByPool:
     def system(self, machine: Machine) -> System:
         """Give Linux, which every machine's price holds."""
         return System.LINUX
+
+    def hold(self, machine: Machine) -> Optional[Hold]:
+        """Give None."""
+        return None
 
 
 class OfferCostTest(unittest.TestCase):

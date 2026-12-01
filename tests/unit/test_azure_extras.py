@@ -9,7 +9,7 @@ from tests.unit.clis import Page, PriceServer
 from tests.unit.fleet import TYPE
 from tests.unit.test_azure_disks import URL, item
 from tests.unit.test_cheaper_types import kind
-from tests.unit.test_collect import TYPE_LABEL, aks_read, node
+from tests.unit.test_collect import TYPE_LABEL, aks_read, node, snapshot
 from tests.unit.test_fees import DEFENDER_URL, vcpu
 from zoorik.cloud.azure import AzureCli, Container, OsDisk
 from zoorik.cloud.keys import AZURE
@@ -19,7 +19,7 @@ from zoorik.kubernetes.azure_extras import AksExtras, AzureExtras, default_size
 from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
-from zoorik.kubernetes.model import ClusterId
+from zoorik.kubernetes.model import ClusterId, ClusterRead, Hold
 from zoorik.kubernetes.placement import OS_LABEL
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AzureFees
@@ -99,6 +99,21 @@ def new(disk: OsDisk, machine_type: str, vcpus: int, *kinds: str) -> Dict[str, O
     """Give what a new machine of each of kinds costs in a pool of one machine, with disk."""
     found = read([aks_node("aks-0", machine_type, vcpus)], {"aks-0": disk})
     return {each: found.new(APPS, TYPES[each.lower()]) for each in kinds}
+
+
+class HoldTest(unittest.TestCase):
+    """What keeps a machine charged for while it doesn't run."""
+
+    def test_its_pool_says_it(self) -> None:
+        """As its cluster's record does; nothing keeps a machine of another pool so."""
+        nodes = [aks_node("aks-0"), aks_node("aks-1", pool="hosts")]
+        source = ClusterRead(snapshot(nodes), {}, holds={"node pool hosts": Hold.HOST})
+        cli = made_cli(covered=False)
+        cli.os_disks.return_value = {}
+        served = AzureDiskPrices(PriceServer({URL: {"Items": ITEMS}}))
+        state = collect(CLUSTER, source).state
+        found = AzureExtras(cli, ["sub-one"], served, NO_FEES).read(CLUSTER, source, state, TYPES)
+        self.assertEqual([found.hold(each) for each in state.machines], [None, Hold.HOST])
 
 
 class NewDiskTest(unittest.TestCase):

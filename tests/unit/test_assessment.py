@@ -9,10 +9,10 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from tests.replay.clusters import READ_AT
 from tests.replay.fake_cloud import CapturingConsole
-from tests.unit.fleet import GIB, TYPE, Costs, api_pod, disk, machine, placed, pool, state
+from tests.unit.fleet import APPS, GIB, TYPE, Costs, api_pod, disk, machine, placed, pool, state
 from tests.unit.test_broken_apps import searched_twice
 from tests.unit.test_cheaper_types import kind
-from tests.unit.test_collect import TYPE_LABEL, aks_read, node
+from tests.unit.test_collect import NO_VOLUMES, TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.console import Progress
 from zoorik.errors import AssessmentError
@@ -50,12 +50,21 @@ from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.discovery import Found
 from zoorik.kubernetes.extras import Extra
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterResult, KubernetesResult, Rate, StepResult, Unread
+from zoorik.kubernetes.model import (
+    ClusterId,
+    ClusterRead,
+    ClusterResult,
+    Hold,
+    KubernetesResult,
+    Rate,
+    StepResult,
+    Unread,
+)
 from zoorik.kubernetes.placement import ARCH_LABEL, OS_LABEL
 from zoorik.kubernetes.steps.broken_apps import CRASHING
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
-from zoorik.pricing.machines import Capacity, System
+from zoorik.pricing.machines import AllDay, Capacity, System
 from zoorik.savings import DIRECT, INDIRECT, Item, Kind, Place, Saving
 
 REGION = "westeurope"
@@ -144,6 +153,13 @@ class RatedTest(unittest.TestCase):
         self.assertEqual(found.rate, Rate(0.2, 0.03764, 21.68, 0.08, (0, 4), 19.5))
         assert found.rate is not None
         self.assertAlmostEqual(found.rate.month, 195.1572)
+
+    def test_a_machine_says_what_keeps_it_charged_for(self) -> None:
+        """As its pool does; one in another pool is charged for only while it runs."""
+        machines = [machine("m1", hourly=None), machine("m2", hourly=None, pool="node pool other")]
+        costs = Costs(holds={APPS: Hold.RESERVATION})
+        found = rated(CLUSTER, state([pool()], machines, []), prices(0.2, 0.08), costs)
+        self.assertEqual([each.hold for each in found.machines], [Hold.RESERVATION, None])
 
     def test_a_type_with_no_spot_price_has_its_list_price_alone(self) -> None:
         """Nothing is spot for it, and nothing is wrong with its price."""
@@ -357,6 +373,35 @@ class AssessTest(unittest.TestCase):
         self.assertEqual((result.gpu_machines, result.windows_machines), (2, 0))
         (row,) = [row for row in result.manual if row.row == "Cheaper GPU machines"]
         self.assertEqual(row.unread, ("GPU machines: their GPU isn't known to be whole",))
+
+    def test_the_machines_that_run_all_day_are_those_after_every_step(self) -> None:
+        """Five machines that three cores each fill. With a spot price one of them, 20%, is on spot, and four are left.
+
+        A cluster with no apps keeps none, unless something that tells couldn't be read, as another row counts it whole.
+        Those that may be on a host are named, but not there.
+        """
+        nodes = [
+            node(f"m{number}", {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for number in range(5)
+        ]
+        web = [api_pod(f"web-{each.name}", 3000, node=each.name, controller=("StatefulSet", "web")) for each in nodes]
+        dns = [replace(each, namespace="kube-system") for each in web]
+        unsure, hosts = Costs(holds={APPS: Hold.UNKNOWN}), "5 machines not in the 1-year commitment: may be on a"
+        read, unread = NO_VOLUMES, replace(NO_VOLUMES, reason="denied")
+        for pods, storage, spot, costs, number, note in (
+            (web, read, NO_SPOT_PRICE, Costs(), 5, ()),
+            (web, read, 0.05, Costs(), 4, ()),
+            (web, read, NO_SPOT_PRICE, unsure, 0, (f"{hosts} dedicated host",)),
+            (dns, read, NO_SPOT_PRICE, Costs(), 0, ()),
+            (dns, read, NO_SPOT_PRICE, unsure, 0, ()),
+            (dns, unread, NO_SPOT_PRICE, Costs(), 5, ()),
+        ):
+            with self.subTest(number=number, spot=spot):
+                source = aks_read(nodes, pods, storage=storage)
+                reading = Reading(CLUSTER, source, collect(CLUSTER, source))
+                result = assess(reading, {}, prices(0.2, spot), Planned({}, ()), costs)
+                expected = AllDay(AZURE, REGION, TYPE, number, System.LINUX)
+                self.assertEqual(result.all_day, (expected,) if number else ())
+                self.assertEqual(tuple(each for each in result.cost_notes if "on spot" not in each), note)
 
     def test_the_big_pool_is_packed_before_the_search_and_again_after_it(self) -> None:
         """A pod on a regular machine of 4 cores at $0.20, $146, and one on a spot machine of 4 at $0.10, $73.
@@ -665,7 +710,7 @@ class ManualTest(unittest.TestCase):
 
 def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
     """Give what the part found on a cluster that went through steps, and nothing else of it."""
-    return ClusterResult(where, (), steps, (), (), 0, 0, 0, None, None, (), None, (), ())
+    return ClusterResult(where, (), steps, (), (), 0, 0, 0, None, None, (), None, (), (), ())
 
 
 class MayHavePricesTest(unittest.TestCase):

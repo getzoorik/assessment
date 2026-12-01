@@ -261,6 +261,7 @@ CRON_JOB = Fields(
         "spec": Fields({"schedule": WHOLE, "suspend": WHOLE}),
     }
 )
+NAMESPACE = Fields({"metadata": Fields({"name": WHOLE, "labels": WHOLE})})
 CLAIM = Fields({"metadata": Fields({"name": WHOLE, "namespace": WHOLE}), "spec": Fields({"volumeName": WHOLE})})
 VOLUME = Fields(
     {
@@ -355,8 +356,9 @@ AUTOSCALERS = Kind(
     option="--show-managed-fields",
 )
 CRON_JOBS = Kind("cronjobs", "cronjobs.batch", "/apis/batch/v1/cronjobs", "CronJob", CRON_JOB)
+NAMESPACES = Kind("namespaces", "namespaces", "/api/v1/namespaces", "Namespace", NAMESPACE)
 # A cluster where one of these can't be read is read without it, and only what needs it is left out of the saving.
-OPTIONAL_KINDS = (CLAIMS, VOLUMES, CSI_NODES, LIMIT_RANGES, AUTOSCALERS, CRON_JOBS)
+OPTIONAL_KINDS = (CLAIMS, VOLUMES, CSI_NODES, LIMIT_RANGES, AUTOSCALERS, CRON_JOBS, NAMESPACES)
 
 
 # ---------------------------------------------------------------- keeping the allowed fields
@@ -668,6 +670,14 @@ class CronJob:
     name: str
     schedule: str
     suspended: bool
+
+
+@dataclass(frozen=True)
+class Namespace:
+    """A namespace, by its name and its labels."""
+
+    name: str
+    labels: Mapping[str, str]
 
 
 @dataclass(frozen=True)
@@ -996,6 +1006,12 @@ def read_cron_job(record: Record) -> CronJob:
     metadata, spec = record.record("metadata"), record.record("spec")
     suspended = bool(spec.optional_flag("suspend"))
     return CronJob(metadata.text("namespace"), metadata.text("name"), spec.text("schedule"), suspended)
+
+
+def read_namespace(record: Record) -> Namespace:
+    """Read one namespace."""
+    metadata = record.record("metadata")
+    return Namespace(metadata.text("name"), _texts(metadata, "labels"))
 
 
 def read_claim(record: Record) -> PersistentVolumeClaim:

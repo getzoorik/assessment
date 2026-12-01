@@ -4,9 +4,26 @@
  ],
  "result": {
   "after": 203,
-  "all_day": [],
+  "all_day": [
+   {
+    "cloud": "azure",
+    "count": 1,
+    "kind": "Standard_D4s_v5",
+    "region": "westeurope",
+    "system": "Linux"
+   }
+  ],
   "clusters": [
    {
+    "all_day": [
+     {
+      "cloud": "azure",
+      "count": 1,
+      "kind": "Standard_D4s_v5",
+      "region": "westeurope",
+      "system": "Linux"
+     }
+    ],
     "apps": [],
     "cheaper_types": [],
     "cluster": {

@@ -192,6 +192,11 @@ def machine_item(sku: str, product: str, meter: str, price: float) -> Json:
     }
 
 
+def for_a_year(sku: str, hourly: float) -> Json:
+    """Make a reservation of a machine type for a year, at a price an hour."""
+    return {**machine_item(sku, "Virtual Machines", sku, hourly * 8760), "reservationTerm": "1 Year"}
+
+
 def retail_prices(terms: str, *items: Json, region: str = REGION) -> Fetch:
     """Make the fetch of a region's retail prices that terms name, whose list holds items."""
     query = f"armRegionName eq '{region}' and {terms}"
@@ -208,14 +213,16 @@ def machine_prices(*items: Json) -> Fetch:
     return retail_prices(terms, *items)
 
 
-# A D4s v5 machine costs $0.20 an hour, or $0.04 on spot; an F4s v2 $0.17, or $0.05.
+# A D4s v5 machine costs $0.20 an hour, $0.04 on spot, or $0.13 for a year; an F4s v2 $0.17, $0.05 or $0.11.
 D4S_ITEMS = (
     machine_item(D4S, "Virtual Machines Dsv5 Series", "D4s v5", 0.2),
     machine_item(D4S, "Virtual Machines Dsv5 Series", "D4s v5 Spot", 0.04),
+    for_a_year(D4S, 0.13),
 )
 F4S_ITEMS = (
     machine_item(F4S, "Virtual Machines FSv2 Series", "F4s v2", 0.17),
     machine_item(F4S, "Virtual Machines FSv2 Series", "F4s v2 Spot", 0.05),
+    for_a_year(F4S, 0.11),
 )
 MACHINE_PRICES = machine_prices(*D4S_ITEMS)
 CANDIDATE_PRICES = machine_prices(*D4S_ITEMS, *F4S_ITEMS)
@@ -431,6 +438,7 @@ def worked_figure(window: SampleWindow = WINDOW) -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     sample = top(*(f"shop  {name}  app  700m  1000Mi" for names in layout.values() for name in names))
     return Cluster(objects, (sample,) * window.samples)
@@ -470,6 +478,7 @@ def quiet_hours() -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [scaled],
         "cronjobs": [],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
 
@@ -521,6 +530,7 @@ def own_steps() -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [scaled],
         "cronjobs": [cron_job("shop", "report", "0 9 * * *")],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  2700m  1000Mi" for _, name in names)),))
 
@@ -545,6 +555,7 @@ def sites(nodes: Sequence[Json], pods: Mapping[str, str]) -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  900Mi" for name in pods.values())),))
 
@@ -585,6 +596,7 @@ def with_disks() -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  700m  700Mi" for name in layout.values())),))
 
@@ -994,6 +1006,7 @@ def node_kinds(window: SampleWindow = WINDOW) -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     sample = top(
         "shop  web-1  app  100m  200Mi",
@@ -1264,6 +1277,7 @@ def auto_mode() -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  web-{number}  app  450m  900Mi" for number in machines)),))
 

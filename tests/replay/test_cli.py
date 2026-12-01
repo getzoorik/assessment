@@ -443,13 +443,13 @@ class WholeEstateTest(unittest.TestCase):
     def test_page_two_counts_each_manual_step(self) -> None:
         """The rows of the second table, each with its dollars, and their total.
 
-        Nights and weekends 169, a commitment 139, load balancers 18, machines that never joined 219, disks attached to
+        Nights and weekends 169, a commitment 182, load balancers 18, machines that never joined 219, disks attached to
         nothing 30, cheaper disks 24 and 9, the stopped VM 146, a cheaper type 146, ARM 29 and what nothing uses 59:
-        $988 in all.
+        $1,031 in all.
         """
         second = finished(whole_estate()).pages[1]
         figures = [line.lstrip("\u2212$") for line in second if re.fullmatch(r"\u2212\$[\d,]+", line)]
-        self.assertEqual(figures, ["169", "139", "18", "219", "30", "24", "9", "146", "146", "29", "59", "988"])
+        self.assertEqual(figures, ["169", "182", "18", "219", "30", "24", "9", "146", "146", "29", "59", "1,031"])
 
 
 class DiscountsTest(unittest.TestCase):

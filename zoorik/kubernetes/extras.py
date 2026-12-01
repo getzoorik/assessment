@@ -14,7 +14,7 @@ from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.collect import WINDOWS
 from zoorik.kubernetes.kubelet import MILLICORES
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Hold, Machine
 from zoorik.kubernetes.placement import OS_LABEL
 from zoorik.pricing.machines import System
 
@@ -50,6 +50,9 @@ class Extras(Protocol):
 
     def system(self, machine: Machine) -> Union[System, str]:
         """Give the system that a machine's list price holds, or why that isn't known."""
+
+    def hold(self, machine: Machine) -> Optional[Hold]:
+        """Give what keeps a machine charged for while it doesn't run; None when nothing does."""
 
 
 class ExtraReader(Protocol):

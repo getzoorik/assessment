@@ -26,7 +26,7 @@ AWS_REFUSED = (
 )
 REFUSED: Mapping[str, Completed] = {"az": Completed(1, "", AZ_REFUSED), "aws": Completed(254, "", AWS_REFUSED)}
 # What the whole estate saves, what that is worth with its discounts, and what its manual steps save.
-SAVING, WORTH, MANUAL = 1179, 977, 988
+SAVING, WORTH, MANUAL = 1179, 977, 1031
 
 
 class Refusal(NamedTuple):
@@ -54,26 +54,26 @@ BOTH = "Non-production off at nights and weekends; A 1-year commitment; Disks at
 BOTH += "Cheaper disks with a 99% speed promise; Stopped VMs still billed; Cheaper VM types; ARM VM types"
 
 AZURE: Tuple[Refusal, ...] = (
-    # The bill: the Azure rows' 586 and 176 are worth what they save, 586 + 337.50 + 1 + 176 + 41 = 1,141.50, and the
-    # half of vm-one's year that the reservation paid for counts too, 139 + 51.10 = 189.80: 988 - 139 + 190.
+    # The bill: the Azure rows' 586 and 176 are worth what they save, 586 + 337.50 + 1 + 176 + 41 = 1,141.50, and what
+    # the reservation paid for counts too, 43.80 + 102.20 + 87.60 = 233.60: 1,031 - 182 + 234.
     Refusal(
         ("CostManagement/query",),
         SAVING,
         1142,
-        1039,
+        1083,
         ("A 1-year commitment; Your current discounts Billing of 1 subscription not read (access denied): ",),
     ),
-    # What uses nothing: the AWS half of the last row, 22.05, is left, 988 - 59 + 22.
+    # What uses nothing: the AWS half of the last row, 22.05, is left, 1,031 - 59 + 22.
     Refusal(
         (graph(RESOURCES_QUERY),),
         SAVING,
         WORTH,
-        951,
+        994,
         ("Unused resources Azure's unused resources not read: Resource Graph: access denied",),
     ),
     # Azure Monitor: the Azure VM has no pool, 176, worth 158.40. Of the rows, i-09's 94 of the nights, i-07's 88 of a
-    # commitment, the 4 of gp3 and the stopped VM, which stays 146, but no VM's type and no Azure disk's:
-    # 988 - 75 - 51 - 20 - 9 - 146 - 29.
+    # commitment, the 4 of gp3 and the stopped VM, which stays 146, but no VM's type and no Azure disk's. The
+    # reservation pays for all of the AKS cluster's machine: 1,031 - 75 - 182 + 88 - 20 - 9 - 146 - 29.
     Refusal(
         ("metrics:getBatch",),
         SAVING - 176,
@@ -87,12 +87,13 @@ AZURE: Tuple[Refusal, ...] = (
     ),
     # The VMs' sizes: no cheaper machine type for the cluster (66), whose quiet times save 166 of a D4s v5 in place of
     # 144, and spot 58 in place of 44; and no pool, 176. vm-build has no cheaper type, so its nights save 0.40 x 469.29
-    # = 187.72 and the row 281.58: 988 - 169 + 282 - 146 - 29.
+    # = 187.72 and the row 281.58. Of the 292 that the reservation leaves of a D4s v5's 146 and vm-one's 292, a year
+    # saves 0.35, 102.20, and the row 189.80: 1,031 - 169 + 282 - 182 + 190 - 146 - 29.
     Refusal(
         ("Microsoft.Compute/skus",),
         SAVING - 66 + 22 + 14 - 176,
         797,
-        926,
+        977,
         (
             "Cheaper machine types not counted: machine types not readable for westeurope: access denied",
             f"{BOTH} Azure's VM sizes in westeurope not read: access denied",
@@ -107,7 +108,7 @@ AZURE: Tuple[Refusal, ...] = (
         ("Defender for Containers fee not known: access denied",),
     ),
     # The changes of the last 14 days: without them no VM or disk is known to be as it was. No pool, 176; vm-build has
-    # no cheaper type, as above, and no year for vm-one: 988 - 169 + 282 - 51 - 20 - 9 - 146 - 29.
+    # no cheaper type, as above, and no year for vm-one: 1,031 - 169 + 282 - 182 + 88 - 20 - 9 - 146 - 29.
     Refusal(
         (graph(CHANGES_QUERY),),
         SAVING - 176,
@@ -131,12 +132,12 @@ AZURE: Tuple[Refusal, ...] = (
         MANUAL,
         (f"{VMS}Azure's autoscale settings not read: access denied",),
     ),
-    # The disks: no pool, 176, and no row of them on Azure, 988 - 20 - 20 - 9.
+    # The disks: no pool, 176, and no row of them on Azure, 1,031 - 20 - 20 - 9.
     Refusal(
         (graph(DISK_QUERY),),
         SAVING - 176,
         819,
-        939,
+        982,
         (
             "VMs not listed: Resource Graph: access denied",
             f"{DISKS}Azure's disks not read: access denied",
@@ -158,12 +159,12 @@ AWS: Tuple[Refusal, ...] = (
     ),
     # CloudWatch: no pool for i-07, 41, whose vol-07 then goes to a gp3 with a gp2's 250 MB/s, 10 - 5 = 5, where the
     # root volume of i-09 isn't measured: 24 - 4 + 5. No nights for i-09, no year for i-07 and no idle load balancer:
-    # 988 - 94 - 88 - 24 + 25 - 59 + 40.
+    # 1,031 - 94 - 182 + 95 - 24 + 25 - 59 + 40.
     Refusal(
         ("cloudwatch", "get-metric-data"),
         SAVING - 41,
         936,
-        788,
+        832,
         (
             "/data stays on its disks: metrics not readable: access denied",
             "Shared load balancer (EKS) Requests of load balancers in eu-west-1: access denied",
@@ -193,7 +194,7 @@ AWS: Tuple[Refusal, ...] = (
         ("ec2", "describe-addresses"),
         SAVING,
         WORTH,
-        984,
+        1027,
         ("Unused resources Public IPs not listed in eu-west-1: access denied",),
     ),
     # The kinds of which the estate has none.
@@ -225,12 +226,12 @@ AWS: Tuple[Refusal, ...] = (
         MANUAL,
         ("Unused resources Classic Load Balancers not listed in eu-west-1: access denied",),
     ),
-    # The load balancers: none to share, 18, and none idle, 18.40: 988 - 18 - 59 + 40.
+    # The load balancers: none to share, 18, and none idle, 18.40: 1,031 - 18 - 59 + 40.
     Refusal(
         ("elbv2", "describe-load-balancers"),
         SAVING,
         WORTH,
-        951,
+        994,
         (
             "Shared load balancer (EKS) Load balancers in eu-west-1: access denied",
             "Unused resources Load balancers not listed in eu-west-1: access denied",
@@ -252,13 +253,13 @@ AWS: Tuple[Refusal, ...] = (
         ("pricing", "get-products", "AmazonVPC"),
         SAVING,
         WORTH,
-        984,
+        1027,
         ("Unused resources 1 public IP not counted: access denied",),
     ),
     # The account, or its regions: Azure alone is left, 586 + 176 = 762, worth 439.50 + 158.40 = 597.90.
-    # 75 + 51 + 146 + 20 + 20 + 9 + 146 + 146 + 29 + 37 = 679, the last row being 36.50.
-    Refusal(("sts", "get-caller-identity"), 762, 598, 679, ("AWS Access denied",)),
-    Refusal(("ec2", "describe-regions"), 762, 598, 679, ("AWS Could not list the account's regions: access denied",)),
+    # 75 + 95 + 146 + 20 + 20 + 9 + 146 + 146 + 29 + 37 = 723, the last row being 36.50.
+    Refusal(("sts", "get-caller-identity"), 762, 598, 723, ("AWS Access denied",)),
+    Refusal(("ec2", "describe-regions"), 762, 598, 723, ("AWS Could not list the account's regions: access denied",)),
 )
 
 

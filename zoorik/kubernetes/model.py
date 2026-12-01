@@ -6,7 +6,8 @@ is how costs are rounded and reported. Requests are in scheduler units: CPU in m
 resource in whole units, and one pod slot under "pods".
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
 from typing import FrozenSet, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.aws import Ec2Instance
@@ -28,6 +29,15 @@ UNBOUNDED = 2**31 - 1
 Resources = Mapping[str, int]
 # A line: a pool's id, a machine type, how it is bought, and why it has no price; "" for one that has one.
 LineKey = Tuple[str, Optional[str], Optional[Capacity], str]
+
+
+class Hold(Enum):
+    """What keeps a machine charged for while it doesn't run."""
+
+    RESERVATION = "its capacity is reserved"
+    HOST = "its host is dedicated"
+    # The run can't tell whether something does.
+    UNKNOWN = "not known"
 
 
 @dataclass(frozen=True)
@@ -56,6 +66,8 @@ class ClusterRead:
     no_arm: str = ""
     # An AKS cluster's Windows licence, such as Windows_Server for one of the customer's own; "" for none.
     licence: str = ""
+    # What keeps the machines of an AKS cluster's pools charged for, by the pool's id.
+    holds: Mapping[str, Hold] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -124,6 +136,8 @@ class Machine:
     open: bool = True
     # The labels that a machine a step makes may have or not, whatever labels holds; none on a node.
     unsure: FrozenSet[str] = frozenset()
+    # None when it is charged for only while it runs, as a machine a step makes is.
+    hold: Optional[Hold] = None
 
 
 @dataclass(frozen=True)
@@ -306,6 +320,8 @@ class ClusterResult:
     cost_notes: Tuple[str, ...]
     # What the customer can save on it with steps of their own, worked out on what the steps leave: a row for each.
     manual: Tuple[Saving, ...]
+    # The machines that run all day at their regular price, after all those steps.
+    all_day: Tuple[AllDay, ...]
 
     @property
     def today(self) -> int:

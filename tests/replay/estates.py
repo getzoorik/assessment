@@ -222,8 +222,10 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
     The manual steps:
     - vm-build and i-09 aren't production and ran all of the window: vm-build, on the cheaper types below, 0.16 x (730 -
       260.71) = 75.09, and i-09 0.20 x 469.29 = 93.86: $169.
-    - A 1-year commitment to vm-one saves (0.40 - 0.26) x 730 = 102.20, but today's reservation pays for half of it: 360
-      of 720 hours, so 51.10. To i-07 it saves (0.40 - 0.28) x 730 = 87.60: $139.
+    - A 1-year commitment to the AKS cluster's regular machine and to vm-one: today's reservation pays for 360 of 720
+      hours at 0.40, 146 a month, so for all 0.17 x 730 = 124.10 of the first, whose share is the largest, and 21.90 of
+      the other's 0.40 x 730 = 292. Of the 270.10 left a commitment saves 0.14 / 0.40, 94.54. To i-07 it saves (0.40 -
+      0.28) x 730 = 87.60: $182.
     - The EKS cluster's two Ingresses can share a load balancer: 730 x 0.0252 = 18.40 for the one that goes, $18.
     - Two machines never joined their clusters, 146 + 73 = $219.
     - A P10 and a gp2 of 100 GB are attached to nothing, 20 + 10 = $30.
@@ -283,7 +285,10 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
 
 
 def clusters_only() -> Estate:
-    """Make the public AKS cluster in Azure Cloud Shell, one sample: no VM with data disks, so no Disks pages."""
+    """Make the public AKS cluster in Azure Cloud Shell, one sample: no VM with data disks, so no Disks pages.
+
+    A 1-year commitment to the regular machine it keeps saves (0.17 - 0.11) x 730 = $44 a month.
+    """
     clusters = aks_public()
     calls = azure_reads(clusters.calls, nodes=[f"node-{number}" for number in range(1, 7)])
     run = replace(scenario("clusters-only", calls, clusters.fetches, installed=("az", "kubectl")), facts=CLOUD_SHELL)

@@ -240,6 +240,9 @@ STOP_SETTINGS = ("scaleDownMode", "scaleSetEvictionPolicy")
 STOPS = "Deallocate"
 # The priority of a pool, or of a VM, on spot.
 SPOT = "Spot"
+# The type of a pool that is a scale set, and the mode of node auto-provisioning where it makes the machines.
+SCALE_SETS = "VirtualMachineScaleSets"
+PROVISIONED = "Auto"
 CONTAINERS_QUERY = f"""resourcecontainers
 | where type in~ ('microsoft.resources/subscriptions', '{RESOURCE_GROUP_TYPE}')
 | project id, type, subscriptionId, name, tags, offer = tostring(properties.subscriptionPolicies.quotaId)
@@ -397,6 +400,11 @@ class AksCluster:
     defender: bool
     # The Kubernetes version it runs, such as 1.30.4; "" when not given.
     version: str
+    # Its pools on reserved capacity, and on dedicated hosts.
+    reserved_pools: FrozenSet[str]
+    host_pools: FrozenSet[str]
+    # Azure stops a cluster only when all its pools are scale sets and node auto-provisioning makes it no machines.
+    stoppable: bool
 
     @property
     def no_arm(self) -> str:
@@ -1325,12 +1333,23 @@ def _cluster(subscription: str, record: Record) -> AksCluster:
         licence=record.known_record("windowsProfile").known_text("licenseType"),
         defender=sensor.known_flag("enabled"),
         version=record.known_text("currentKubernetesVersion"),
+        reserved_pools=frozenset(
+            pool.known_text("name") for pool in pools if pool.known_text("capacityReservationGroupId")
+        ),
+        host_pools=frozenset(pool.known_text("name") for pool in pools if pool.known_text("hostGroupId")),
+        stoppable=_stoppable(record, pools),
     )
 
 
 def _aks_sku(record: Record) -> AksSku:
     """Read a cluster's SKU."""
     return AksSku(record.known_text("name"), record.known_text("tier"))
+
+
+def _stoppable(record: Record, pools: Sequence[Record]) -> bool:
+    """Tell whether Azure stops an AKS cluster."""
+    scale_sets = bool(pools) and all(pool.known_text("type") == SCALE_SETS for pool in pools)
+    return scale_sets and record.known_record("nodeProvisioningProfile").known_text("mode") != PROVISIONED
 
 
 def _keeps_stopped(pool: Record) -> bool:

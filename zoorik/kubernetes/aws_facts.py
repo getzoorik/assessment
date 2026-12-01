@@ -7,7 +7,7 @@ from zoorik.cloud.aws import RUNNING_EKS, STANDARD_TIER, AwsCli, EksCluster
 from zoorik.cloud.cli import Window
 from zoorik.environment import Labels, tag_texts
 from zoorik.errors import AssessmentError
-from zoorik.kubernetes.facts import Facts, Fee, fee_price
+from zoorik.kubernetes.facts import Facts, Fee, Off, fee_price
 from zoorik.metrics.model import METRIC_DAYS
 from zoorik.pricing.fees import AwsFees
 from zoorik.system.clock import Clock
@@ -45,6 +45,8 @@ class AwsFacts:
             support=support,
             hourly=self._hourly(record, support),
             settled=record.status == SETTLED,
+            unheard=None,
+            off=Off.EMPTIED,
         )
 
     def _tier(self, record: EksCluster) -> Union[Fee, str, None]:

@@ -3,6 +3,7 @@
 import dataclasses
 import tempfile
 import unittest
+from enum import Enum
 from functools import partial
 from typing import Dict, List, Mapping, Sequence, Tuple
 
@@ -72,7 +73,7 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
-from zoorik.savings import DIRECT, INDIRECT, Kind, Place, Saving
+from zoorik.savings import DIRECT, INDIRECT, Place, Saving
 from zoorik.system.clock import Clock
 from zoorik.system.process import Completed
 
@@ -146,8 +147,8 @@ def after(result: KubernetesResult) -> int:
 
 
 def plain(fields: Sequence[Tuple[str, object]]) -> Dict[str, object]:
-    """Give a value's fields as JSON takes them: a kind of name by the prefix its hash takes."""
-    return {name: value.value if isinstance(value, Kind) else value for name, value in fields}
+    """Give a value's fields as JSON takes them: a kind of name by the prefix its hash takes, a system by its name."""
+    return {name: value.value if isinstance(value, Enum) else value for name, value in fields}
 
 
 def result_of(name: str) -> KubernetesResult:

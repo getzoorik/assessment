@@ -213,7 +213,7 @@ class StepTest(unittest.TestCase):
 
     def row(self, today: ClusterState) -> Saving:
         """Give the step's row."""
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step(today)], [Spot()])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step(today)], [Spot()])
         return row
 
     def test_five_machines_become_the_cheapest_type_that_holds_their_pods(self) -> None:
@@ -603,5 +603,5 @@ class UnreadTest(unittest.TestCase):
         """With nothing saved, and no item."""
         part = listed(t4(NC16, 16, 110, gpus=None))
         today = one()
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step(today, part)], [Spot()])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step(today, part)], [Spot()])
         self.assertEqual((row.items, row.unread), ((), ("GPU machines: their GPU isn't known to be whole",)))

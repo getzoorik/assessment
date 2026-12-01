@@ -13,6 +13,7 @@ from zoorik.kubectl.objects import (
     CSI_NODES,
     JOBS,
     LIMIT_RANGES,
+    NAMESPACES,
     NODES,
     PODS,
     REPLICASETS,
@@ -23,6 +24,7 @@ from zoorik.kubectl.objects import (
     Json,
     Kind,
     LimitRange,
+    Namespace,
     Node,
     Owned,
     PersistentVolume,
@@ -34,6 +36,7 @@ from zoorik.kubectl.objects import (
     read_cron_job,
     read_csi_node,
     read_limit_range,
+    read_namespace,
     read_node,
     read_owned,
     read_pod,
@@ -82,6 +85,15 @@ class Schedules:
 
 
 @dataclass(frozen=True)
+class Namespaces:
+    """A cluster's namespaces, or why they couldn't be read."""
+
+    items: Tuple[Namespace, ...]
+    # None when they were read.
+    reason: Optional[str]
+
+
+@dataclass(frozen=True)
 class Snapshot:
     """A cluster as the run read it: every kind the allowlist names, when, and its usage over the window."""
 
@@ -95,6 +107,7 @@ class Snapshot:
     # When the kinds had been listed, in UTC.
     read_at: datetime
     schedules: Schedules
+    namespaces: Namespaces
 
 
 class KubeApi(Protocol):
@@ -162,4 +175,5 @@ def snapshot(
         schedules=Schedules(
             *readable(CRON_JOBS, optional[CRON_JOBS.name], read_cron_job), tuple(run for run in runs if run is not None)
         ),
+        namespaces=Namespaces(*readable(NAMESPACES, optional[NAMESPACES.name], read_namespace)),
     )

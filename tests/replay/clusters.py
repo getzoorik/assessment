@@ -20,7 +20,7 @@ from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster, AksSku
 from zoorik.cloud.cli import utc_text
 from zoorik.cloud.fields import Record
 from zoorik.format import MEBIBYTE
-from zoorik.kubectl.api import PAGE_SIZE, Scaling, Schedules, Snapshot, Storage, snapshot
+from zoorik.kubectl.api import PAGE_SIZE, Namespaces, Scaling, Schedules, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
 from zoorik.kubectl.objects import (
     AUTOSCALER,
@@ -28,6 +28,7 @@ from zoorik.kubectl.objects import (
     CRON_JOBS,
     KINDS,
     LIMIT_RANGES,
+    NAMESPACES,
     OPTIONAL_KINDS,
     PODS,
     Autoscaler,
@@ -66,6 +67,9 @@ AKS = AksCluster(
     licence="",
     defender=False,
     version="1.35.9",
+    reserved_pools=frozenset(),
+    host_pools=frozenset(),
+    stoppable=True,
 )
 # The API server adds these to every pod that doesn't tolerate the two taints itself.
 DEFAULT_TOLERATIONS = [
@@ -221,6 +225,17 @@ def cron_job(namespace: str, name: str, schedule: str, *, suspend: bool = False)
     spec = {"schedule": schedule, "suspend": suspend, "timeZone": "Etc/UTC", "jobTemplate": template}
     metadata = {"name": name, "namespace": namespace, "uid": f"uid-{name}"}
     return {"metadata": metadata, "spec": spec, "status": {"lastScheduleTime": STARTED}}
+
+
+def namespace(name: str, labels: Optional[Mapping[str, str]] = None) -> Json:
+    """Make a namespace with the label every one has and others, and with what the run never reads."""
+    metadata = {
+        "name": name,
+        "uid": f"uid-{name}",
+        "labels": {"kubernetes.io/metadata.name": name, **(labels or {})},
+        "annotations": {"note": "private-note"},
+    }
+    return {"metadata": metadata, "spec": {"finalizers": ["kubernetes"]}, "status": {"phase": "Active"}}
 
 
 def claim(namespace: str, name: str, volume: Optional[str]) -> Json:
@@ -518,6 +533,7 @@ def small_objects() -> Dict[str, List[Json]]:
         ],
         "horizontalpodautoscalers": [autoscaler("shop", "web")],
         "cronjobs": [cron_job("batch", "report", "0 0 * * *")],
+        "namespaces": [namespace("batch"), namespace("shop", {"env": "staging"})],
     }
 
 
@@ -655,6 +671,8 @@ def without(read: Snapshot, kind: Kind, reason: str) -> Snapshot:
         return replace(read, scaling=Scaling((), reason))
     if kind is CRON_JOBS:
         return replace(read, schedules=Schedules((), reason, read.schedules.runs))
+    if kind is NAMESPACES:
+        return replace(read, namespaces=Namespaces((), reason))
     return replace(read, storage=Storage((), (), (), reason))
 
 
@@ -903,5 +921,6 @@ def large_cluster() -> Cluster:
         "limitranges": [limit_range(f"team-{index:02d}", container_max) for index in range(TEAMS)],
         "horizontalpodautoscalers": [autoscaler(namespace, app) for namespace, app in deployments[::2]],
         "cronjobs": [],
+        "namespaces": [namespace(f"team-{index:02d}") for index in range(TEAMS)],
     }
     return Cluster(objects, [top_rows(pods, sample) for sample in range(SampleWindow(DEFAULT_SAMPLE_MINUTES).samples)])

@@ -2,7 +2,8 @@
 
 A machine's own volumes are those attached to it that aren't a PersistentVolume's. A new machine of a pool has as much
 as the machine of the pool whose own volumes cost most, since EKS makes a pool's machines from one template. EC2's lists
-leave out the machines that a service of AWS's manages, such as EKS Auto Mode's, so those are read by their ids.
+leave out the machines that a service of AWS's manages, such as EKS Auto Mode's, so those are read by their ids. The
+same read says whether a machine is charged for while it doesn't run.
 
 A gp2 volume may become a gp3 one with the IOPS and the throughput that gp2 gives its size, its burst included, as if
 that never ended.
@@ -15,23 +16,9 @@ Server's, has no price here, so neither has the machine.
 """
 
 from dataclasses import dataclass
-from typing import (
-    AbstractSet,
-    Callable,
-    Dict,
-    FrozenSet,
-    Iterable,
-    List,
-    Mapping,
-    Optional,
-    Sequence,
-    Set,
-    Tuple,
-    TypeVar,
-    Union,
-)
+from typing import AbstractSet, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union
 
-from zoorik.cloud.aws import WINDOWS_OPERATION, AwsCli, EbsVolume, Ec2Instance
+from zoorik.cloud.aws import OWN_HARDWARE, WINDOWS_OPERATION, AwsCli, EbsVolume, Ec2Instance
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.collect import AUTO_MODE, COMPUTE_TYPE_LABEL, NO_INSTANCE, instance_id, not_read
@@ -46,7 +33,7 @@ from zoorik.kubernetes.extras import (
     together,
     vcpus_of,
 )
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Hold, Machine
 from zoorik.pricing.disk_limits import gp2_most
 from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.pricing.fees import AwsFees
@@ -117,6 +104,8 @@ class EksExtras:
     pools: Mapping[str, Months]
     # By machine, those on Windows: what their price holds, or why that isn't known.
     windows: Mapping[str, Union[System, str]]
+    # By machine, what keeps it charged for.
+    holds: Mapping[str, Optional[Hold]]
 
     def machine(self, machine: Machine) -> Extra:
         """Give what goes when a machine goes, as far as the run knows it."""
@@ -131,6 +120,10 @@ class EksExtras:
     def system(self, machine: Machine) -> Union[System, str]:
         """Give the system that a machine's list price holds, or why that isn't known."""
         return self.windows.get(machine.name, System.LINUX)
+
+    def hold(self, machine: Machine) -> Optional[Hold]:
+        """Give what keeps a machine charged for while it doesn't run; None when nothing does."""
+        return self.holds.get(machine.name)
 
     def _volumes(self, machine: Machine) -> Extra:
         """Give what goes with a machine's own volumes."""
@@ -154,7 +147,16 @@ class AwsExtras:
     ) -> EksExtras:
         """Read it for one cluster, from each machine that may have a price."""
         machines = [machine for machine in state.machines if not machine.note]
-        volumes, notes = self._volumes(cluster.region, source, machines)
+        names = {machine.name for machine in machines}
+        nodes = {node.name: instance_id(node) or "" for node in source.snapshot.nodes if node.name in names}
+        instances, missed = every(
+            {each for each in nodes.values() if each},
+            lambda: self._cli.instances(cluster.region).read,
+            lambda ids: self._cli.instances_by_id(cluster.region, ids),
+        )
+        found = {name: instances.get(each) for name, each in nodes.items()}
+        claimed = {volume.handle for volume in source.snapshot.storage.volumes}
+        volumes, notes = self._volumes(cluster.region, found, claimed, missed)
         own, unpriced = self._priced(cluster.region, volumes)
         pools: Dict[str, Months] = {}
         for machine in machines:
@@ -163,39 +165,30 @@ class AwsExtras:
                 most = pools.get(machine.pool, cost)
                 pools[machine.pool] = Months(max(most.now, cost.now), max(most.on_gp3, cost.on_gp3))
         auto_mode, unpaid = self._auto_mode(cluster.region, source, machines)
-        return EksExtras(
-            notes=(*notes, *unpriced, *unpaid),
-            auto_mode=auto_mode,
-            own=own,
-            pools=pools,
-            windows=self._windows(cluster.region, instances_of(source, filter(runs_windows, machines))),
-        )
+        windows = {each.name: licence(found.get(each.name), missed) for each in filter(runs_windows, machines)}
+        holds = {name: hold_of(instance) for name, instance in found.items()}
+        return EksExtras((*notes, *unpriced, *unpaid), auto_mode, own, pools, windows, holds)
 
     def _volumes(
-        self, region: str, source: ClusterRead, machines: Sequence[Machine]
+        self,
+        region: str,
+        instances: Mapping[str, Optional[Ec2Instance]],
+        claimed: AbstractSet[str],
+        missed: Optional[AssessmentError],
     ) -> Tuple[Dict[str, List[EbsVolume]], List[str]]:
-        """Read the own volumes of machines by name, each machine's all known, and say why others aren't."""
-        if not machines:
-            return {}, []
-        nodes = instances_of(source, machines)
-        claimed = {volume.handle for volume in source.snapshot.storage.volumes}
-        try:
-            instances, missed = every(
-                {each for each in nodes.values() if each},
-                self._cli.instances(region).read,
-                lambda ids: self._cli.instances_by_id(region, ids),
-            )
-            volumes, missed_volumes = every(
-                {each.volume for instance in instances.values() for each in instance.volumes} - claimed,
-                self._cli.volumes(region).read,
-                lambda ids: self._cli.volumes_by_id(region, ids),
-            )
-        except AssessmentError as error:
-            return {}, [not_readable(error)]
-        own = {name: own_volumes(instances.get(each), volumes, claimed) for name, each in nodes.items()}
+        """Read the own volumes of machines by name, each machine's all known, and say why others aren't.
+
+        Instances are the machines' own, None for one that wasn't found, and missed says why.
+        """
+        volumes, missed_volumes = every(
+            {each.volume for instance in instances.values() if instance for each in instance.volumes} - claimed,
+            lambda: self._cli.volumes(region).read,
+            lambda ids: self._cli.volumes_by_id(region, ids),
+        )
+        own = {name: own_volumes(instance, volumes, claimed) for name, instance in instances.items()}
         known = {name: found for name, found in own.items() if found}
-        reasons = sorted({*missed, *missed_volumes})
-        left = len(machines) - len(known)
+        reasons = sorted({not_readable(each) for each in (missed, missed_volumes) if each})
+        left = len(instances) - len(known)
         return known, reasons or ([not_known(left)] if left else [])
 
     def _priced(
@@ -219,16 +212,6 @@ class AwsExtras:
             own[name] = OwnVolumes(added(costs), added([cost for cost, each in zip(costs, found) if goes(each)]))
         return own, sorted(reasons)
 
-    def _windows(self, region: str, machines: Mapping[str, str]) -> Dict[str, Union[System, str]]:
-        """Give what the price of each Windows machine holds, or why that isn't known, from its EC2 instance."""
-        if not machines:
-            return {}
-        try:
-            instances = {each.id: each for each in self._cli.instances(region).read}
-        except AssessmentError as error:
-            return dict.fromkeys(machines, not_read(error))
-        return {name: licence(instances.get(each)) for name, each in machines.items()}
-
     def _on_gp3(self, region: str, volume: EbsVolume, now: float) -> float:
         """Give what a volume that costs now a month costs when a gp2 one becomes gp3, if that is less."""
         return now if volume.volume_type != GP2 else min(now, self._prices.monthly(region, as_gp3(volume.size_gib)))
@@ -246,17 +229,19 @@ class AwsExtras:
 
 
 def every(
-    ids: AbstractSet[str], listed: Sequence[Item], by_id: Callable[[List[str]], List[Item]]
-) -> Tuple[Dict[str, Item], List[str]]:
-    """Give the items of ids, those the region's list leaves out read by their ids, or why these couldn't be read."""
-    found = {each.id: each for each in listed if each.id in ids}
-    hidden = sorted(ids - found.keys())
-    if not hidden:
-        return found, []
+    ids: AbstractSet[str], listed: Callable[[], Sequence[Item]], by_id: Callable[[List[str]], List[Item]]
+) -> Tuple[Dict[str, Item], Optional[AssessmentError]]:
+    """Give the items of ids, those the region's list leaves out read by their ids, and why others couldn't be read."""
+    found: Dict[str, Item] = {}
     try:
-        return {**found, **{each.id: each for each in by_id(hidden)}}, []
+        if ids:
+            found = {each.id: each for each in listed() if each.id in ids}
+        hidden = sorted(ids - found.keys())
+        if hidden:
+            found.update({each.id: each for each in by_id(hidden)})
     except AssessmentError as error:
-        return found, [not_readable(error)]
+        return found, error
+    return found, None
 
 
 def own_volumes(
@@ -271,17 +256,23 @@ def own_volumes(
     return found if len(found) == len(ids) else []
 
 
-def instances_of(source: ClusterRead, machines: Iterable[Machine]) -> Dict[str, str]:
-    """Give the id of each machine's EC2 instance, "" for one whose node doesn't say."""
-    names = {machine.name for machine in machines}
-    return {node.name: instance_id(node) or "" for node in source.snapshot.nodes if node.name in names}
+def licence(instance: Optional[Ec2Instance], missed: Optional[AssessmentError]) -> Union[System, str]:
+    """Give the system that a Windows machine's price holds, by what is charged for its instance, or why it has none.
 
-
-def licence(instance: Optional[Ec2Instance]) -> Union[System, str]:
-    """Give the system that a Windows machine's price holds, or why it has none, by what is charged for its instance."""
+    Missed is why instances couldn't be read, None when all were.
+    """
     if instance is None:
-        return NO_INSTANCE
+        return NO_INSTANCE if missed is None else not_read(missed)
     return System.WINDOWS if instance.facts.operation == WINDOWS_OPERATION else NO_LICENCE
+
+
+def hold_of(instance: Optional[Ec2Instance]) -> Optional[Hold]:
+    """Give what keeps an instance charged for while it doesn't run, unknown for one that wasn't found."""
+    if instance is None:
+        return Hold.UNKNOWN
+    if instance.facts.tenancy in OWN_HARDWARE:
+        return Hold.HOST
+    return Hold.RESERVATION if instance.facts.reservation else None
 
 
 def goes(volume: EbsVolume) -> bool:

@@ -56,7 +56,7 @@ class Cluster:
 
     def figures(self, *steps: ManualStep) -> Tuple[int, List[int]]:
         """Give what the cluster costs once settled, and what each of the customer's steps and the ARM one saves."""
-        rows = fleet_rows(CLUSTER, self.today, self.search, [*steps, self.arm], self.tail)
+        rows, _ = fleet_rows(CLUSTER, self.today, self.search, [*steps, self.arm], self.tail)
         return month(self.search.settled(self.today)), [row.month for row in rows]
 
 

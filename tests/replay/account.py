@@ -35,6 +35,7 @@ from tests.replay.kubernetes import (
     D4S,
     NODE_GROUP,
     containers,
+    for_a_year,
     machine_item,
     price_list,
     product,
@@ -108,11 +109,6 @@ def vm_use(vms: Mapping[str, Optional[List[Json]]]) -> Call:
     """Make Azure Monitor's answer about VMs, each with its series; None for one that did nothing."""
     args = monitor_args(list(vms), MACHINE_METRICS, aggregation="Maximum,Minimum,Average,Count")
     return az_call(args, {"values": [vm_metrics(vm, found or []) for vm, found in vms.items()]})
-
-
-def for_a_year(sku: str, hourly: float) -> Json:
-    """Make a reservation of a machine type for a year, at a price an hour."""
-    return {**machine_item(sku, "Virtual Machines", sku, hourly * 8760), "reservationTerm": "1 Year"}
 
 
 # A D8s v5 costs $0.40 an hour, or $0.26 for a year; a D4ps v5, an ARM one, $0.16.

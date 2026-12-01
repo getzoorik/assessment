@@ -185,7 +185,7 @@ class StepTest(unittest.TestCase):
     def test_four_machines_become_four_of_a_cheaper_arm64_type(self) -> None:
         """Four pods of 3 cores: 4 x 146 = 584 to 4 x 109.50 = 438, so $146."""
         today = state([pool()], machines_of(4), one_each(4))
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step(today, CHEAPER)], [])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step(today, CHEAPER)], [])
         place = Place(AZURE, "sub-one", "westeurope", "cluster-one")
         self.assertEqual(
             row,
@@ -224,7 +224,7 @@ class StepTest(unittest.TestCase):
         same = replace(CHEAPER, rate=Rate(0.15, spot=0.05))
         self.assertIs(step(today, same, tail=[Spot()]).apply(today), today)
         spot = replace(CHEAPER, rate=Rate(0.15, spot=0.04))
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step(today, spot, tail=[Spot()])], [Spot()])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step(today, spot, tail=[Spot()])], [Spot()])
         self.assertEqual([item.dollars for item in row.items], [8])
 
     def test_what_saves_without_an_arm64_machine_isnt_this_steps(self) -> None:
@@ -543,5 +543,5 @@ class UnreadTest(unittest.TestCase):
     def test_the_row_has_it(self) -> None:
         """With nothing saved, and no item."""
         today = state([pool()], machines_of(1), one_each(1))
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step(today, unread=("why",))], [])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step(today, unread=("why",))], [])
         self.assertEqual((row.items, row.unread), ((), ("why",)))

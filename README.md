@@ -98,7 +98,7 @@ Every AKS cluster in the subscriptions it reads, and every EKS cluster in the re
   - a cluster in any other state is named as not assessed;
   - a cluster whose API server doesn't answer is named as not assessed. When its endpoint is private only, the reason says to run the assessment from inside its VPC.
 
-In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges, HorizontalPodAutoscalers and CronJobs. It keeps only these fields:
+In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, PersistentVolumeClaims, PersistentVolumes, CSINodes, LimitRanges, HorizontalPodAutoscalers, CronJobs and namespaces. It keeps only these fields:
 - **nodes:** name, labels, provider id, taints, capacity, allocatable, kubelet version and when it was made;
 - **pods:** name, namespace, controller, phase, node, overhead, node selector, required node affinity, required pod affinity and anti-affinity, tolerations, topology spread, volume claims (an ephemeral volume's by the volume's name), whether it has a device claim, the pod's requests and limits, and each container's and init container's name, requests, limits and host ports (and an init container's restart policy). Also when its machine took the pod on and, of each container and init container, how often it has restarted and, when it waits to run, the reason's name. Of the labels, only the keys that a required placement rule of any pod uses, and `addonmanager.kubernetes.io/mode`. Pods that have ended (Succeeded or Failed) are left out;
 - **ReplicaSets and Jobs:** name, namespace and controller. Of a Job, also when it started, and of each of its conditions the type, whether it holds and since when;
@@ -106,13 +106,15 @@ In each cluster it lists, 500 at a time: nodes, pods, ReplicaSets, Jobs, Persist
 - **CSINodes:** each node's CSI drivers and their attach limits;
 - **LimitRanges:** namespace, type, min, max and maxLimitRequestRatio;
 - **HorizontalPodAutoscalers:** namespace, the kind and name of the object each one scales, its minimum, its metrics' types, its policy to scale down, the label `app.kubernetes.io/managed-by`, and whether it has an owner, or a label or annotation of Argo CD, Flux, Helm or `kubectl apply`. Of each program that wrote it, the name, whether it updated or applied it, and whether the minimum is as it wrote it;
-- **CronJobs:** name, namespace, schedule and whether it is suspended.
+- **CronJobs:** name, namespace, schedule and whether it is suspended;
+- **namespaces:** name and labels.
 
 A cluster whose nodes, pods, ReplicaSets or Jobs can't be read is named as not assessed. It is assessed without the other kinds, and the report gives the reason:
 - without its volume claims, its volumes or its CSINodes, every pod with a volume claim stays on its machine;
 - without its LimitRanges, its pods keep today's requests (no steps 1 and 5);
 - without its HorizontalPodAutoscalers, no app runs fewer copies at quiet times (no steps 7 and 8);
-- without its CronJobs, no scheduled job counts for the hours it runs.
+- without its CronJobs, no scheduled job counts for the hours it runs, and each of your namespaces may have one;
+- without its namespaces, every app on it is taken for production.
 
 It never reads Secrets or ConfigMaps, and it never keeps env values, images, commands, pod IPs or what an annotation says.
 
@@ -125,6 +127,8 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 **The machines' own disks:**
 - for AKS, Azure Resource Graph gives the OS disk of every VM and scale set instance in the subscriptions: its kind and size, whether it is local storage, and whether it is deleted with its VM;
 - for EKS, `aws ec2 describe-instances` and `aws ec2 describe-volumes` of each region with a cluster give the volumes attached to each machine: their type, size, IOPS and throughput, and whether they are deleted with it. EC2 leaves the machines of EKS Auto Mode out of its lists, so those and their volumes are read by their ids.
+
+**What keeps a machine charged for while it doesn't run:** for AKS, which pools are on reserved capacity or dedicated hosts, from the same `az aks list`; for EKS, each instance's tenancy and capacity reservation, from the same `aws ec2 describe-instances`.
 
 **The fees a machine pays:**
 - for AKS, `az rest` gives each subscription's plan of Microsoft Defender for Containers: whether it is on, and what is left of its trial. A cluster's record says whether it is of AKS Automatic;
@@ -139,7 +143,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 **Machine prices,** each region's list, for today's machines and the types that step 4 and the rows of GPU and ARM machines compare, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the lists the disk part uses, and their fees from the same two price lists.
 
 **What each cluster pays for itself:**
-- **AKS:** the cluster's tags, pricing tier, support plan, the number of machines of its pools, and whether a change is running on it, from the same `az aks list`; the tags of its resource group and its subscription, and the subscription's offer, from Azure Resource Graph;
+- **AKS:** the cluster's tags, pricing tier, support plan, the number of machines of its pools and whether each is a scale set, whether node auto-provisioning makes its machines, and whether a change is running on it, from the same `az aks list`; the tags of its resource group and its subscription, and the subscription's offer, from Azure Resource Graph;
 - **EKS:** the cluster's tags, Kubernetes version, upgrade policy and control plane tier, from `aws eks describe-cluster`; the support of each Kubernetes version, from `aws eks describe-cluster-versions`; and, only for a cluster with a provisioned control plane, 14 days of the size of its database, from CloudWatch (`etcd_mvcc_db_total_size_in_use_in_bytes`, each hour's Maximum);
 - the list price of each fee in the cluster's region, from the same price lists.
 
@@ -352,7 +356,7 @@ An instance that is read inside also needs the Systems Manager agent, registered
 **Inside each cluster:** the identity needs `get` and `list`, cluster-wide, on what the run reads. If it doesn't have them, a cluster admin can create this role and bind it. Replace `GROUP` with the Kubernetes group from the EKS access entry, or with the Entra ID group's object ID on AKS:
 
 ```bash
-kubectl create clusterrole zoorik-assess-read --verb=get,list --resource=nodes,pods,replicasets.apps,jobs.batch,persistentvolumeclaims,persistentvolumes,csinodes.storage.k8s.io,limitranges,horizontalpodautoscalers.autoscaling,cronjobs.batch,pods.metrics.k8s.io
+kubectl create clusterrole zoorik-assess-read --verb=get,list --resource=nodes,pods,replicasets.apps,jobs.batch,persistentvolumeclaims,persistentvolumes,csinodes.storage.k8s.io,limitranges,horizontalpodautoscalers.autoscaling,cronjobs.batch,namespaces,pods.metrics.k8s.io
 kubectl create clusterrolebinding zoorik-assess-read --clusterrole=zoorik-assess-read --group=GROUP
 ```
 
@@ -501,6 +505,16 @@ No step above changes these. Each is its own row, at list prices over 730 hours 
 - AKS takes no ARM machines on a cluster with Defender for Containers's sensor whose Kubernetes version is 1.29.0 or lower. Such a cluster is named.
 - The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with ARM machines.
 
+**Non-production off at nights and weekends.** A cluster that isn't production, or the apps on it that aren't, with a start and stop schedule of 12 hours from Monday to Friday, is on for 60 of the week's 168 hours. The report states the assumption beside the figure: nobody uses them outside 12 hours on weekdays. The [VMs that aren't production](#non-production-off-at-nights-and-weekends) count in the same row.
+- An app is production or not as its namespace's labels say; where they say nothing, its namespace's name; and then as its cluster does, by the words and the rule under **Cluster fees**. Of a label's key, the domain it starts with says nothing.
+- An app goes off when a schedule can set its copies to 0: a Deployment, StatefulSet, ReplicaSet, ReplicationController or Rollout. One with a volume on its machine's own disk, where it would be lost, stays, and so do the platform's own pods. The other pods are packed onto as few of the machines as hold them for those hours (step 3), and a machine with a GPU goes when only these apps were on it.
+- A whole cluster goes off when neither it nor any app or CronJob on it is production, no volume would be lost, and each of your pods has a controller that makes it again. One with no apps goes off when it says itself that it isn't production.
+  - **AKS:** it is stopped, and its machines' own disks are still charged for. Azure stops a cluster only when all its pools are scale sets and it has no node auto-provisioning. On any other, the apps go off.
+  - **EKS:** its pools are scaled to no machines. A machine in no pool is stopped, and keeps its volumes; one on spot in no pool stays on.
+- A machine on reserved capacity or a dedicated host stays charged for, and so does one that the run can't tell that of. A scheduled job's machine keeps the hours it has in the row above, and what the cluster pays for itself isn't counted.
+- What has run for less than a day may be off at nights already, so it isn't counted, and the report says so. That is a cluster when no pod of its apps has run longer, and a namespace's apps when none of theirs has.
+- The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with these hours off. So what it already saves at quiet times or on spot isn't counted again.
+
 **Cluster fees.** The report states the assumption beside the figure: the standard or Free control plane is enough.
 - **AKS:** a non-production cluster on the Standard tier could be on the Free tier, once the cost analysis add-on, if it is on, is turned off. An Automatic cluster can't be on the Free tier, and neither can one of more than 1,000 machines. A cluster on the Premium tier is under support fees instead.
 - **EKS:** a cluster with a provisioned control plane could have the standard one, which its own hourly fee includes. EKS takes it back only while its database (etcd) holds at most 8 GB, so a cluster whose database was larger in the last 14 days is left out. So is one whose database's size wasn't read, and the report says why.
@@ -636,6 +650,8 @@ The same for a Linux VM that is rebuilt from an arm64 image, on an ARM type. The
 
 A VM that isn't production, with a start and stop schedule of 12 hours from Monday to Friday, runs 60 of a week's 168 hours: 261 of a month's 730. It saves its list price, as the rows above leave it, for the hours it runs beyond those. The report states the assumption beside the figure: nobody uses them outside 12 hours on weekdays.
 
+The clusters that aren't production, and their apps, count in the same row: see [What you can change on a cluster yourself](#what-you-can-change-on-a-cluster-yourself).
+
 A VM isn't production when its tags say so; where they say nothing, its name; on Azure, then its resource group and its subscription, by their tags and names, or a Dev/Test subscription. The words are dev, test, qa, uat, stage, staging, sandbox, demo, nonprod and preprod, whole. The words prod, production, prd and live say production, and where nothing is said a VM is production.
 
 Not counted: a VM that is charged for while it is off (a dedicated host, reserved capacity), one that can't be stopped or may end with it (an OS disk on its host, a one-time spot request), and one that another service of the cloud manages.
@@ -645,6 +661,7 @@ Not counted: a VM that is charged for while it is off (a dedicated host, reserve
 The machines that run all day at their regular price, as every row above and every Kubernetes step leaves them, cost less with a 1-year commitment and nothing paid upfront. The report states the assumption beside the figure: these machines run all year, and have no commitment where the bill of the last 30 days shows none. A commitment bought in those days is only partly on the bill.
 
 - **A VM** runs all day when it ran at least 333 of the last 336 hours. One that was made or resized in them isn't counted, nor is one on spot, on a dedicated host or on capacity with a price of its own, one that a schedule turns off, or one that another service of the cloud manages.
+- **A cluster's machines** that run all day are counted by type: as many as run in the hours of the week that have the fewest of them, once the steps and the rows of [What you can change on a cluster yourself](#what-you-can-change-on-a-cluster-yourself) are taken. One on spot, for a scheduled job, on a dedicated host or of a cluster with no apps isn't counted, nor is one that may be on a dedicated host, which is named.
 - **The price** is, on Azure, the 1-year reservation's, or the 1-year savings plan's for a size that has none; neither pays for Windows. On AWS it is the 1-year standard Reserved Instance's with nothing upfront, which is also the EC2 Instance Savings Plan's, and it pays for Windows too.
 - **Today's commitments come first.** What each cloud's bills show that they pay for, at regular prices, is taken off before anything is counted, from the machines that a commitment saves the largest share of. A bill that can't be read counts as no commitments, and is named.
 
@@ -695,7 +712,7 @@ Every figure is at list prices. Where your bill is below them, a line under the 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
-- in an assessed cluster: machines with no list price, machines' own disks that couldn't be read or have no list price, fees of machines that couldn't be read or aren't counted, machine disks on gp3 where it has no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies and autoscalers at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), why scheduled jobs couldn't be counted for the hours they run (CronJobs the run couldn't read), and why fewer than 20% of the machines run on spot (types with no spot price or no spot machines);
+- in an assessed cluster: machines with no list price, machines' own disks that couldn't be read or have no list price, fees of machines that couldn't be read or aren't counted, machine disks on gp3 where it has no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies and autoscalers at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), why scheduled jobs couldn't be counted for the hours they run (CronJobs the run couldn't read), why non-production clusters or apps couldn't be counted as off (namespaces, tags, volumes or CronJobs the run couldn't read, or pods that have run for less than a day), why fewer than 20% of the machines run on spot (types with no spot price or no spot machines), and how many machines that may be on a dedicated host aren't in the 1-year commitment;
 - in a region with EKS clusters: load balancers, or their requests, that couldn't be read;
 - each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
   - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;

@@ -4,7 +4,8 @@ A fee that a change would take away is a Fee, or why it couldn't be known, or No
 """
 
 from dataclasses import dataclass
-from typing import Callable, Union
+from enum import Enum
+from typing import Callable, Optional, Union
 
 from zoorik.environment import Labels
 from zoorik.errors import AssessmentError, PriceNotFound
@@ -16,6 +17,17 @@ class Fee:
 
     change: str
     hourly: float
+
+
+class Off(Enum):
+    """How a cluster that isn't production is turned off, as its machines then are."""
+
+    # The cluster is stopped with its machines, whose own disks stay.
+    STOPPED = "stopped"
+    # Its pools are scaled to no machines.
+    EMPTIED = "no machines"
+    # Its cloud does neither, so only its apps go.
+    APPS = "apps off"
 
 
 @dataclass(frozen=True)
@@ -32,6 +44,9 @@ class Facts:
     hourly: Union[float, str]
     # Whether no change is running on it or its pools.
     settled: bool
+    # Why what else may say whether it is production wasn't read; None when its labels say it, or nothing else may.
+    unheard: Optional[str]
+    off: Off
 
 
 def fee_price(read: Callable[[], float], region: str) -> Union[float, str]:

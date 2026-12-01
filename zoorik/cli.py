@@ -118,7 +118,7 @@ STEPS = (
     "  - spare Windows machines: scale each pool down to what holds its apps\n"
     "  - cheaper GPU machines: the cheapest type with the same GPUs, for each\n"
     "  - ARM machines: move the apps there, with images built for arm64\n"
-    "  - non-production off at nights and weekends\n"
+    "  - non-production off at nights and weekends: clusters, apps and VMs\n"
     "  - a 1-year commitment for the machines that run all day\n"
     "  - cluster fees and support fees: a control plane on a cheaper tier, and a\n"
     "    Kubernetes version in standard support\n"

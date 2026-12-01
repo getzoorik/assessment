@@ -1,12 +1,11 @@
 """AKS clusters' facts: from each one's record, its subscription's and resource group's tags, and AKS's list prices."""
 
-from dataclasses import replace
 from typing import Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.azure import ENDED, STOPPED, AksCluster, AksSku, AzureCli
-from zoorik.environment import Labels, non_production, tag_texts
+from zoorik.environment import Labels, may_not_be_production, non_production, tag_texts
 from zoorik.errors import AssessmentError
-from zoorik.kubernetes.facts import Facts, Fee, fee_price
+from zoorik.kubernetes.facts import Facts, Fee, Off, fee_price
 from zoorik.pricing.fees import AksFee, AzureFees
 
 # What a cluster pays, by its SKU. A Base cluster on the Premium tier pays for long-term support, when its plan has it.
@@ -39,13 +38,17 @@ class AzureFacts:
     def facts(self, record: AksCluster) -> Facts:
         """Give one cluster's facts; Azure refuses any change to a stopped one, or to one that it is taking away."""
         labels, unread = self._labels(record)
+        silent = may_not_be_production(labels) and not non_production(labels)
+        unheard = unread if silent else None
         refused = record.power == STOPPED or record.states[:1] == (DELETING,)
         return Facts(
             labels=labels,
-            tier=None if refused else self._tier(record, labels, unread),
+            tier=None if refused else self._tier(record, labels, unheard),
             support=None if refused else self._support(record),
             hourly=self._hourly(record),
             settled=all(state in ENDED for state in record.states),
+            unheard=unheard,
+            off=Off.STOPPED if record.stoppable else Off.APPS,
         )
 
     def _labels(self, record: AksCluster) -> Tuple[Labels, Optional[str]]:
@@ -66,7 +69,7 @@ class AzureFacts:
             test_offer = holder.test_offer
         return Labels(tuple(levels), test_offer), None
 
-    def _tier(self, record: AksCluster, labels: Labels, unread: Optional[str]) -> Union[Fee, str, None]:
+    def _tier(self, record: AksCluster, labels: Labels, unheard: Optional[str]) -> Union[Fee, str, None]:
         """Give the Standard tier's fee of a non-production cluster, which the Free tier doesn't charge.
 
         The Premium tier holds long-term support, so it stays, and an Automatic cluster can't be on the Free tier.
@@ -77,7 +80,7 @@ class AzureFacts:
             price = self._price(record, AksFee.STANDARD)
             return price if isinstance(price, str) else Fee("Standard tier to Free", price)
         # A cluster that says nothing itself may still be non-production, by the tags that weren't read.
-        return unread if non_production(replace(labels, test_offer=True)) else None
+        return unheard
 
     def _support(self, record: AksCluster) -> Union[Fee, str, None]:
         """Give what long-term support costs above the Standard tier, whatever the cluster's version."""

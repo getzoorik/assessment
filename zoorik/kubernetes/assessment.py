@@ -21,6 +21,7 @@ from zoorik.console import ConsolePart
 from zoorik.errors import AssessmentError, PriceNotFound
 from zoorik.format import count
 from zoorik.kubectl.usage import SampleWindow
+from zoorik.kubernetes.all_day import all_day, may_be_on_host
 from zoorik.kubernetes.allocatable import ClusterNodes
 from zoorik.kubernetes.autoscalers import autoscaled
 from zoorik.kubernetes.aws_extras import AwsExtras
@@ -201,6 +202,7 @@ class KubernetesAssessment:
             fees=(cluster_fees(fees), support_fees(fees)),
             unused=(unused(nobody_uses),),
             idle=idle,
+            all_day=tuple(machines for cluster in clusters for machines in cluster.all_day),
             nodes=tuple(
                 node.provider_id.lower() for each in assessed for node in each.source.snapshot.nodes if node.provider_id
             ),
@@ -510,7 +512,7 @@ def offer_of(
 
 
 def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Price], extras: Extras) -> ClusterState:
-    """Give the state with what each machine costs, or why it has no price."""
+    """Give the state with what each machine costs and what keeps it charged for, or why it has no price."""
 
     def with_rate(machine: Machine) -> Machine:
         system = extras.system(machine)
@@ -520,7 +522,9 @@ def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Pri
         if key is None:
             return machine
         cost = rate(key, prices, extras.machine(machine))
-        return replace(machine, note=cost) if isinstance(cost, str) else replace(machine, rate=cost)
+        if isinstance(cost, str):
+            return replace(machine, note=cost)
+        return replace(machine, rate=cost, hold=extras.hold(machine))
 
     return replace(state, machines=tuple(map(with_rate, state.machines)))
 
@@ -627,6 +631,9 @@ def assess(
         GpuMachines(gpu_offers(reading.cluster, today, planned, prices, extras), unread_gpus(today, types)),
         ArmMachines(Pipeline([arm_types, *again], tail), unread_arm(reading.source, planned)),
     ]
+    manual, left = fleet_rows(reading.cluster, fleet, search, own_steps, tail)
+    # A cluster with no apps is one to delete, so no machine of it is committed to.
+    kept = left if no_apps(snapshot) is not True else ClusterState((), (), ())
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)
     shared = sum(step.saving for step in steps if step.row == SHARED_ROW)
@@ -643,8 +650,9 @@ def assess(
         volumes=snapshot.storage.reason if unknown else None,
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
-        cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices)),
-        manual=fleet_rows(reading.cluster, fleet, search, own_steps, tail),
+        cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices), *may_be_on_host(kept)),
+        manual=manual,
+        all_day=all_day(reading.cluster, kept),
     )
 
 

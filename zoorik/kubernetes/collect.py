@@ -10,13 +10,13 @@ can't follow to a volume takes no more volumes than the run knows on it, since t
 
 from collections import Counter
 from dataclasses import dataclass, replace
-from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 from zoorik.cloud.aws import GROUP_TAG, Ec2Instance
 from zoorik.cloud.azure import node_subscription
 from zoorik.cloud.keys import AWS
 from zoorik.errors import AssessmentError
-from zoorik.kubectl.api import Snapshot
+from zoorik.kubectl.api import Snapshot, Storage
 from zoorik.kubectl.objects import CsiNode, Node, OwnerRef, PersistentVolume
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.quantity import CPU
@@ -99,6 +99,8 @@ DEVICE_CLAIM = "its device claim is bound to its node"
 
 # The controller of each ReplicaSet and Job, by its kind, namespace and name.
 Owners = Mapping[Tuple[str, str, str], OwnerRef]
+# What each of a pod's claims is bound to.
+Bound = Tuple[Optional[PersistentVolume], ...]
 
 
 @dataclass(frozen=True)
@@ -315,15 +317,19 @@ def workload_of(pod: ApiPod, owners: Owners) -> Workload:
     return Workload(controller.kind, pod.namespace, controller.name)
 
 
-def volumes_of(
-    pod: ApiPod, claims: Mapping[Tuple[str, str], Optional[str]], volumes: Mapping[str, PersistentVolume]
-) -> Tuple[Optional[PersistentVolume], ...]:
-    """Give the volume each of the pod's claims is bound to; None for one that isn't bound to a volume the run read."""
-    names = (claims.get((pod.namespace, claim)) for claim in pod.claims)
-    return tuple(None if name is None else volumes.get(name) for name in names)
+def volumes_of(storage: Storage) -> Callable[[ApiPod], Bound]:
+    """Give what tells the volume that each of a pod's claims is bound to; None for one that isn't, or isn't read."""
+    claims = {(claim.namespace, claim.name): claim.volume_name for claim in storage.claims}
+    volumes = {volume.name: volume for volume in storage.volumes}
+
+    def of(pod: ApiPod) -> Bound:
+        names = (claims.get((pod.namespace, claim)) for claim in pod.claims)
+        return tuple(None if name is None else volumes.get(name) for name in names)
+
+    return of
 
 
-def stays(pod: ApiPod, bound: Sequence[Optional[PersistentVolume]]) -> Optional[str]:
+def stays(pod: ApiPod, bound: Bound) -> Optional[str]:
     """Say why a pod stays on its node, by what its claims are bound to; None for a pod that may move."""
     if None in bound:
         return VOLUME_UNKNOWN
@@ -362,8 +368,7 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
     machines, pools = machines_and_pools(cluster, read)
     by_name = {machine.name: machine for machine in machines}
     owners = owners_of(snapshot)
-    claims = {(claim.namespace, claim.name): claim.volume_name for claim in snapshot.storage.claims}
-    volumes = {volume.name: volume for volume in snapshot.storage.volumes}
+    bound_to = volumes_of(snapshot.storage)
     pods: List[Pod] = []
     # The machines with a pod whose claim the run can't follow to a volume.
     unknown: Set[str] = set()
@@ -372,7 +377,7 @@ def collect(cluster: ClusterId, read: ClusterRead) -> Collected:
         if machine is None:
             # A pod not placed yet, or on a node that is not a machine, holds no machine's room.
             continue
-        bound = volumes_of(source, claims, volumes)
+        bound = bound_to(source)
         if None in bound:
             unknown.add(machine.name)
         known = tuple(volume for volume in bound if volume is not None)

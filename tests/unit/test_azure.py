@@ -379,6 +379,9 @@ class ClusterTest(CloudTestCase):
                     licence="Windows_Server",
                     defender=True,
                     version="1.35.9",
+                    reserved_pools=frozenset(),
+                    host_pools=frozenset(),
+                    stoppable=True,
                 )
             ],
         )
@@ -442,6 +445,35 @@ class ClusterTest(CloudTestCase):
         ]
         (found,) = self.read(cluster(agentPoolProfiles=settings))
         self.assertEqual(found.spot_pools, {"one"})
+
+    def test_the_pools_on_reserved_capacity_and_on_dedicated_hosts_are_read(self) -> None:
+        """A pool names the group of either; one with none, or with something else there, is on neither."""
+        settings: List[Dict[str, object]] = [
+            {"name": "one", "capacityReservationGroupId": "/groups/reserved", "hostGroupId": None},
+            {"name": "two", "capacityReservationGroupId": "", "hostGroupId": "/groups/hosts"},
+            {"name": "three", "capacityReservationGroupId": 1, "hostGroupId": []},
+        ]
+        (found,) = self.read(cluster(agentPoolProfiles=settings))
+        self.assertEqual((found.reserved_pools, found.host_pools), ({"one"}, {"two"}))
+
+    def test_a_cluster_of_scale_sets_can_be_stopped(self) -> None:
+        """Not one with a pool of another kind, as node auto-provisioning has, nor one that names no pools."""
+        scale_set, machines = NAP_POOLS[0], NAP_POOLS[2]
+        for pools, expected in (
+            ([scale_set], True),
+            ([scale_set, machines], False),
+            ([{"name": "odd"}], False),
+            ([], False),
+        ):
+            with self.subTest(pools):
+                self.assertIs(self.read(cluster(agentPoolProfiles=pools))[0].stoppable, expected)
+
+    def test_a_cluster_with_node_auto_provisioning_can_not_be_stopped(self) -> None:
+        """Its mode is Auto, also while it has made no machine; in mode Manual, which is the default, it makes none."""
+        for mode, expected in (("Auto", False), ("Manual", True), (None, True)):
+            with self.subTest(mode):
+                found = self.read(cluster(nodeProvisioningProfile={"defaultNodePools": "Auto", "mode": mode}))
+                self.assertIs(found[0].stoppable, expected)
 
     def test_a_public_cluster_has_no_access_profile(self) -> None:
         """apiServerAccessProfile, null or left out on a public cluster with no access settings, reads as None."""

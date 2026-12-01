@@ -3,7 +3,7 @@
 import unittest
 from typing import Dict
 
-from zoorik.environment import Labels, non_production, tag_texts, words
+from zoorik.environment import Labels, may_not_be_production, non_production, tag_texts, words
 
 SAY_NOT = ("dev", "vm-dev01", "apiDev", "e2e-test", "UAT_2", "qa", "stage", "my-staging", "sandbox.eu", "demo1")
 SAY_NOTHING = ("device", "latest", "contest", "demolition", "qatar", "delivery", "products", "nonstop", "web01")
@@ -60,6 +60,11 @@ class LevelsTest(unittest.TestCase):
         self.assertFalse(named("web-01", "shop"))
         self.assertTrue(named("web-01", "shop", offer=True))
 
+    def test_what_says_nothing_may_not_be_production(self) -> None:
+        """It may be either, so only a thing that says it is production is sure to be."""
+        for name, expected in (("vm-dev", True), ("web-01", True), ("vm-prod", False), ("dev-prod", False)):
+            self.assertIs(may_not_be_production(Labels(((name,),), False)), expected, name)
+
     def test_a_tag_wins_over_a_name(self) -> None:
         """Tag env: prod on a VM called dev-vm is production."""
         self.assertFalse(non_production(Labels((tag_texts({"env": "prod"}), ("dev-vm",)), True)))
@@ -78,6 +83,12 @@ class TagsTest(unittest.TestCase):
         self.assertTrue(tagged({"nonprod": "true"}))
         self.assertFalse(tagged({"production": "yes", "env": "dev"}))
         self.assertEqual(tag_texts({"sandbox": "no"}), ())
+
+    def test_the_domain_of_a_label_says_nothing(self) -> None:
+        """It says whose the label is. A path before a key is part of it, and two owners' keys of a name both speak."""
+        self.assertEqual(tag_texts({"policy.example.dev/include": "true", "env.example.com/team": "qa"}), ("include",))
+        self.assertEqual(tag_texts({"env/team": "qa", "example/test": "1"}), ("qa", "example/test"))
+        self.assertFalse(tagged({"one.example.com/env": "prod", "two.example.com/env": "dev"}))
 
     def test_other_tags_say_nothing(self) -> None:
         """A team called dev runs production too."""

@@ -11,7 +11,7 @@ is private only, the reason says to run this from inside its VPC.
 
 from dataclasses import dataclass
 from functools import partial
-from typing import Callable, List, Mapping, Optional, Protocol, Tuple, Union
+from typing import Callable, Dict, List, Mapping, Optional, Protocol, Tuple, Union
 
 from zoorik.cloud.aws import RUNNING_EKS, AwsCli, AwsScope, EksCluster
 from zoorik.cloud.azure import STOPPED, AksCluster, AzureCli, AzureScope, region_of
@@ -26,9 +26,9 @@ from zoorik.kubernetes.aws_facts import AwsFacts
 from zoorik.kubernetes.aws_unjoined import EksMachines
 from zoorik.kubernetes.azure_facts import AzureFacts
 from zoorik.kubernetes.azure_unjoined import AksMachines
-from zoorik.kubernetes.collect import not_read, unmarked
+from zoorik.kubernetes.collect import AGENT_POOL, not_read, unmarked
 from zoorik.kubernetes.facts import Facts
-from zoorik.kubernetes.model import ClusterId, ClusterRead, NotAssessed, Unread
+from zoorik.kubernetes.model import ClusterId, ClusterRead, Hold, NotAssessed, Unread
 from zoorik.kubernetes.unjoined import PoolMachines
 from zoorik.system.clock import Clock
 from zoorik.system.workers import parallel
@@ -105,9 +105,17 @@ def unreadable_aks(subscription: str, found: Unreadable) -> NotAssessed:
     return NotAssessed(AZURE, subscription, region, name, found.reason)
 
 
+def holds(record: AksCluster) -> Dict[str, Hold]:
+    """Give what keeps the machines of an AKS cluster's pools charged for, by the pool's id."""
+    reserved = {f"{AGENT_POOL} {name}": Hold.RESERVATION for name in record.reserved_pools}
+    return {**reserved, **{f"{AGENT_POOL} {name}": Hold.HOST for name in record.host_pools}}
+
+
 def aks_read(record: AksCluster, snapshot: Snapshot) -> ClusterRead:
     """Give what was read of an AKS cluster: its API, and what its record says."""
-    return ClusterRead(snapshot, {}, vcpu_fee=record.automatic, licence=record.licence, no_arm=record.no_arm)
+    return ClusterRead(
+        snapshot, {}, vcpu_fee=record.automatic, licence=record.licence, no_arm=record.no_arm, holds=holds(record)
+    )
 
 
 @dataclass(frozen=True)

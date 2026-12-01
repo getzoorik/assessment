@@ -195,7 +195,7 @@ class StepTest(unittest.TestCase):
         self.assertEqual(where(left), {"report-m1": "job/shop/report/m1", "a": "m1"})
         self.assertEqual(names(left), ["job/shop/report/m1", "m1"])
         self.assertEqual([pod.stays for pod in left.pods], [None, "its machine runs for its job alone"])
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step], [])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step], [])
         self.assertEqual(
             [(item.kind, item.name, item.place.namespace, item.change, item.dollars) for item in row.items],
             [(Kind.WORKLOAD, "report", "shop", "14 of 168 hours a week", 134)],
@@ -410,7 +410,7 @@ class StepTest(unittest.TestCase):
             *(self.web(f"misc-{number}", "n5", 2000) for number in range(2)),
         ]
         fleet = state([pool()], [machine(f"n{number}", rate=rate) for number in range(1, 6)], pods)
-        (row,) = fleet_rows(CLUSTER, fleet, Pipeline([]), [self.step(fleet, {night: 14 * HOUR})], [Spot()])
+        (row,), _ = fleet_rows(CLUSTER, fleet, Pipeline([]), [self.step(fleet, {night: 14 * HOUR})], [Spot()])
         self.assertEqual(month(Spot().apply(fleet)), 621)
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("night", 134)])
 

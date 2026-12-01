@@ -68,7 +68,7 @@ class StepTest(unittest.TestCase):
 
     def row(self, today: ClusterState) -> Saving:
         """Give the step's row."""
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step(today)], [Spot()])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step(today)], [Spot()])
         return row
 
     def test_three_machines_go_to_one(self) -> None:
@@ -221,7 +221,7 @@ class WorkedClusterTest(unittest.TestCase):
         pods += [app(f"app-{n}", cpu, machines[3 + n]) for n, cpu in enumerate((1000, 1000, 2000), 1)]
         today = state([LINUX, WIN, pool("gpu")], machines, pods)
         self.assertEqual(month(Spot().apply(today)), 3438)
-        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step(today)], [Spot()])
+        (row,), _ = fleet_rows(CLUSTER, today, Pipeline([]), [step(today)], [Spot()])
         self.assertEqual(row.items, (item("win", "3 machines to 1", 584),))
         self.assertEqual(month(Spot().apply(packed(today))), 2854)
 

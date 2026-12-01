@@ -35,7 +35,7 @@ from zoorik.kubernetes.discovery import (
     Found,
     Readers,
 )
-from zoorik.kubernetes.model import ClusterRead, NotAssessed
+from zoorik.kubernetes.model import ClusterRead, Hold, NotAssessed
 
 
 def record(name: Optional[str], location: Optional[str] = "westeurope", **changes: object) -> Dict[str, object]:
@@ -130,6 +130,23 @@ class AksSourceTest(CloudTestCase):
                 with self.subTest(version, target=type(target)):
                     found = target.read(SampleWindow(0))
                     self.assertEqual((found.no_arm, found.licence, found.vcpu_fee), (no_arm, "Windows_Server", False))
+
+    def test_what_keeps_a_pools_machines_charged_for(self) -> None:
+        """Whether kubectl reads the cluster or command invoke does; a pool on both is on its hosts."""
+        api = mock.create_autospec(DirectKubeApi, instance=True)
+        api.read.return_value = snapshot([])
+        readers = Readers(direct=lambda config: api, invoke=lambda cluster: api)
+        cli = mock.create_autospec(AzureCli, instance=True)
+        cli.write_kubeconfig.return_value = "kubeconfig"
+        aks = replace(AKS, reserved_pools=frozenset({"one", "both"}), host_pools=frozenset({"two", "both"}))
+        expected = {
+            "node pool one": Hold.RESERVATION,
+            "node pool two": Hold.HOST,
+            "node pool both": Hold.HOST,
+        }
+        for target in (AksDirect(cli, aks, readers), AksInvoke(aks, lambda cluster: api)):
+            with self.subTest(target=type(target)):
+                self.assertEqual(target.read(SampleWindow(0)).holds, expected)
 
     def test_a_record_that_cant_be_read_names_only_its_cluster(self) -> None:
         """The other cluster is read; each unreadable one is named by the region and name its record gives."""

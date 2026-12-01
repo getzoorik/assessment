@@ -28,7 +28,7 @@ from zoorik.kubernetes.extras import (
     together,
     vcpus_of,
 )
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Hold, Machine
 from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.pricing.fees import AzureFees
 from zoorik.pricing.machines import System
@@ -137,6 +137,8 @@ class AksExtras:
     prices: Mapping[DiskSpec, float]
     # What the price of its Windows machines holds.
     windows: System
+    # By pool.
+    holds: Mapping[str, Hold]
 
     def machine(self, machine: Machine) -> Extra:
         """Give what goes when a machine goes, as far as the run knows it."""
@@ -154,6 +156,10 @@ class AksExtras:
             return None
         disk = Extra(disk=max(known, default=0.0), uncounted=(0, 0) if pool in self.pools else UNKNOWN_DISK)
         return together(disk, self.fees.on(kind.vcpus))
+
+    def hold(self, machine: Machine) -> Optional[Hold]:
+        """Give what keeps a machine charged for while it doesn't run; None when nothing does."""
+        return self.holds.get(machine.pool)
 
     def _disk(self, machine: Machine) -> Extra:
         """Give what goes with a machine's own disk."""
@@ -179,7 +185,7 @@ class AzureExtras:
         """Read it for one cluster, from each machine that may have a price."""
         machines = [machine for machine in state.machines if not machine.note]
         if not machines:
-            return AksExtras((), VcpuFees(0.0, False), {}, {}, {}, {}, System.LINUX)
+            return AksExtras((), VcpuFees(0.0, False), {}, {}, {}, {}, System.LINUX, {})
         disks, notes = self._disks(source, machines)
         vcpus = vcpus_of(source)
         pools = own_by_pool(machines, vcpus, disks, types)
@@ -190,7 +196,7 @@ class AzureExtras:
         prices, unpriced = self._priced(cluster.region, {*goes.values(), *wanted})
         fees, unpaid = self._vcpu_fees(cluster, source.vcpu_fee)
         windows = self._windows(cluster, source.licence) if any(map(runs_windows, machines)) else System.LINUX
-        return AksExtras((*notes, *unpriced, *unpaid), fees, vcpus, pools, goes, prices, windows)
+        return AksExtras((*notes, *unpriced, *unpaid), fees, vcpus, pools, goes, prices, windows, source.holds)
 
     def _windows(self, cluster: ClusterId, licence: str) -> System:
         """Give the system that the price of a cluster's Windows machines holds: Windows, where they are sure to pay."""
