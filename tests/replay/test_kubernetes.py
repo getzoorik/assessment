@@ -12,6 +12,7 @@ from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
     D4S_PRICES,
     MACHINE_PRICES,
+    REFUSED_AUTOSCALERS,
     REFUSED_AWS,
     REFUSED_AZURE,
     REFUSED_CRON_JOBS,
@@ -36,7 +37,7 @@ from zoorik.cloud.cli import Host
 from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
-from zoorik.kubectl.objects import CRON_JOBS, VOLUMES
+from zoorik.kubectl.objects import AUTOSCALERS, CRON_JOBS, VOLUMES
 from zoorik.kubernetes.assessment import (
     ClusterCloud,
     KubernetesAssessment,
@@ -282,13 +283,29 @@ class QuietHoursTest(unittest.TestCase):
 class OwnStepsTest(unittest.TestCase):
     """What the customer saves with steps of their own, on a cluster read with kubectl."""
 
-    def test_the_customers_steps_take_the_cluster_from_1260_to_928_to_776(self) -> None:
-        """Without old's two pods: 98 for two machines on spot, and 5 x 166 for the others. Then report's is $14."""
+    def test_the_customers_steps_take_the_cluster_from_1260_to_928_to_776_to_527(self) -> None:
+        """Without old's two pods: 98 for two machines on spot, and 5 x 166 for the others. Then report's is $14.
+
+        And then three of the other six machines go for half the week: 3 x 83 = $249.
+        """
         cluster = only_cluster("aks-own-steps")
         self.assertEqual((cluster.today, cluster.after), (1660, 1260))
         rows = [(row.row, [(item.name, item.change, item.dollars) for item in row.items]) for row in cluster.manual]
         old, report = ("old", "2 pods in CrashLoopBackOff", 332), ("report", "14 of 168 hours a week", 152)
-        self.assertEqual(rows, [("Broken pods, and jobs for the hours they run", [old, report])])
+        api = ("api", "minimum 5 to 2 at quiet times", 249)
+        self.assertEqual(
+            rows,
+            [
+                ("Broken pods, and jobs for the hours they run", [old, report]),
+                ("Autoscalers in Git, Helm or KEDA", [api]),
+            ],
+        )
+
+    def test_unread_autoscalers_leave_no_row_of_the_managed_ones(self) -> None:
+        """Step 7's reason says why, and nothing is counted: old's 332 and report's 152 stay."""
+        calls = d4s_reads("cluster-one", own_steps(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
+        rows = run(azure_scenario("own", calls, D4S_PRICES)).result.manual
+        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), (0, ())])
 
     def test_unread_cron_jobs_leave_the_scheduled_jobs_as_they_are_and_say_why(self) -> None:
         """Old's 332 stays, and the row has the reason. A cluster with no scheduled job's pods has none."""

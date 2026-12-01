@@ -76,7 +76,8 @@ STEPS = (
     "\n"
     "What you can change on your clusters yourself, on what those steps leave:\n"
     "  - broken pods: delete the apps whose every pod crashes or can't start\n"
-    "  - scheduled jobs: run each in a pool that scales to 0 between its runs"
+    "  - scheduled jobs: run each in a pool that scales to 0 between its runs\n"
+    "  - autoscalers in Git, Helm or KEDA: set each minimum to 2 where it is kept"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78

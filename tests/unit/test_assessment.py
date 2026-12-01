@@ -338,7 +338,7 @@ class AssessTest(unittest.TestCase):
             candidates.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
         planned = Planned({Part(Capacity.REGULAR, "amd64"): tuple(candidates)}, ())
         result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, planned, Costs())
-        self.assertEqual((result.after, [row.items for row in result.manual]), (350, [()]))
+        self.assertEqual((result.after, result.manual[0].items), (350, ()))
 
     def regular_and_spot(
         self,

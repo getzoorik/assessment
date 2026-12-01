@@ -579,7 +579,8 @@ def aks_own_steps() -> KubernetesScenario:
     saving of $166. Two of the nine move to spot, at 730 x 0.04 + 20 = 49.20 each: 98 + 7 x 166 is $1,260. Without old's
     two pods the cluster has seven machines, two of them on spot: 98 + 5 x 166 is $928, so the customer saves $332.
     report's machine runs for 7 x 2 of the week's 168 hours, at 166 / 12 = $14. The other six pods need six machines,
-    two of them on spot: 14 + 98 + 4 x 166 is $776, so the customer saves $152.
+    two of them on spot: 14 + 98 + 4 x 166 is $776, so the customer saves $152. With api's minimum at 2, three pods run
+    on three machines for 84 hours: 166 for the System machine, 98, 14 and 3 x 83 is $527, so the customer saves $249.
     """
     return azure_scenario("aks-own-steps", d4s_reads("cluster-steps", own_steps(), None), D4S_PRICES)
 

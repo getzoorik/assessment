@@ -16,11 +16,10 @@ from zoorik.format import count
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import ADDON_MODE
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.collect import owners_of, workload_of
 from zoorik.kubernetes.manual import Changed
-from zoorik.kubernetes.model import MEMORY, ClusterState, Workload
-from zoorik.kubernetes.shares import Freed
+from zoorik.kubernetes.model import ClusterState, Workload
+from zoorik.kubernetes.shares import asked
 from zoorik.kubernetes.steps import Pipeline, Step, without
 from zoorik.savings import Kind
 
@@ -103,10 +102,5 @@ class BrokenApps:
         """Give the broken apps, and what each frees: its requests on open machines, and on closed ones that go."""
         kept = {machine.name for machine in left.machines}
         freed = {machine.name for machine in before.machines if machine.open or machine.name not in kept}
-        totals: Dict[Workload, Freed] = {}
-        for pod in before.pods:
-            if pod.workload in self._apps and pod.node in freed:
-                each = totals.get(pod.workload, Freed(0, 0))
-                cpu, memory = pod.request.get(CPU, 0), pod.request.get(MEMORY, 0)
-                totals[pod.workload] = Freed(each.cpu + cpu, each.memory + memory)
-        return {app: Changed(Kind.WORKLOAD, self._apps[app], totals[app]) for app in totals}
+        gone = asked(pod for pod in before.pods if pod.workload in self._apps and pod.node in freed)
+        return {app: Changed(Kind.WORKLOAD, self._apps[app], gone[app]) for app in gone}

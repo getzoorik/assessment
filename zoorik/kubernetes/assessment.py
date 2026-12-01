@@ -50,6 +50,7 @@ from zoorik.kubernetes.steps.bare_pods import BarePods
 from zoorik.kubernetes.steps.broken_apps import BrokenApps, broken_apps
 from zoorik.kubernetes.steps.cheaper_types import CheaperTypes, Planned, plans
 from zoorik.kubernetes.steps.gp3_disks import Gp3Disks
+from zoorik.kubernetes.steps.managed_autoscalers import ManagedAutoscalers
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.part_search import Offer, Part
 from zoorik.kubernetes.steps.quiet_times import Autoscalers, FewerCopies
@@ -492,6 +493,7 @@ def assess(
     own_steps: List[ManualStep] = [
         BrokenApps(broken_apps(snapshot), again),
         ScheduledJobs(job_hours(snapshot), unread_jobs(snapshot), again),
+        ManagedAutoscalers(held),
     ]
     steps = (*first_steps, *last_steps)
     unknown = any(pod.stays == VOLUME_UNKNOWN and not pod.overhead for pod in today.pods)

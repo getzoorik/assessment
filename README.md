@@ -358,6 +358,11 @@ No step above changes these. Each is its own row, at list prices over 730 hours 
 - Its pods have the machines they are on to themselves for those hours, at those machines' prices, and the other apps are packed and searched again without them (steps 3 and 4). Step 10 doesn't count these machines among those that 20% of run on spot. A CronJob that saves nothing so stays as it is.
 - These stay as they are too: a CronJob with a machine that was made less than a day before its run, since that may have come for it and cost no more today; one that is suspended, that has no run that ended, whose schedule can't be read, or whose machines would run all week; and the platform's own. So does a pod that has to stay on its machine or be beside another pod, that asks for its machine by name, or that shares a volume with another app.
 
+**Autoscalers in Git, Helm or KEDA.** Step 8 leaves an autoscaler whose minimum something else sets, since that would set it again. Where that minimum is kept, you can set it to 2. The report states the assumption beside the figure: 2 copies hold each app for 12 hours a day.
+- It counts each autoscaler that step 8 leaves and whose minimum is above 2, by step 8's rule: at quiet times its app runs as many copies fewer as the minimum is above 2, beside the copies that steps 7 and 8 stop. What step 7 leaves as it is, such as a StatefulSet, stays so here.
+- An autoscaler that is told never to scale down keeps its copies until you let it, and of two on one app you have to leave one: Kubernetes scales no app that two of them hold.
+- The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with these autoscalers at 2. A cluster whose HorizontalPodAutoscalers couldn't be read isn't in this row.
+
 ### Disks
 
 The run estimates a saving for each Linux VM whose disk usage was read: the data disks it can move to a pool of new disks that costs less.

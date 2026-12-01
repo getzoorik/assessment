@@ -17,13 +17,12 @@ from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import CRON_JOBS, CronJob, Node, Run
 from zoorik.kubectl.objects import Pod as ApiPod
-from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.collect import owners_of, workload_of
 from zoorik.kubernetes.manual import Changed
-from zoorik.kubernetes.model import JOBS_POOL, MEMORY, WEEK, ClusterState, Machine, Pod, Rate, Workload
+from zoorik.kubernetes.model import JOBS_POOL, WEEK, ClusterState, Machine, Pod, Rate, Workload
 from zoorik.kubernetes.placement import HOSTNAME, node_selected
 from zoorik.kubernetes.schedule import runs_a_week
-from zoorik.kubernetes.shares import Freed
+from zoorik.kubernetes.shares import asked
 from zoorik.kubernetes.steps import Pipeline, Step, fleet_month, grows, without
 from zoorik.kubernetes.steps.broken_apps import ASSUMPTION, ROW, TODO, customers
 from zoorik.kubernetes.steps.packed import OneBigPool
@@ -184,13 +183,8 @@ class ScheduledJobs:
 
     def changed(self, before: ClusterState, left: ClusterState) -> Mapping[Workload, Changed]:
         """Give the jobs on machines of their own, how long those run, and what the job asks there."""
-        totals: Dict[Workload, Freed] = {}
-        for pod in left.pods:
-            if pod.pool == JOBS_POOL:
-                each = totals.get(pod.workload, Freed(0, 0))
-                cpu, memory = pod.request.get(CPU, 0), pod.request.get(MEMORY, 0)
-                totals[pod.workload] = Freed(each.cpu + cpu, each.memory + memory)
-        return {job: Changed(Kind.WORKLOAD, weekly(self._hours[job]), totals[job]) for job in totals}
+        moved = asked(pod for pod in left.pods if pod.pool == JOBS_POOL)
+        return {job: Changed(Kind.WORKLOAD, weekly(self._hours[job]), moved[job]) for job in moved}
 
 
 def weekly(hours: timedelta) -> str:
