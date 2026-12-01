@@ -37,7 +37,7 @@ T_GENERATIONS = {"2": 4.0, "3": 5.0, "4": 6.0}
 # An instance on Xen takes this many volumes.
 XEN_ATTACHMENTS = 39
 MBPS_PER_GBPS = 1000
-X86_64 = "x86_64"
+ARCHITECTURES = {"x86_64": X86, "arm64": ARM}
 BOOT_MODES = {"legacy-bios": Feature.LEGACY_BIOS, "uefi": Feature.UEFI}
 HYPERVISORS = {"nitro": Feature.NITRO, "xen": Feature.XEN}
 
@@ -87,7 +87,7 @@ def vm_type(kind: InstanceType, zones: Tuple[str, ...], sure: bool) -> VmType:
         core=unknown if facts.clock_ghz is None or facts.threads is None else facts.clock_ghz / facts.threads,
         generation=generation_of(kind.name),
     )
-    architecture = X86 if X86_64 in kind.architectures else ARM
+    architecture = next((ours for theirs, ours in ARCHITECTURES.items() if theirs in kind.architectures), "")
     has = features(kind)
     return VmType(kind.name, architecture, kind.vcpus, facts.threads, gives, kin_of(kind), has, frozenset(zones))
 

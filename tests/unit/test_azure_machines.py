@@ -118,6 +118,13 @@ class AzureTypeTest(unittest.TestCase):
         self.assertIsNone(vm_type(sku(vCPUsAvailable=""), sure=True))
         self.assertIsNone(vm_type(sku(MemoryGB=""), sure=False))
 
+    def test_a_size_of_neither_architecture_is_none(self) -> None:
+        """It isn't an ARM one."""
+        for listed in ("", "x86", "Riscv64"):
+            for sure in (True, False):
+                with self.subTest(listed, sure=sure):
+                    self.assertIsNone(vm_type(sku(CpuArchitectureType=listed), sure))
+
     def test_a_constrained_size_has_the_vcpus_that_it_runs(self) -> None:
         """Standard_E8-4as_v5 has the memory of 8 vCPUs and runs 4."""
         found = made("Standard_E8-4as_v5", vCPUs="8", MemoryGB="64")

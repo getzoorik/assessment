@@ -159,6 +159,12 @@ class AwsTypeTest(unittest.TestCase):
         graviton = made("m7g.large", architectures=("arm64",), threads=1, clock_ghz=2.6)
         self.assertEqual((graviton.architecture, graviton.gives.core), ("arm64", 2.6))
 
+    def test_a_type_of_neither_architecture(self) -> None:
+        """Such as a Mac, which is no ARM type for Linux: nothing that lists one of the two is like it."""
+        for listed in ((), ("i386",), ("arm64_mac",)):
+            with self.subTest(listed):
+                self.assertEqual(made(architectures=listed).architecture, "")
+
     def test_what_sets_a_type_apart(self) -> None:
         """The families c, m, r and t are alike; others go by their letters and accelerators, bare metal by its name."""
         cases: List[Tuple[str, Dict[str, Any], str]] = [

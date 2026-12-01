@@ -59,7 +59,7 @@ CORES = {
     ("e", 5, False): 200.0,
 }
 NEWER = 1000.0
-X64 = "x64"
+ARCHITECTURES = {"x64": X86, "Arm64": ARM}
 AMD = "a"
 ARM_LETTER = "p"
 # The series of GPUs, of FPGAs, of high performance computing and of confidential computing: nothing else is like one
@@ -95,7 +95,7 @@ class AzureVmTypes:
         return [kind for kind in (vm_type(sku, sure=True) for sku in sizes) if kind is not None]
 
     def today(self, machine: Machine) -> VmType:
-        """Give a VM's own size with the most it may give; TypeNotListed for one whose vCPUs and memory aren't."""
+        """Give a VM's own size with the most it may give; TypeNotListed where Azure lists none."""
         sizes = self._cli.compute_skus(machine.place.account, machine.place.region).vm_sizes
         sku = sizes.get(machine.kind.lower())
         found = None if sku is None else vm_type(sku, sure=False)
@@ -105,11 +105,12 @@ class AzureVmTypes:
 
 
 def vm_type(sku: ComputeSku, sure: bool) -> Optional[VmType]:
-    """Build a size from its SKU, with what it is sure to give or the most it may; None for one with no vCPUs or memory.
+    """Build a size from its SKU, with what it is sure to give or the most it may.
 
-    How much a size may send at most isn't known.
+    None for one with no vCPUs, memory or architecture. How much a size may send at most isn't known.
     """
-    if sku.vcpus is None or sku.memory_gb is None:
+    architecture = ARCHITECTURES.get(sku.architecture or "")
+    if sku.vcpus is None or sku.memory_gb is None or architecture is None:
         return None
     unknown = 0.0 if sure else math.inf
     name = size_name(sku.name)
@@ -134,7 +135,6 @@ def vm_type(sku: ComputeSku, sure: bool) -> Optional[VmType]:
         core=core_of(sku, name, unknown),
         generation=generation_of(name),
     )
-    architecture = X86 if sku.architecture == X64 else ARM
     kin = sku.name.lower() if OWN_SERIES.match(name.series) else ""
     return VmType(sku.name, architecture, sku.vcpus, sku.threads_per_core, gives, kin, features(sku), zones_of(sku))
 
