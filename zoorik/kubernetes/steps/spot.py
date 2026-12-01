@@ -15,7 +15,7 @@ from zoorik.kubectl.objects import DO_NOT_SCHEDULE
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.collect import NO_CONTROLLER
 from zoorik.kubernetes.model import ClusterState, Machine, Pod
-from zoorik.kubernetes.placement import board_of, name_labels, node_selected, term_of, volumes_reach
+from zoorik.kubernetes.placement import board_of, name_labels, node_selected, volumes_reach
 from zoorik.kubernetes.steps import DIRECT, everywhere
 from zoorik.pricing.machines import Capacity
 
@@ -100,7 +100,7 @@ def follows(pod: Pod, labels: Mapping[str, str]) -> bool:
 
 
 def alone(state: ClusterState) -> Sequence[Pod]:
-    """Give the pods whose required affinity no pod meets where they are, so nothing would put them there again."""
+    """Give the pods whose required affinity no other pod meets where they are: nothing would put them there again."""
     joined = [pod for pod in state.pods if pod.source.affinity and not pod.overhead]
     if not joined:
         return []
@@ -108,8 +108,8 @@ def alone(state: ClusterState) -> Sequence[Pod]:
     board = board_of(state)
 
     def met(pod: Pod) -> bool:
-        terms, labels = tuple(term_of(item, pod.source) for item in pod.source.affinity), machines[pod.node].labels
-        return all((term.key, labels.get(term.key)) in board.met(terms) for term in terms)
+        machine = machines[pod.node]
+        return board.affinity(pod.source, machine).allows(machine.labels)
 
     return [pod for pod in joined if not met(pod)]
 

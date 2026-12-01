@@ -254,12 +254,13 @@ def companions(board: Board, fixed: Sequence[Placed], pods: Sequence[Pod], homes
     """
     found: Dict[str, Pod] = {}
     marked = by_mark(sorted(pods, key=lambda pod: pod.key))
-    for placed in fixed:
+    for placed in (each for each in fixed if each.pod.source.affinity):
         source, labels = placed.pod.source, placed.machine.labels
         unsure = selects_namespaces_by_label(source)
         terms = tuple(term_of(item, source) for item in source.affinity)
+        met = board.affinity(source, placed.machine).pairs
         for key in sorted({term.key for term in terms} & labels.keys()):
-            if unsure or (key, labels[key]) not in board.met(terms):
+            if unsure or (key, labels[key]) not in met:
                 beside = [
                     pod
                     for pod in marked.get(mark_of(terms[0].selector), ())

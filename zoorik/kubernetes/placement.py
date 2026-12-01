@@ -457,6 +457,11 @@ def domain(machine: Machine, key: str) -> Tuple[Optional[str], ...]:
     return (machine.labels[key],) if key in machine.labels else ()
 
 
+def domains(terms: Sequence[Term], machine: Machine) -> Set[Tuple[str, str]]:
+    """Give the domains of terms that a machine is in, each with its topology key."""
+    return {(term.key, machine.labels[term.key]) for term in terms if term.key in machine.labels}
+
+
 # A key the board keeps counts under: one label a selector names by its value, or None for a selector that names none.
 Mark = Optional[Tuple[str, str]]
 
@@ -627,7 +632,7 @@ class Board:
         self._placed: Dict[Mark, List[Placed]] = {}
         self._eligible: Dict[Tuple[object, ...], Eligible] = {}
         self._spreads: Dict[Mark, Dict[SpreadKey, Count]] = {}
-        self._affinities: Dict[Mark, Dict[Tuple[Term, ...], Set[Tuple[str, str]]]] = {}
+        self._affinities: Dict[Mark, Dict[Tuple[Term, ...], Dict[Tuple[str, str], int]]] = {}
         self._anti: Dict[Mark, Dict[Term, Set[Optional[str]]]] = {}
         # The placed pods' own anti-affinity: each term, and the domains of the pods that have it.
         self._holders: Dict[Mark, Dict[Term, Set[Optional[str]]]] = {}
@@ -689,25 +694,37 @@ class Board:
 
     def rules(self, pod: Pod) -> Rules:
         """Work out the rules that count placed pods, as they stand now, for pod."""
-        affinity = self._affinity(pod.source) if pod.source.affinity else None
+        affinity = self.affinity(pod.source, None) if pod.source.affinity else None
         return Rules(self._spread_of(pod.source), affinity, self._forbidden(pod.source))
 
     def excess(self, pod: Pod, machine: Machine) -> int:
         """Give how far the skew of a pod placed on machine is past its maximum, the most of its constraints'."""
         return max(spread.excess(machine.labels) for spread in self._spread_of(pod.source))
 
-    def met(self, terms: Tuple[Term, ...]) -> AbstractSet[Tuple[str, str]]:
-        """Give the domains, each with its topology key, where a placed pod matches every one of terms."""
+    def affinity(self, pod: ApiPod, where: Optional[Machine]) -> Affinity:
+        """Give pod's required affinity as it stands for it; where is the machine it is on, None when it has none yet.
+
+        A pod that its own terms select isn't another one beside itself.
+        """
+        terms = tuple(term_of(item, pod) for item in pod.affinity)
+        met, first = self._met(terms), all(term.covers(pod) for term in terms)
+        pairs: AbstractSet[Tuple[str, str]] = met.keys()
+        if first and where is not None:
+            own = domains(terms, where)
+            pairs = {pair for pair, count in met.items() if count > (pair in own)}
+        return Affinity(tuple(term.key for term in terms), pairs, first and not pairs)
+
+    def _met(self, terms: Tuple[Term, ...]) -> Mapping[Tuple[str, str], int]:
+        """Count the placed pods that match every one of terms in each domain, with its topology key."""
         mark = mark_of(terms[0].selector)
         kept = self._affinities.setdefault(mark, {})
         if terms not in kept:
-            kept[terms] = {
-                (term.key, placed.machine.labels[term.key])
+            kept[terms] = Counter(
+                pair
                 for placed in self._placed.get(mark, ())
-                if placed.sure and all(each.covers(placed.pod.source) for each in terms)
-                for term in terms
-                if term.key in placed.machine.labels
-            }
+                if placed.sure and all(term.covers(placed.pod.source) for term in terms)
+                for pair in domains(terms, placed.machine)
+            )
         return kept[terms]
 
     def _put(self, placed: Placed) -> None:
@@ -728,9 +745,10 @@ class Board:
                 counted = namespace == source.namespace and placed.machine.name in count.names
                 if counted and selected(selector, source.labels):
                     count.pods[labels[key]] = count.pods.get(labels[key], 0) + 1
-            for terms, pairs in self._affinities.get(mark, {}).items():
+            for terms, met in self._affinities.get(mark, {}).items():
                 if placed.sure and all(term.covers(source) for term in terms):
-                    pairs.update((term.key, labels[term.key]) for term in terms if term.key in labels)
+                    for pair in domains(terms, placed.machine):
+                        met[pair] = met.get(pair, 0) + 1
             for term, values in self._anti.get(mark, {}).items():
                 if term.covers(source):
                     values.update(domain(placed.machine, term.key))
@@ -801,13 +819,6 @@ class Board:
             lowest = min((count.pods.get(domain, 0) for domain in count.domains), default=0)
         own = 1 if selected(selector, pod.labels) else 0
         return Spread(topology, constraint.max_skew, count.pods, lowest, own)
-
-    def _affinity(self, pod: ApiPod) -> Affinity:
-        """Give pod's required affinity as it stands: the domains that meet it, and whether pod may be the first."""
-        terms = tuple(term_of(item, pod) for item in pod.affinity)
-        pairs = self.met(terms)
-        first = not pairs and all(term.covers(pod) for term in terms)
-        return Affinity(tuple(term.key for term in terms), pairs, first)
 
     def _forbidden(self, pod: ApiPod) -> Dict[str, Set[Optional[str]]]:
         """Give the domains pod may not join, by topology key.

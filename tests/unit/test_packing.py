@@ -223,6 +223,12 @@ class CompanionsTest(unittest.TestCase):
         self.assertEqual(self.beside([q, cache], [app("cache-2", "m1")]), [])
         self.assertEqual(self.beside([app("q", "m3", affinity=(term("cache"),))], [app("cache-2", "m1")]), [])
 
+    def test_a_staying_pod_is_not_beside_itself(self) -> None:
+        """A cache that needs a cache on its machine has cache-1 there, and not itself; where it is alone none stays."""
+        cache = app("cache-0", "m1", affinity=(term("cache"),))
+        self.assertEqual(self.beside([cache], [app("cache-1", "m1"), app("cache-2", "m2")]), ["cache-1"])
+        self.assertEqual(self.beside([cache], [app("cache-2", "m2")]), [])
+
     def test_a_pod_must_match_every_term(self) -> None:
         """Q needs a pod that is both a cache and large: cache-1 isn't large."""
         large = replace(term("cache"), label_selector=LabelSelector({"size": "large"}, ()))

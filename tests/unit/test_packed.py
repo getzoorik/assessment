@@ -396,6 +396,24 @@ class StayingTest(unittest.TestCase):
                 after = SpareMachines().apply(state([pool()], [machine(f"m{n}") for n in (1, 2, 3)], pods))
                 self.assertEqual((names(after), month(after), where(after)["v"]), (["m1", "m2"], 292, expected))
 
+    def test_a_staying_pod_is_not_the_one_its_own_affinity_needs(self) -> None:
+        """An earlier step moved x (2.5 cores), a db that keeps beside a db and off guard, beside d (1 core) on m1.
+
+        D goes first and joins guard (3 cores) on m2, so x finds no machine and stays, and d with it: m1 has half a core
+        left and m2 one, and p (1.2) keeps m3 at $438. Were d on m2, p would join x, at $292: nothing starts x there.
+        """
+        near = AffinityTerm(LabelSelector({"app": "db"}, ()), (), None, HOSTNAME, (), ())
+        off = replace(near, label_selector=LabelSelector({"app": "guard"}, ()))
+        x = placed(api_pod("x", 2500, labels={"app": "db"}, affinity=(near,), anti_affinity=(off,)), "gone")
+        pods = [
+            replace(x, node="m1"),
+            placed(api_pod("d", 1000, labels={"app": "db"}), "m1"),
+            placed(api_pod("guard", 3000, controller=None, labels={"app": "guard"}), "m2", stays=NO_CONTROLLER),
+            placed(api_pod("p", 1200), "m3"),
+        ]
+        after = SpareMachines().apply(state([pool()], [machine(f"m{n}") for n in (1, 2, 3)], pods))
+        self.assertEqual((month(after), where(after)), (438, {"x": "m1", "d": "m1", "guard": "m2", "p": "m3"}))
+
     def test_a_machine_the_last_pass_leaves_with_no_pod_goes(self) -> None:
         """Two of web's pods stay on m1 (zone 1), one on m2 (zone 2), which is full: $584 for the four machines.
 
