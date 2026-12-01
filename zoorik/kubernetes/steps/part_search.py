@@ -14,7 +14,7 @@ none costs less. An offer that another covers, at least as much room in the same
 the same pods. A search stops at a bound on the checks of a pod against a machine it makes, the same on every computer.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import Callable, Dict, FrozenSet, Hashable, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 
@@ -22,7 +22,7 @@ from zoorik.cloud.keys import POOL_LABELS
 from zoorik.kubectl.objects import DO_NOT_SCHEDULE, Taint
 from zoorik.kubernetes.collect import TYPE_LABEL
 from zoorik.kubernetes.model import ONE_POOL, ClusterState, Machine, Pod, Rate, Resources
-from zoorik.kubernetes.packing import ROUNDS, Job, largest_share, pack
+from zoorik.kubernetes.packing import ROUNDS, Job, Packing, largest_share, pack
 from zoorik.kubernetes.placement import (
     ARCH_LABEL,
     HOSTNAME,
@@ -391,20 +391,29 @@ class PartSearch:
             others=(*self._sides.others, *split.closed),
             overheads=self._overheads,
         )
-        packing = pack(job)
-        rounds = ROUNDS if packing is None else packing.rounds
-        placing = PLACING * (len(job.pods) + len(job.fixed))
-        self._work += rounds * (placing + len(job.pods) * (len(job.opened) + each.needed))
+        packing = self._packed(job, each.needed)
+        if packing is not None and not self._has_system((*split.closed, *packing.machines)):
+            zone = next(zone for zone in self._search.zones if zone.name in offer.zones)
+            packing = self._packed(replace(job, opened=(self._machine(offer, zone), *job.opened)), each.needed)
         if packing is None:
             return None
         machines = (*split.closed, *packing.machines)
-        if self._keeps_system and not any(machine.system for machine in machines):
-            zone = next(zone for zone in self._search.zones if zone.name in offer.zones)
-            machines = (*machines, self._machine(offer, zone))
         if grows(machines, self._today):
             return None
         where = {**{placed.pod.key: placed.machine.name for placed in split.staying}, **packing.where}
         return Outcome(cost_of(machines), machines, where)
+
+    def _has_system(self, machines: Iterable[Machine]) -> bool:
+        """Tell whether the part, held by machines, leaves the cluster the System machine it keeps."""
+        return not self._keeps_system or any(machine.system for machine in machines)
+
+    def _packed(self, job: Job, needed: int) -> Optional[Packing]:
+        """Pack a job whose lower bound has needed new machines, and count its work."""
+        packing = pack(job)
+        rounds = ROUNDS if packing is None else packing.rounds
+        placing = PLACING * (len(job.pods) + len(job.fixed))
+        self._work += rounds * (placing + len(job.pods) * (len(job.opened) + needed))
+        return packing
 
     def _templates(self, offer: Offer, pods: Sequence[Pod]) -> Tuple[Machine, ...]:
         """Give the machine new ones of the offer are made after, in each zone where one may take one of the pods."""

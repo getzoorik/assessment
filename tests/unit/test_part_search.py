@@ -917,6 +917,20 @@ class SystemTest(unittest.TestCase):
         before = state([pool()], machines, [stays, placed(api_pod("p", 500), "m1")])
         self.assertEqual(types_of(moved_to(before, offer("Standard_D4as_v5", 0.1, 4))), [TYPE])
 
+    def test_a_kept_system_machine_that_is_made_takes_pods_and_counts_in_spread(self) -> None:
+        """M1's 4 cores could hold its pod that stays, of 1, and all four of web, of 0.7: then m0, System, could go.
+
+        One of 1 core at $0.05 is made to be the System machine. Web, spread over machines, may not be four on m1 and
+        none there. The least that holds it is two of them with one of web each and m1 with two: $73 and $146.
+        """
+        rules: Dict[str, Any] = {"labels": {"app": "web"}, "spread": (spread_over(HOSTNAME),)}
+        stays = placed(api_pod("stays", 1000, controller=None), "m1", stays=NO_CONTROLLER)
+        webs = [placed(api_pod(f"web-{n}", 700, **rules), f"m{n % 2}") for n in range(4)]
+        before = state([pool()], [machine("m0", system=True), machine("m1")], [stays, *webs])
+        after = moved_to(before, offer("S", 0.05, 1))
+        self.assertEqual((month(before), month(after), types_of(after)), (292, 219, ["S", "S", TYPE]))
+        self.assertEqual(sorted(on_types(after).values()), ["S", "S", TYPE, TYPE, TYPE])
+
     def test_new_spot_machines_are_not_system_machines(self) -> None:
         """A System pool can't run spot, so the regular System machine outside the part stays the one kept."""
         machines = [machine("m0", system=True), machine("s", hourly=0.1, capacity=Capacity.SPOT)]
