@@ -3,7 +3,7 @@
 A machine that never joined has run for an hour or more and has no node. It costs its own list price; its disk and any
 fee on it aren't counted. A cluster with no apps costs what its machines would cost a month, and its own fees. It runs
 only the platform's own pods, DaemonSets' pods and static ones, and keeps nothing an app would leave: no ReplicaSet or
-Job of a controller's, no autoscaler and no volume claim.
+Job of a controller's, no autoscaler, no CronJob and no volume claim.
 """
 
 from dataclasses import dataclass
@@ -138,10 +138,11 @@ def no_apps(snapshot: Snapshot) -> Union[bool, str]:
         *(owned.namespace for owned in snapshot.owners),
         *(claim.namespace for claim in snapshot.storage.claims),
         *(autoscaler.namespace for autoscaler in snapshot.scaling.autoscalers),
+        *(job.namespace for job in snapshot.schedules.cron_jobs),
     )
     if any(namespace not in PLATFORM_NAMESPACES for namespace in namespaces):
         return False
-    return snapshot.storage.reason or snapshot.scaling.reason or True
+    return snapshot.storage.reason or snapshot.scaling.reason or snapshot.schedules.reason or True
 
 
 def cluster_with_no_apps(cluster: ClusterId, snapshot: Snapshot, facts: Facts, month: float) -> Unused:
