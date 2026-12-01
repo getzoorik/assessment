@@ -52,8 +52,11 @@ def sides(state: ClusterState, machines: Sequence[Machine]) -> Sides:
     )
 
 
-def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
-    """Give the state with machines' pods on as few of machines as hold them; as it was when that doesn't cost less."""
+def packed(state: ClusterState, machines: Sequence[Machine], *, settled: bool = False) -> ClusterState:
+    """Give the state with machines' pods on as few of machines as hold them; as it was when that doesn't cost less.
+
+    A settled state's pods run where they are, so one that stays there needs no new spread when other copies stop.
+    """
     among = sides(state, machines)
     running = {machine.name: machine for machine in state.machines}
     overhead = overheads(state)
@@ -73,7 +76,7 @@ def packed(state: ClusterState, machines: Sequence[Machine]) -> ClusterState:
             overheads=overhead,
         )
     )
-    if packing is None or not packing.spread:
+    if packing is None or not (settled or packing.spread):
         return state
     left = (*among.others, *packing.machines)
     cheaper = fleet_month(left) < fleet_month(state.machines) and not grows(left, state.machines)
@@ -108,7 +111,7 @@ def open_machines(machines: Iterable[Machine]) -> List[Machine]:
 
 def phase(state: ClusterState, hours: int) -> Phase:
     """Give hours of the week in which a state's pods need only as few of its machines as hold them."""
-    left = packed(replace(state, phases=()), open_machines(state.machines))
+    left = packed(replace(state, phases=()), open_machines(state.machines), settled=True)
     return Phase(hours, left.machines, left.pods)
 
 

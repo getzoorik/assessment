@@ -4,11 +4,13 @@ import unittest
 from dataclasses import replace
 from typing import Dict, List, Mapping, Optional, Tuple
 
-from tests.unit.fleet import GIB, NAMESPACE, api_pod, machine, placed, pool, state
-from zoorik.kubectl.objects import ADDON_MODE
+from tests.unit.fleet import GIB, NAMESPACE, api_pod, disk, machine, placed, pool, state
+from zoorik.kubectl.objects import ADDON_MODE, LabelSelector, NodeSelectorTerm, Requirement, SpreadConstraint
 from zoorik.kubernetes.assessment import app_results, line_results
 from zoorik.kubernetes.autoscalers import Autoscaled
+from zoorik.kubernetes.catalogue import AZURE_DISK
 from zoorik.kubernetes.model import AppResult, ClusterState, Phase, Rate, Workload
+from zoorik.kubernetes.placement import ZONE_LABEL
 from zoorik.kubernetes.steps import DIRECT, Pipeline, Step, month
 from zoorik.kubernetes.steps.quiet_times import (
     AUTOSCALERS_ASSUMPTION,
@@ -326,6 +328,23 @@ class PoolsTest(unittest.TestCase):
         after = FewerCopies(NOTHING).apply(before)
         self.assertEqual((month(before), month(after)), (511, 365))
         self.assertEqual([each.name for each in after.phases[0].machines], ["s1"])
+
+    def test_the_copies_that_stay_need_not_be_spread_again(self) -> None:
+        """Web, spread over zones, has two copies on m1 with disks of its zone, and two on m3, in m2's zone: they stop.
+
+        M2 keeps db (3 cores), and m3 stops: 730 x (0.6 + 0.4) / 2, $365. Kubernetes looks at a spread when it places a
+        pod, and the two on m1, where step 4 put one of them, stay there.
+        """
+        over = SpreadConstraint(1, ZONE_LABEL, "DoNotSchedule", LabelSelector({"app": "web"}, ()), None, None, None, ())
+        in_z1 = replace(disk("pv"), node_affinity=(NodeSelectorTerm((Requirement(ZONE_LABEL, "In", ("z1",)),), ()),))
+        zones = {"m1": "z1", "m2": "z2", "m3": "z2"}
+        copies = [api_pod(f"web-{n}", 1000, GIB, labels={"app": "web"}, spread=(over,)) for n in range(4)]
+        pods = [placed(each, "m1", workload=WEB, volumes=(in_z1,)) for each in copies[:2]]
+        pods[1] = replace(pods[1], source=replace(pods[1].source, node="m0"))
+        pods += [placed(each, "m3", workload=WEB) for each in copies[2:]]
+        pods.append(placed(api_pod("db-1", 3000, GIB), "m2", workload=DB))
+        machines = [machine(name, zone, attach={AZURE_DISK: 8}) for name, zone in zones.items()]
+        self.assertEqual(months(state([pool()], machines, pods), FewerCopies(NOTHING)), (438, 365))
 
     def test_a_machine_on_spot_takes_the_copies_left(self) -> None:
         """Three machines at $146 and one on spot at $0.05, 36.50, hold 4 copies of 3 cores: 438 + 37 = $475.
