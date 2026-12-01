@@ -20,6 +20,8 @@ from zoorik.kubectl.direct import UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
 from zoorik.kubectl.objects import Node
 from zoorik.kubectl.usage import SampleWindow
+from zoorik.kubernetes.aws_facts import AwsFacts
+from zoorik.kubernetes.azure_facts import AzureFacts
 from zoorik.kubernetes.discovery import (
     NO_NAME,
     PRIVATE_ENDPOINT,
@@ -58,7 +60,29 @@ class AksSourceTest(CloudTestCase):
         host, _ = self.host([answer(az("aks", "list", "--subscription", SUB), list(records))])
         azure = AzureCli(host, StartedCommands())
         readers = Readers(lambda config: DirectKubeApi(host, config), lambda cluster: InvokeKubeApi(azure, cluster))
-        return AksSource(azure, AZURE_SCOPE, readers, False).clusters(ignore)
+        return AksSource(azure, AZURE_SCOPE, readers, False, self.facts).clusters(ignore)
+
+    def setUp(self) -> None:
+        """Give each record's name as its facts."""
+        super().setUp()
+        self.facts = mock.create_autospec(AzureFacts, instance=True)
+        self.facts.facts.side_effect = lambda each: each.name
+
+    def test_a_cluster_is_known_by_its_record_whether_it_is_read_or_not(self) -> None:
+        """One that is read, one that is stopped and one whose command invoke is off; not one with no record."""
+        hidden = {"enablePrivateCluster": True, "disableRunCommand": True}
+        found = self.found(
+            [
+                record("cluster-public"),
+                record("cluster-stopped", powerState={"code": "Stopped"}),
+                record("cluster-hidden", apiServerAccessProfile=hidden),
+                record("cluster-odd", None),
+            ]
+        )
+        self.assertEqual(len(found.targets), 1)
+        names = ["cluster-hidden", "cluster-public", "cluster-stopped"]
+        self.assertEqual([each.cluster.name for each in found.known], names)
+        self.assertEqual([each.facts() for each in found.known], names)
 
     def test_only_a_stopped_cluster_is_left_unread_for_its_power(self) -> None:
         """A cluster whose power Azure doesn't report, or reports as anything but Stopped, is read as a running one."""
@@ -185,7 +209,9 @@ class EksSourceTest(unittest.TestCase):
         cli = mock.create_autospec(AwsCli, instance=True)
         cli.cluster_names.return_value = statuses
         cli.cluster.side_effect = lambda region, name: eks_record(region=region, name=name, status=name)
-        found = EksSource(cli, AWS_SCOPE, mock.Mock()).clusters(ignore)
+        facts = mock.create_autospec(AwsFacts, instance=True)
+        facts.facts.side_effect = lambda each: each.status
+        found = EksSource(cli, AWS_SCOPE, mock.Mock(), facts).clusters(ignore)
         self.assertEqual([target.cluster.name for target in found.targets], ["ACTIVE", "UPDATING"])
         self.assertEqual(
             found.not_assessed,
@@ -194,3 +220,15 @@ class EksSourceTest(unittest.TestCase):
                 for status in ("CREATING", "DELETING", "FAILED", "PENDING")
             ),
         )
+        self.assertEqual(tuple(each.cluster.name for each in found.known), statuses)
+        self.assertEqual(tuple(each.facts() for each in found.known), statuses)
+
+    def test_a_cluster_whose_record_cant_be_read_isnt_known(self) -> None:
+        """It is named with the reason, and the other is read."""
+        cli = mock.create_autospec(AwsCli, instance=True)
+        cli.cluster_names.return_value = ["cluster-one", "cluster-two"]
+        cli.cluster.side_effect = [AccessDenied("access denied"), eks_record(name="cluster-two")]
+        found = EksSource(cli, AWS_SCOPE, mock.Mock(), mock.create_autospec(AwsFacts, instance=True)).clusters(ignore)
+        reason = "could not read the cluster: access denied"
+        self.assertEqual(found.not_assessed, (NotAssessed(AWS, ACCOUNT, EU, "cluster-one", reason),))
+        self.assertEqual([each.cluster.name for each in found.known], ["cluster-two"])

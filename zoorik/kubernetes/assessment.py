@@ -23,11 +23,15 @@ from zoorik.kubectl.usage import SampleWindow
 from zoorik.kubernetes.allocatable import ClusterNodes
 from zoorik.kubernetes.autoscalers import autoscaled
 from zoorik.kubernetes.aws_extras import AwsExtras
+from zoorik.kubernetes.aws_facts import AwsFacts
 from zoorik.kubernetes.azure_extras import AzureExtras
+from zoorik.kubernetes.azure_facts import AzureFacts
 from zoorik.kubernetes.catalogue import SPOT_NODE, AwsCatalogue, AzureCatalogue, MachineCatalogue, MachineType
 from zoorik.kubernetes.collect import VOLUME_UNKNOWN, Collected, attach_counts, collect
-from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Readers, Target
+from zoorik.kubernetes.discovery import AksSource, ClusterSource, EksSource, Found, Known, Readers, Target
 from zoorik.kubernetes.extras import Extra, ExtraReader, Extras, dearest
+from zoorik.kubernetes.facts import Facts
+from zoorik.kubernetes.fees import cluster_fees, support_fees
 from zoorik.kubernetes.model import (
     AppResult,
     ClusterId,
@@ -58,6 +62,7 @@ from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import Capacity, MachinePrices, System
 from zoorik.savings import Item, Kind, Place, Saving, counted
+from zoorik.system.clock import Clock
 from zoorik.system.workers import parallel
 
 # How each cloud's lines name the scope its clusters are listed in.
@@ -99,19 +104,19 @@ def azure_clusters(
     cli: AzureCli, scope: AzureScope, prices: PriceLists[AzureFees], readers: Readers, no_invoke: bool
 ) -> ClusterCloud:
     """Read the AKS clusters of scope's subscriptions through cli and readers, priced with prices."""
-    return ClusterCloud(
-        AZURE,
-        AksSource(cli, scope, readers, no_invoke),
-        prices.machines,
-        AzureCatalogue(cli),
-        AzureExtras(cli, [each.id for each in scope.subscriptions], prices.disks, prices.fees),
-    )
+    subscriptions = [each.id for each in scope.subscriptions]
+    source = AksSource(cli, scope, readers, no_invoke, AzureFacts(cli, subscriptions, prices.fees))
+    extras = AzureExtras(cli, subscriptions, prices.disks, prices.fees)
+    return ClusterCloud(AZURE, source, prices.machines, AzureCatalogue(cli), extras)
 
 
-def aws_clusters(cli: AwsCli, scope: AwsScope, prices: PriceLists[AwsFees], readers: Readers) -> ClusterCloud:
-    """Read the EKS clusters of scope's regions through cli and readers, priced with prices."""
+def aws_clusters(
+    cli: AwsCli, scope: AwsScope, prices: PriceLists[AwsFees], readers: Readers, clock: Clock
+) -> ClusterCloud:
+    """Read the EKS clusters of scope's regions through cli and readers, for the days up to now, priced with prices."""
+    source = EksSource(cli, scope, readers, AwsFacts(cli, prices.fees, clock))
     extras = AwsExtras(cli, prices.disks, prices.fees)
-    return ClusterCloud(AWS, EksSource(cli, scope, readers), prices.machines, AwsCatalogue(cli), extras)
+    return ClusterCloud(AWS, source, prices.machines, AwsCatalogue(cli), extras)
 
 
 @dataclass(frozen=True)
@@ -135,6 +140,7 @@ class KubernetesAssessment:
     def run(self) -> KubernetesResult:
         """Assess every cluster."""
         found = [self._discover(cloud) for cloud in self._clouds.values()]
+        facts = self._facts([known for each in found for known in each.known])
         targets = [target for each in found for target in each.targets]
         results = parallel(self._read, targets, self._console.progress("clusters"))
         assessed: List[Reading] = []
@@ -160,6 +166,7 @@ class KubernetesAssessment:
             not_assessed=(*(named for each in found for named in each.not_assessed), *failed),
             unread=tuple(scope for each in found for scope in each.unread),
             subscriptions={key: name for each in found for key, name in each.names.items()},
+            fees=(cluster_fees(list(facts.items())), support_fees(list(facts.items()))),
         )
 
     def _discover(self, cloud: ClusterCloud) -> Found:
@@ -173,6 +180,12 @@ class KubernetesAssessment:
         for named in found.not_assessed:
             self._console.line(not_assessed_line(named))
         return found
+
+    def _facts(self, known: Sequence[Known]) -> Dict[ClusterId, Facts]:
+        """Read the facts of each cluster whose record was read, a few at a time."""
+        found = parallel(lambda each: each.facts(), known, self._console.progress("cluster fees"))
+        # Facts name what can't be read, so none of them fails.
+        return {each.cluster: facts for each, facts in zip(known, found) if not isinstance(facts, AssessmentError)}
 
     def _read(self, target: Target) -> ClusterRead:
         """Read one cluster, its usage sampled over the window."""

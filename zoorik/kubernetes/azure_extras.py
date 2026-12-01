@@ -174,7 +174,7 @@ class AzureExtras:
     def _disks(self, source: ClusterRead, machines: Sequence[Machine]) -> Tuple[Dict[str, OsDisk], List[str]]:
         """Read the known disks of machines by name, and say why others aren't known."""
         try:
-            read = self._cli.os_disks(self._subscriptions)
+            read = self._cli.os_disks(self._cli.readable_subscriptions(self._subscriptions))
         except AssessmentError as error:
             return {}, [not_readable(error)]
         names = {each.name for each in machines}

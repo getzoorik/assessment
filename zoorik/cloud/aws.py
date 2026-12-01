@@ -91,6 +91,8 @@ METRICS_A_CALL = 100
 QUERIES_LENGTH = 24_000
 # How CloudWatch says it couldn't read a series.
 SERIES_FAILED = ("InternalError", "Forbidden")
+# The statuses of an EKS cluster that runs: EKS writes a kubeconfig for it, and takes a change of it.
+RUNNING_EKS = ("ACTIVE", "UPDATING")
 # The control plane that every EKS cluster has unless a larger one was asked for.
 STANDARD_TIER = "standard"
 # Where EKS keeps the metrics of its control planes, and the one of what their database (etcd) holds.

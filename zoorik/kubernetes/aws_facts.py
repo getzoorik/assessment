@@ -3,7 +3,7 @@
 from datetime import timedelta
 from typing import Callable, Union
 
-from zoorik.cloud.aws import STANDARD_TIER, AwsCli, EksCluster
+from zoorik.cloud.aws import RUNNING_EKS, STANDARD_TIER, AwsCli, EksCluster
 from zoorik.cloud.cli import Window
 from zoorik.environment import Labels, tag_texts
 from zoorik.errors import AssessmentError
@@ -36,11 +36,12 @@ class AwsFacts:
         self._clock = clock
 
     def facts(self, record: EksCluster) -> Facts:
-        """Give one cluster's facts."""
-        support = self._support(record)
+        """Give one cluster's facts; EKS refuses any change to one that doesn't run."""
+        running = record.status in RUNNING_EKS
+        support = self._support(record) if running else None
         return Facts(
             labels=Labels((tag_texts(record.tags), (record.name,)), False),
-            tier=self._tier(record),
+            tier=self._tier(record) if running else None,
             support=support,
             hourly=self._hourly(record, support),
             settled=record.status == SETTLED,

@@ -14,6 +14,7 @@ from zoorik.kubectl.api import Snapshot
 from zoorik.kubectl.objects import PersistentVolume, Taint
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.pricing.machines import HOURS_PER_MONTH, Capacity
+from zoorik.savings import Saving
 
 MEMORY = "memory"
 PODS = "pods"
@@ -338,6 +339,8 @@ class KubernetesResult:
     unread: Tuple[Unread, ...]
     # Azure subscriptions' names by id.
     subscriptions: Mapping[str, str]
+    # What the clusters pay for themselves and could do without, one saving for each kind of fee.
+    fees: Tuple[Saving, ...]
 
     @property
     def today(self) -> int:

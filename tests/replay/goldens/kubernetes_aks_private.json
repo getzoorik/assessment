@@ -214,6 +214,36 @@
     ]
    }
   ],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [
+     {
+      "change": "Standard tier to Free",
+      "dollars": 73.0,
+      "kind": "cluster-",
+      "name": "cluster-private",
+      "place": {
+       "account": "sub-one",
+       "cloud": "azure",
+       "cluster": "",
+       "namespace": "",
+       "region": "westeurope"
+      }
+     }
+    ],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
   "not_assessed": [],
   "saving": 109,
   "subscriptions": {

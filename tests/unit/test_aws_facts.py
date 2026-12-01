@@ -52,6 +52,19 @@ class RecordTest(FactsTestCase):
         self.assertIs(self.facts(eks_record()).settled, True)
         self.assertIs(self.facts(eks_record(status="UPDATING")).settled, False)
 
+    def test_a_cluster_that_doesnt_run_has_no_fee_to_take_away(self) -> None:
+        """EKS refuses any change to it; one that is being updated can be changed next."""
+        for status, tier, support in (
+            ("ACTIVE", Fee("tier-xl to standard", 1.65), EXTENDED),
+            ("UPDATING", Fee("tier-xl to standard", 1.65), EXTENDED),
+            ("CREATING", None, None),
+            ("DELETING", None, None),
+            ("FAILED", None, None),
+        ):
+            with self.subTest(status):
+                facts = self.facts(eks_record(status=status, tier="tier-xl", version="1.33"))
+                self.assertEqual((facts.tier, facts.support), (tier, support))
+
     def test_a_cluster_on_the_standard_control_plane_asks_no_metric(self) -> None:
         """It has no tier to leave, and pays 0.10 an hour."""
         facts = self.facts(eks_record())

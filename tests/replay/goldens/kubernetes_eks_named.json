@@ -8,6 +8,36 @@
  "result": {
   "after": 0,
   "clusters": [],
+  "fees": [
+   {
+    "assumption": "the standard or Free control plane is enough",
+    "items": [],
+    "row": "Cluster fees",
+    "todo": "Change the cluster's pricing tier (AKS: first turn cost analysis off, if it is on).",
+    "unread": []
+   },
+   {
+    "assumption": "",
+    "items": [
+     {
+      "change": "1.30 is in extended support",
+      "dollars": 365.0,
+      "kind": "cluster-",
+      "name": "cluster-public",
+      "place": {
+       "account": "123456789012",
+       "cloud": "aws",
+       "cluster": "",
+       "namespace": "",
+       "region": "eu-west-1"
+      }
+     }
+    ],
+    "row": "Support fees",
+    "todo": "Upgrade Kubernetes to a version in standard support (AKS: then leave long-term support).",
+    "unread": []
+   }
+  ],
   "not_assessed": [
    {
     "account": "123456789012",

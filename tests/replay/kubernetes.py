@@ -53,7 +53,7 @@ from tests.replay.scenarios import (
     instances_args,
 )
 from zoorik.cloud.aws import AWS, AwsScope
-from zoorik.cloud.azure import AZURE, SET_VM_QUERY, AzureScope
+from zoorik.cloud.azure import AZURE, CONTAINERS_QUERY, SET_VM_QUERY, SUBSCRIPTIONS_QUERY, AzureScope
 from zoorik.kubectl.api import PAGE_SIZE
 from zoorik.kubectl.objects import AUTOSCALERS, VOLUMES, Json, Kind
 from zoorik.kubectl.usage import SampleWindow
@@ -124,15 +124,25 @@ def not_installed(argv: Sequence[str]) -> Call:
 
 # ---------------------------------------------------------------- AKS answers
 
+# The resource group a cluster's machines are in.
+NODE_GROUP = f"{GROUP}-nodes"
+
 
 def aks_record(name: str, **changes: object) -> Json:
-    """Make a running cluster's record as az aks list gives it, with changes; its pools come from its machines."""
+    """Make a running cluster's record as az aks list gives it, with changes; its pools come from its machines.
+
+    It is on the Free tier, and no change is running on it.
+    """
     record: Json = {
         "name": name,
         "resourceGroup": GROUP,
         "location": REGION,
         "powerState": {"code": "Running"},
         "kubernetesVersion": VERSION,
+        "provisioningState": "Succeeded",
+        "nodeResourceGroup": NODE_GROUP,
+        "sku": {"name": "Base", "tier": "Free"},
+        "supportPlan": "KubernetesOfficial",
     }
     record.update(changes)
     return record
@@ -191,16 +201,43 @@ MACHINE_PRICES = machine_prices(*D4S_ITEMS)
 CANDIDATE_PRICES = machine_prices(*D4S_ITEMS, *F4S_ITEMS)
 
 
+def fee_item(service: str, product: str, meter: str, price: float) -> Json:
+    """Make one retail price of what a service charges for an hour."""
+    sold = {"serviceName": service, "skuName": "Standard", "type": "Consumption"}
+    return {**machine_item("", product, meter, price), **sold}
+
+
+# A cluster on the Standard tier costs $0.10 an hour, and one with long-term support $0.60.
+CLUSTER_FEES = retail_prices(
+    "serviceName eq 'Azure Kubernetes Service' and priceType eq 'Consumption'",
+    fee_item("Azure Kubernetes Service", "Azure Kubernetes Service", "Standard Uptime SLA", 0.1),
+    fee_item("Azure Kubernetes Service", "Azure Kubernetes Service", "Standard Long Term Support", 0.6),
+)
 # The prices of a cluster whose machines have Premium SSDs: a P10 costs $20 a month.
 D4S_PRICES = (MACHINE_PRICES, AZURE_PRICES)
 
 
 def set_machine(name: str) -> Json:
     """Make a scale set's machine's row: its own disk is a P10, which goes when the machine goes."""
-    group = f"/subscriptions/{SUB}/resourceGroups/{GROUP}-nodes"
+    group = f"/subscriptions/{SUB}/resourceGroups/{NODE_GROUP}"
     own = {"diskSizeGB": 128, "managedDisk": {"storageAccountType": "Premium_LRS"}}
     sets = f"{group}/providers/Microsoft.Compute/virtualMachineScaleSets/pool-system"
     return vm_row(name, [], id=f"{sets}/virtualMachines/{name}", osDisk=own)
+
+
+def containers(*others: Json) -> List[Call]:
+    """Make Resource Graph's answers on what holds clusters: the subscription, its group and others, with no tags."""
+    subscription = f"/subscriptions/{SUB}"
+    held = {"subscriptionId": SUB, "tags": None, "offer": ""}
+    kind = "microsoft.resources/subscriptions"
+    rows = [
+        {**held, "id": subscription, "type": kind, "name": "subscription-one", "offer": "PayAsYouGo_2014-09-01"},
+        {**held, "id": f"{subscription}/resourceGroups/{GROUP}", "type": f"{kind}/resourcegroups", "name": GROUP},
+    ]
+    return [
+        az_call(graph_args(SUBSCRIPTIONS_QUERY), {"data": [{"subscriptionId": SUB}]}),
+        az_call(graph_args(CONTAINERS_QUERY), {"data": [*rows, *others]}),
+    ]
 
 
 def machines_read(names: Sequence[str]) -> List[Call]:
@@ -427,22 +464,23 @@ def azure_scenario(name: str, calls: Sequence[Call], fetches: Sequence[Fetch] = 
     return KubernetesScenario(name, AZURE_SCOPE, None, False, calls, fetches)
 
 
-def invoked(scenario: str, name: str, access: Mapping[str, object], sku: str) -> KubernetesScenario:
+def invoked(scenario: str, name: str, access: Mapping[str, object], sku: str, **changes: object) -> KubernetesScenario:
     """Make a scenario whose one cluster of a SKU, with access settings that need command invoke, is read through it.
 
-    The read takes longer than az waits for it, as it does over the default window. The cluster's nodes run 1.30.4 but
-    show the allocatable memory of AKS's reservation before 1.29, so step 4 goes by what they show. Resource Graph has
-    node-one's disk and not node-two's.
+    It is on the Standard tier, and its record has changes. The read takes longer than az waits for it, as it does over
+    the default window. The cluster's nodes run 1.30.4 but show the allocatable memory of AKS's reservation before 1.29,
+    so step 4 goes by what they show. Resource Graph has node-one's disk and not node-two's.
     """
     logs = invoke_logs(invoke_text(Cluster(small_objects(), SAMPLES[:1])))
     calls = [
-        aks_list(aks_record(name, apiServerAccessProfile=access, sku={"name": sku, "tier": "Standard"})),
+        aks_list(aks_record(name, apiServerAccessProfile=access, sku={"name": sku, "tier": "Standard"}, **changes)),
+        *containers(),
         *long_invoke_calls(WINDOW, logs, replace(AKS, name=name)),
         skus(*VM_TYPES),
         *machines_read(["node-one"]),
         PLAN_OFF,
     ]
-    return azure_scenario(scenario, calls, (CANDIDATE_PRICES, AZURE_PRICES))
+    return azure_scenario(scenario, calls, (CANDIDATE_PRICES, AZURE_PRICES, CLUSTER_FEES))
 
 
 # ---------------------------------------------------------------- AKS scenarios
@@ -465,7 +503,15 @@ def aks_public(window: SampleWindow = WINDOW, others: Sequence[Json] = ()) -> Ku
     record = aks_record(name, apiServerAccessProfile={"enablePrivateCluster": False})
     reads = direct_calls(worked_figure(window), kubeconfig=kubeconfig("aks", SUB, GROUP, name))
     machines = machines_read([f"node-{number}" for number in range(1, 6)])
-    calls = [aks_list(record, *others), credentials(name), *reads, skus(*VM_TYPES), *machines, PLAN_OFF]
+    calls = [
+        aks_list(record, *others),
+        *containers(),
+        credentials(name),
+        *reads,
+        skus(*VM_TYPES),
+        *machines,
+        PLAN_OFF,
+    ]
     return azure_scenario("aks-public", calls, (CANDIDATE_PRICES, AZURE_PRICES))
 
 
@@ -484,7 +530,7 @@ def d4s_reads(name: str, cluster: Cluster, refused: Optional[Tuple[Kind, str]]) 
         refusal = call(listing, exit_code=1, stderr=error)
         reads = [refusal if each.argv == listing else each for each in reads]
     machines = machines_read([machine["metadata"]["name"] for machine in cluster.objects["nodes"]])
-    return [aks_list(record), credentials(name), *reads, skus(VM_TYPES[0]), *machines, PLAN_OFF]
+    return [aks_list(record), *containers(), credentials(name), *reads, skus(VM_TYPES[0]), *machines, PLAN_OFF]
 
 
 def with_answers(calls: Sequence[Call], *answers: Call) -> List[Call]:
@@ -533,8 +579,8 @@ def aks_volumes_not_read() -> KubernetesScenario:
 
 
 def aks_private() -> KubernetesScenario:
-    """Read a private cluster through command invoke."""
-    return invoked("aks-private", "cluster-private", PRIVATE, "Base")
+    """Read a private cluster through command invoke. Its tags say it is non-production: it could be Free, for $73."""
+    return invoked("aks-private", "cluster-private", PRIVATE, "Base", tags={"env": "dev"})
 
 
 def aks_authorized_ranges() -> KubernetesScenario:
@@ -546,19 +592,28 @@ def aks_no_invoke() -> KubernetesScenario:
     """Name the private cluster and the cluster limited to authorized IP ranges under --no-invoke: neither is read."""
     private = aks_record("cluster-private", apiServerAccessProfile=PRIVATE)
     ranges = aks_record("cluster-ranges", apiServerAccessProfile=RANGES)
-    return KubernetesScenario("aks-no-invoke", AZURE_SCOPE, None, True, [aks_list(private, ranges)], ())
+    calls = [aks_list(private, ranges), *containers()]
+    return KubernetesScenario("aks-no-invoke", AZURE_SCOPE, None, True, calls, ())
 
 
 def aks_run_command_off() -> KubernetesScenario:
-    """Name a private cluster whose command invoke is turned off: it is not read."""
-    record = aks_record("cluster-private", apiServerAccessProfile={**PRIVATE, "disableRunCommand": True})
-    return azure_scenario("aks-run-command-off", [aks_list(record)])
+    """Name a private cluster whose command invoke is turned off: it is not read.
+
+    It is in long-term support, which costs 0.60 - 0.10 = $0.50 an hour above the Standard tier: $365 a month.
+    """
+    record = aks_record(
+        "cluster-private",
+        apiServerAccessProfile={**PRIVATE, "disableRunCommand": True},
+        sku={"name": "Base", "tier": "Premium"},
+        supportPlan="AKSLongTermSupport",
+    )
+    return azure_scenario("aks-run-command-off", [aks_list(record), *containers()], [CLUSTER_FEES])
 
 
 def aks_stopped() -> KubernetesScenario:
     """Name a stopped cluster: it is not read."""
     record = aks_record("cluster-stopped", powerState={"code": "Stopped"})
-    return azure_scenario("aks-stopped", [aks_list(record)])
+    return azure_scenario("aks-stopped", [aks_list(record), *containers()])
 
 
 def aks_odd_records() -> KubernetesScenario:
@@ -577,7 +632,8 @@ def aks_entra_without_kubelogin() -> KubernetesScenario:
     name = "cluster-entra"
     record = aks_record(name, aadProfile={"managed": True, "enableAzureRbac": True})
     convert = ["kubelogin", "convert-kubeconfig", "-l", "azurecli", "--kubeconfig", kubeconfig("aks", SUB, GROUP, name)]
-    return azure_scenario("aks-entra-without-kubelogin", [aks_list(record), credentials(name), not_installed(convert)])
+    calls = [aks_list(record), *containers(), credentials(name), not_installed(convert)]
+    return azure_scenario("aks-entra-without-kubelogin", calls)
 
 
 def aks_list_refused() -> KubernetesScenario:
@@ -588,11 +644,23 @@ def aks_list_refused() -> KubernetesScenario:
 # ---------------------------------------------------------------- EKS answers
 
 
-def eks_cluster(name: str, status: str = "ACTIVE", public: bool = True) -> Call:
-    """Make an EKS cluster's record: its status, and whether its endpoint answers from the internet too."""
+def eks_cluster(name: str, status: str = "ACTIVE", public: bool = True, support: str = "STANDARD") -> Call:
+    """Make an EKS cluster's record: its status, whether its endpoint answers from the internet too, and its support."""
     vpc = {"endpointPublicAccess": public, "endpointPrivateAccess": True, "publicAccessCidrs": ["0.0.0.0/0"]}
-    record = {"name": name, "status": status, "version": "1.30", "resourcesVpcConfig": vpc}
+    record = {
+        "name": name,
+        "status": status,
+        "version": "1.30",
+        "upgradePolicy": {"supportType": support},
+        "resourcesVpcConfig": vpc,
+    }
     return aws_call(["eks", "describe-cluster", "--name", name, "--region", EU], {"cluster": record})
+
+
+def cluster_versions(support: Mapping[str, str]) -> Call:
+    """Make the support each Kubernetes version has in the region."""
+    versions = [{"clusterVersion": version, "versionStatus": status} for version, status in support.items()]
+    return aws_call(["eks", "describe-cluster-versions", "--region", EU], {"clusterVersions": versions})
 
 
 def update_kubeconfig(cluster: str) -> Call:
@@ -780,6 +848,25 @@ def auto_mode_fees() -> Call:
     return price_list("AmazonEKS", [("regionCode", EU), ("operation", AUTO_MODE_USAGE)], products)
 
 
+def eks_fees() -> List[Call]:
+    """Make EKS's fees of the Price List: $0.10 an hour for a cluster, and $0.50 more in extended support."""
+    fees = {
+        "CreateOperation": [("perCluster", "0.1000000000")],
+        "ExtendedSupport": [("extendedSupport", "0.5000000000")],
+        "ProvisionedControlPlaneUsage": [("XL-ProvisionedTier", "1.6500000000")],
+    }
+    calls = []
+    for operation, prices in fees.items():
+        products = []
+        for name, price in prices:
+            dimension = {"unit": "Hours", "pricePerUnit": {"USD": price}}
+            terms = {"OnDemand": {"term-one": {"priceDimensions": {"dimension-one": dimension}}}}
+            usage = f"EU-AmazonEKS-Hours:{name}"
+            products.append(json.dumps({"product": {"attributes": {"usagetype": usage}}, "terms": terms}))
+        calls.append(price_list("AmazonEKS", [("regionCode", EU), ("operation", operation)], products))
+    return calls
+
+
 def ec2_prices() -> List[Call]:
     """Make the region's on-demand Price List and its spot price history.
 
@@ -835,6 +922,7 @@ def node_kinds_calls(instances: Sequence[Call], window: SampleWindow = WINDOW) -
     return [
         cluster_list([name]),
         eks_cluster(name),
+        *eks_fees(),
         update_kubeconfig(name),
         *direct_calls(node_kinds(window), kubeconfig=kubeconfig("eks", EU, name)),
         *instances,
@@ -924,6 +1012,7 @@ def eks_auto_mode() -> KubernetesScenario:
     calls = [
         cluster_list([name]),
         eks_cluster(name),
+        *eks_fees(),
         update_kubeconfig(name),
         *direct_calls(auto_mode(), kubeconfig=kubeconfig("eks", EU, name)),
         aws_call(instances_args(EU), {"Reservations": []}),
@@ -954,16 +1043,19 @@ def eks_named() -> KubernetesScenario:
     """Name each EKS cluster the run can't read, with the reason, and the region whose cluster list is refused.
 
     cluster-creating is not ACTIVE yet. The API servers of cluster-private and cluster-public don't answer from here;
-    cluster-private's endpoint is private only.
+    cluster-private's endpoint is private only. cluster-public's version is in extended support, at $0.50 an hour: $365
+    a month. So is cluster-creating's, but EKS takes no change of it.
     """
     names = ["cluster-creating", "cluster-private", "cluster-public"]
     calls = [
         cluster_list(names),
-        eks_cluster("cluster-creating", status="CREATING"),
+        eks_cluster("cluster-creating", status="CREATING", support="EXTENDED"),
+        *eks_fees(),
+        cluster_versions({"1.30": "EXTENDED_SUPPORT", "1.35": "STANDARD_SUPPORT"}),
         eks_cluster("cluster-private", public=False),
         update_kubeconfig("cluster-private"),
         unreachable("cluster-private"),
-        eks_cluster("cluster-public"),
+        eks_cluster("cluster-public", support="EXTENDED"),
         update_kubeconfig("cluster-public"),
         unreachable("cluster-public"),
         aws_failure(["eks", "list-clusters", "--region", US], REFUSED_AWS),

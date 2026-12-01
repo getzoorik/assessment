@@ -9,6 +9,7 @@ import signal
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from typing import Callable, Dict, Iterator, List, Mapping, NoReturn, Optional, Sequence, Set
 
 from tests.replay import golden
@@ -18,15 +19,19 @@ from tests.replay.estates import (
     Estate,
     disks_only,
     invoked_cluster,
+    no_machines,
     nothing_found,
     signed_out,
     whole_estate,
 )
 from tests.replay.fake_cloud import CapturingConsole, FakeCloud, FakeRun, Stopped
+from tests.replay.kubernetes import CLUSTER_FEES
+from tests.replay.recording import Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayPrompt
 from tests.replay.scenarios import ACCOUNT
+from tests.unit.rows import parts_of, saving
 from zoorik import CONTACT, __version__
-from zoorik.cli import ASSESS, KUBERNETES, NO_CLI, START, Options, options, run
+from zoorik.cli import ASSESS, KUBERNETES, NO_CLI, NOTHING, START, Options, figures, options, run
 from zoorik.console import RUN
 from zoorik.system.process import Completed
 from zoorik.system.prompt import Prompt
@@ -332,6 +337,19 @@ class ExitCodeTest(unittest.TestCase):
                 self.assertEqual(run_of.document["files"], [])
                 self.assertTrue(run_of.lines[RUN][-1].startswith("Nothing to report:"))
 
+    def test_what_a_manual_step_couldnt_read_is_named_too(self) -> None:
+        """The price of the one fee that could be saved can't be read: no report, the reason, and exit 1.
+
+        With its price, the same estate has a report.
+        """
+        self.assertEqual(finished(no_machines()).lines[RUN][-3], "With a few manual steps: $365 a month")
+        refused = Fetch(CLUSTER_FEES.url, Failure("PriceListUnreachable", "the public price list is not reachable"))
+        estate = no_machines()
+        run_of = finished(replace(estate, scenario=replace(estate.scenario, fetches=(refused,))))
+        self.assertEqual(run_of.code, 1)
+        why = "Support fees: cluster fees not readable for westeurope: the public price list is not reachable"
+        self.assertEqual(run_of.lines[RUN][-2:], [why, NOTHING])
+
     def test_an_existing_report_is_never_replaced(self) -> None:
         """A report of the same minute stays as it was, and the new one takes -2."""
         run_of = finished(BY_NAME["existing-report"])
@@ -353,6 +371,23 @@ class ExitCodeTest(unittest.TestCase):
             self.assertFalse(os.path.exists(harness.temp_root))
         finally:
             harness.close()
+
+
+class FiguresTest(unittest.TestCase):
+    """The lines that end a run with a report."""
+
+    def test_the_manual_steps_stand_apart_from_the_saving(self) -> None:
+        """$100 of clusters of which the products save $25: 25%. Manual steps save $40 more; without them, no line."""
+        cost = ["Cost today: $100 a month, at list prices", "Saving: $25 a month (25%)"]
+        apart = "With a few manual steps: $40 a month, not added to the saving"
+        self.assertEqual(figures(parts_of((100, 0), [saving("spot", 25)])), cost)
+        both = parts_of((100, 0), [saving("spot", 25)], manual=[saving("Cluster fees", 40)])
+        self.assertEqual(figures(both), [*cost, apart])
+
+    def test_with_no_cost_today_the_manual_steps_are_all_there_is(self) -> None:
+        """Nothing to add them to, and no cost to give."""
+        alone = parts_of((0, 0), manual=[saving("Cluster fees", 40)])
+        self.assertEqual(figures(alone), ["With a few manual steps: $40 a month"])
 
 
 class WholeEstateTest(unittest.TestCase):

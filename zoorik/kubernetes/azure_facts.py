@@ -16,6 +16,8 @@ PREMIUM = AksSku("Base", "Premium")
 LONG_TERM_PLAN = "AKSLongTermSupport"
 # The most machines a cluster on the Free tier may have.
 FREE_TIER_MACHINES = 1000
+# What Azure says of a cluster that it is taking away.
+DELETING = "Deleting"
 NOT_LISTED = "subscription and resource group tags not readable: Azure Resource Graph doesn't list them"
 NO_TIER = "cluster fees not known: no known pricing tier"
 
@@ -35,13 +37,13 @@ class AzureFacts:
         self._subscriptions = tuple(subscriptions)
 
     def facts(self, record: AksCluster) -> Facts:
-        """Give one cluster's facts; Azure refuses any change to a stopped one, so it has no fee to take away."""
+        """Give one cluster's facts; Azure refuses any change to a stopped one, or to one that it is taking away."""
         labels, unread = self._labels(record)
-        stopped = record.power == STOPPED
+        refused = record.power == STOPPED or record.states[:1] == (DELETING,)
         return Facts(
             labels=labels,
-            tier=None if stopped else self._tier(record, labels, unread),
-            support=None if stopped else self._support(record),
+            tier=None if refused else self._tier(record, labels, unread),
+            support=None if refused else self._support(record),
             hourly=self._hourly(record),
             settled=all(state in ENDED for state in record.states),
         )
@@ -51,7 +53,7 @@ class AzureFacts:
         levels = [tag_texts(record.tags), (record.name,)]
         subscription = record.subscription.lower()
         try:
-            holders = self._cli.containers(self._subscriptions)
+            holders = self._cli.containers(self._cli.readable_subscriptions(self._subscriptions))
         except AssessmentError as error:
             return Labels(tuple(levels), False), f"subscription and resource group tags not readable: {error}"
         test_offer = False

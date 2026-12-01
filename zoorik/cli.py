@@ -50,8 +50,10 @@ from zoorik.pricing.http import UrllibHttpClient
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
 from zoorik.report.closing import CloudUnread
 from zoorik.report.document import Run, report
+from zoorik.report.figures import titled
 from zoorik.report.names import Names
 from zoorik.report.parts import Parts, disks_saving, gather
+from zoorik.savings import Saving
 from zoorik.system.clock import SystemClock
 from zoorik.system.runtime import Runtime, real_runtime
 
@@ -67,7 +69,7 @@ DESCRIPTION = (
     f"AWS account the az and aws CLIs are signed in to, and writes one PDF report for you to email to {CONTACT}."
 )
 ASSESS = "read every signed-in Azure and AWS account and write the report"
-# The Kubernetes steps, below the options of assess --help.
+# What the two parts count, below the options of assess --help.
 STEPS = (
     "The Kubernetes saving, step by step, each step on what the one before left:\n"
     "  1. smaller pods: each container's request becomes its peak use x 1.1\n"
@@ -81,7 +83,11 @@ STEPS = (
     "  8. autoscalers at quiet times: those that nothing else sets go to a minimum\n"
     "     of 2 for 12 hours a day\n"
     "  9. machine disks on gp3 (EKS): where that costs less than gp2\n"
-    " 10. spot: 20% of the machines, rounded up, all month"
+    " 10. spot: 20% of the machines, rounded up, all month\n"
+    "\n"
+    "What you can save yourself, counted apart from that:\n"
+    "  - cluster fees and support fees: a control plane on a cheaper tier, and a\n"
+    "    Kubernetes version in standard support"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78
@@ -94,7 +100,7 @@ NO_CLI = (
     "This needs the Azure CLI (az) or the AWS CLI (aws), signed in. Open Azure Cloud Shell (shell.azure.com) or AWS "
     "CloudShell and run it there."
 )
-NOTHING = "Nothing to report: the run found no cluster machine or VM data disk with a list price."
+NOTHING = "Nothing to report: the run found no cluster machine or VM data disk with a list price, and no other saving."
 STOPPED = "Stopped."
 DOWNLOAD: Dict[Optional[CloudShell], Tuple[str, ...]] = {
     None: (),
@@ -258,9 +264,10 @@ def assess(chosen: Options, runtime: Runtime, started: StartedCommands) -> int:
         console.line(line)
     kubernetes, disks = run_parts(clouds, chosen, runtime, host)
     console.clear_status()
-    parts = gather((kubernetes.today, disks.today), part_one(kubernetes), [disks_saving(disks)], (), None)
-    if parts.today == 0:
-        return nothing_found(console, clouds, kubernetes, disks)
+    cost = kubernetes.today, disks.today
+    parts = gather(cost, part_one(kubernetes), [disks_saving(disks)], manual_rows(kubernetes), None)
+    if parts.today == 0 and not parts.manual:
+        return nothing_found(console, clouds, kubernetes, disks, parts)
     facts = Run(begun, chosen.sample_minutes, clouds.read, clouds.unread, clouds.elsewhere)
     data = report(kubernetes, disks, parts, facts, Names(runtime.salt, anonymize=chosen.anonymize))
     try:
@@ -307,7 +314,7 @@ def run_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -> 
     if isinstance(clouds.aws_scope, AwsScope):
         account, cli = clouds.aws_scope, clouds.aws
         aws = PriceLists(AwsMachinePrices(cli, runtime.clock), AwsEbsPrices(cli), AwsFees(cli))
-        cluster_clouds.append(aws_clusters(cli, account, aws, readers))
+        cluster_clouds.append(aws_clusters(cli, account, aws, readers, runtime.clock))
         disk_clouds.append(aws_disks(cli, account, aws.disks, AwsUse(cli), runtime.clock))
     console = runtime.console
     window = SampleWindow(chosen.sample_minutes)
@@ -337,7 +344,14 @@ def side_by_side(first: Callable[[], First], second: Callable[[], Second]) -> Tu
         executor.shutdown(wait=False)
 
 
-def nothing_found(console: Console, clouds: Clouds, kubernetes: KubernetesResult, disks: DisksResult) -> int:
+def manual_rows(kubernetes: KubernetesResult) -> List[Saving]:
+    """Give what the customer can save with steps of their own, row by row, in the order the report gives them."""
+    return [*kubernetes.fees]
+
+
+def nothing_found(
+    console: Console, clouds: Clouds, kubernetes: KubernetesResult, disks: DisksResult, parts: Parts
+) -> int:
     """Say why there is nothing to report; give 1 when something couldn't be read or priced, else 0."""
     for cluster in kubernetes.clusters:
         notes = "; ".join(sorted({line.note for line in unpriced(cluster)}))
@@ -350,8 +364,10 @@ def nothing_found(console: Console, clouds: Clouds, kubernetes: KubernetesResult
             vms[key] = vms.get(key, 0) + 1
     for (cloud, note), number in vms.items():
         console.line(f"{count(number, SCOPE_WORDS[cloud][1])} not priced, {note}")
+    for lacking in parts.unread:
+        console.line(f"{'; '.join(map(titled, lacking.rows))}: {lacking.why}")
     console.line(NOTHING)
-    return 1 if something_left_out(clouds, kubernetes, disks) else 0
+    return 1 if parts.unread or something_left_out(clouds, kubernetes, disks) else 0
 
 
 def something_left_out(clouds: Clouds, kubernetes: KubernetesResult, disks: DisksResult) -> bool:
@@ -368,14 +384,25 @@ def unpriced(cluster: ClusterResult) -> List[LineResult]:
 
 
 def end_lines(parts: Parts, path: str, shell: Optional[CloudShell]) -> List[str]:
-    """Give the lines that end a run with a report: the cost today, the saving, where the report is and what next."""
+    """Give the lines that end a run with a report: both parts' figures, where the report is and what next."""
     return [
         "",
-        f"Cost today: {usd(parts.today)} a month, at list prices",
-        f"Saving: {usd(parts.saving)} a month ({parts.share}%)",
+        *figures(parts),
         f"Report: {path}",
         *(line.format(path=path) for line in DOWNLOAD[shell]),
         f"Please email it to {CONTACT}.",
+    ]
+
+
+def figures(parts: Parts) -> List[str]:
+    """Give the lines of both parts' figures: the cost today and the saving, then what the manual steps save."""
+    manual = [f"With a few manual steps: {usd(parts.manual_saving)} a month"] if parts.manual_saving > 0 else []
+    if parts.today == 0:
+        return manual
+    return [
+        f"Cost today: {usd(parts.today)} a month, at list prices",
+        f"Saving: {usd(parts.saving)} a month ({parts.share}%)",
+        *(f"{line}, not added to the saving" for line in manual),
     ]
 
 

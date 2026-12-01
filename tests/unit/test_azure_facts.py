@@ -32,6 +32,7 @@ class FactsTestCase(unittest.TestCase):
     def setUp(self) -> None:
         """Answer with a subscription and a group that say nothing, and with PRICES."""
         self.cli = mock.create_autospec(AzureCli, instance=True)
+        self.cli.readable_subscriptions.side_effect = lambda asked: asked
         self.cli.containers.return_value = held(SUBSCRIPTION, GROUP)
         self.fees = mock.create_autospec(AzureFees, instance=True)
         self.fees.cluster.side_effect = lambda region, fee: PRICES[fee]
@@ -79,8 +80,10 @@ class LabelsTest(FactsTestCase):
             self.assertEqual(self.facts(aks_record()).labels, Labels(((), ("cluster-one",)), False))
 
     def test_the_subscriptions_are_read_together(self) -> None:
-        """One read serves the clusters of all of them."""
-        AzureFacts(self.cli, ["sub-one", "sub-two"], self.fees).facts(aks_record())
+        """One read serves the clusters of all of them: of those Resource Graph can read, as in the other parts."""
+        self.cli.readable_subscriptions.side_effect = lambda asked: asked[:2]
+        AzureFacts(self.cli, ["sub-one", "sub-two", "sub-three"], self.fees).facts(aks_record())
+        self.assertEqual(self.cli.readable_subscriptions.mock_calls, [mock.call(("sub-one", "sub-two", "sub-three"))])
         self.assertEqual(self.cli.containers.mock_calls, [mock.call(("sub-one", "sub-two"))])
 
 
@@ -213,6 +216,15 @@ class StoppedTest(FactsTestCase):
             with self.subTest(power):
                 self.assertEqual(self.facts(aks_record("Standard", tags=dev, power=power)).tier, tier)
                 self.assertEqual(self.facts(replace(held, power=power)).support, support)
+
+    def test_a_cluster_that_is_being_deleted_keeps_its_fees_too(self) -> None:
+        """Azure refuses any change to it. A cluster with a pool that is being deleted isn't one."""
+        dev = {"env": "dev"}
+        for states, tier in ((("Deleting", "Succeeded"), None), (("Succeeded", "Deleting"), TO_FREE), ((), TO_FREE)):
+            with self.subTest(states):
+                self.assertEqual(self.facts(aks_record("Standard", tags=dev, states=states)).tier, tier)
+        facts = self.facts(aks_record("Premium", support_plan=LONG_TERM, states=("Deleting",)))
+        self.assertIsNone(facts.support)
 
 
 class HourlyTest(FactsTestCase):

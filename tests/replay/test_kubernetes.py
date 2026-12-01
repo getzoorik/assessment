@@ -3,15 +3,17 @@
 import dataclasses
 import tempfile
 import unittest
-from typing import Dict, List
+from typing import Dict, List, Sequence, Tuple
 
 from tests.replay import golden
 from tests.replay.clusters import claim, container, owner, pod
 from tests.replay.disks import AZURE_PRICES, SKUS_ARGS, skus
 from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
+    CLUSTER_FEES,
     D4S_PRICES,
     MACHINE_PRICES,
+    PRIVATE,
     REFUSED_AWS,
     REFUSED_AZURE,
     REFUSED_VOLUMES,
@@ -22,12 +24,13 @@ from tests.replay.kubernetes import (
     aks_node,
     azure_scenario,
     d4s_reads,
+    invoked,
     quiet_hours,
     with_disks,
 )
 from tests.replay.recording import Call, Failure, Fetch
 from tests.replay.replay import ReplayHttp, ReplayRunner
-from tests.replay.scenarios import FACTS, az_failure
+from tests.replay.scenarios import EU, FACTS, aws_failure, az_failure
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.azure import AzureCli
 from zoorik.cloud.cli import Host
@@ -49,7 +52,7 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
-from zoorik.savings import DIRECT, INDIRECT
+from zoorik.savings import DIRECT, INDIRECT, Kind
 from zoorik.system.process import Completed
 
 PART = "Kubernetes"
@@ -84,14 +87,24 @@ def run(scenario: KubernetesScenario) -> Outcome:
             clouds.append(azure_clusters(azure, scenario.azure, azure_prices, readers, scenario.no_invoke))
         if scenario.aws is not None:
             aws_prices = PriceLists(AwsMachinePrices(aws, fake.clock), AwsEbsPrices(aws), AwsFees(aws))
-            clouds.append(aws_clusters(aws, scenario.aws, aws_prices, readers))
+            clouds.append(aws_clusters(aws, scenario.aws, aws_prices, readers, fake.clock))
         result = KubernetesAssessment(clouds, WINDOW, fake.console.part(PART)).run()
     document: Dict[str, object] = {
         "console": fake.console.lines.get(PART, []),
         "started": started.note(),
-        "result": {**dataclasses.asdict(result), "today": result.today, "after": result.after, "saving": result.saving},
+        "result": {
+            **dataclasses.asdict(result, dict_factory=plain),
+            "today": result.today,
+            "after": result.after,
+            "saving": result.saving,
+        },
     }
     return Outcome(result, document, [*runner.unused(), *http.unused()])
+
+
+def plain(fields: Sequence[Tuple[str, object]]) -> Dict[str, object]:
+    """Give a value's fields as JSON takes them: a kind of name by the prefix its hash takes."""
+    return {name: value.value if isinstance(value, Kind) else value for name, value in fields}
 
 
 def result_of(name: str) -> KubernetesResult:
@@ -264,6 +277,41 @@ class QuietHoursTest(unittest.TestCase):
         )
         self.assertEqual(cluster.cost_notes, named)
         self.assertEqual([(line.capacity, line.quiet) for line in cluster.lines], [("regular", 3), ("regular", 1)])
+
+
+class FeesTest(unittest.TestCase):
+    """What the clusters of the scenarios pay for themselves and could do without."""
+
+    def fees(self, scenario: KubernetesScenario) -> List[Tuple[int, Tuple[str, ...]]]:
+        """Give what each kind of fee saves a month, and why some isn't known: the tiers, then the support."""
+        return [(saving.month, saving.unread) for saving in run(scenario).result.fees]
+
+    def test_a_non_production_cluster_on_the_standard_tier_could_be_free(self) -> None:
+        """730 x 0.10 = $73 a month; the same cluster without its tag is production, and keeps its tier."""
+        self.assertEqual(self.fees(BY_NAME["aks-private"]), [(73, ()), (0, ())])
+        self.assertEqual(self.fees(invoked("plain", "cluster-private", PRIVATE, "Base")), [(0, ()), (0, ())])
+
+    def test_a_cluster_the_run_cant_read_pays_its_fees_all_the_same(self) -> None:
+        """Long-term support costs 730 x (0.60 - 0.10) = $365, and extended support 730 x 0.50 = $365."""
+        for name in ("aks-run-command-off", "eks-named"):
+            with self.subTest(name):
+                scenario = BY_NAME[name]
+                self.assertEqual(run(scenario).result.clusters, ())
+                self.assertEqual(self.fees(scenario), [(0, ()), (365, ())])
+
+    def test_fees_that_arent_known_are_named(self) -> None:
+        """The price list that can't be read, and the versions."""
+        private = BY_NAME["aks-private"]
+        fetches = [
+            Fetch(each.url, Failure("PriceListUnreachable", "refused")) if each is CLUSTER_FEES else each
+            for each in private.fetches
+        ]
+        refused = dataclasses.replace(private, fetches=fetches)
+        why = "cluster fees not readable for westeurope: refused"
+        self.assertEqual(self.fees(refused), [(0, (why,)), (0, ())])
+        versions = aws_failure(["eks", "describe-cluster-versions", "--region", EU], REFUSED_AWS)
+        why = "Kubernetes versions not readable for eu-west-1: access denied"
+        self.assertEqual(self.fees(with_call(BY_NAME["eks-named"], versions)), [(0, ()), (0, (why,))])
 
 
 class PartOneTest(unittest.TestCase):

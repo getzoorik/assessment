@@ -9,6 +9,7 @@ parts.
 from dataclasses import dataclass, replace
 from typing import List, Optional, Sequence, Tuple
 
+from tests.replay.clusters import Cluster, direct_calls, top
 from tests.replay.disks import (
     AWS_KERNEL,
     D8S,
@@ -30,6 +31,7 @@ from tests.replay.disks import (
     volume,
 )
 from tests.replay.kubernetes import (
+    CLUSTER_FEES,
     EC2_TYPES,
     PRIVATE,
     VM_TYPES,
@@ -38,8 +40,12 @@ from tests.replay.kubernetes import (
     aks_private,
     aks_public,
     aks_record,
+    aks_run_command_off,
+    containers,
+    credentials,
     eks_node_kinds,
     instance_types,
+    kubeconfig,
     region_volumes,
 )
 from tests.replay.recording import Call, Fetch
@@ -47,6 +53,7 @@ from tests.replay.scenarios import (
     ACCOUNT,
     EU,
     FACTS,
+    GROUP,
     NO_CLI,
     SUB,
     TENANT,
@@ -59,6 +66,7 @@ from tests.replay.scenarios import (
     instance,
 )
 from zoorik.cloud.azure import SUBSCRIPTIONS_QUERY
+from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS
 from zoorik.kubectl.usage import SampleWindow
 from zoorik.system.env import EnvFacts
 
@@ -171,7 +179,7 @@ def whole_estate(name: str = "whole-estate", options: Tuple[str, ...] = ()) -> E
         *disk_instance_reads(),
     ]
     types = [skus(*VM_TYPES, D8S), instance_types(*EC2_TYPES, NITRO_TYPE, XEN_TYPE)]
-    shared = [*types, vms_read([LINUX_VM]), region_volumes(*DISK_INSTANCE_VOLUMES), *ebs_prices()]
+    shared = [*types, *containers(), vms_read([LINUX_VM]), region_volumes(*DISK_INSTANCE_VOLUMES), *ebs_prices()]
     calls = answered_once(reads, shared)
     run = scenario(name, calls, clusters_azure.fetches, (True, True), ("az", "aws", "kubectl"))
     return Estate(run, options)
@@ -200,6 +208,26 @@ def nothing_readable() -> Estate:
     """Make a subscription whose cluster list and Resource Graph are refused: nothing to report, and both failed."""
     refused = az_failure(graph_args(SUBSCRIPTIONS_QUERY), REFUSED_GRAPH)
     return Estate(scenario("nothing-readable", [*azure_signed_in(), *aks_list_refused().calls, refused]))
+
+
+def manual_only() -> Estate:
+    """Make a subscription whose one cluster can't be read: no cost today, and $365 a month of long-term support."""
+    clusters = aks_run_command_off()
+    calls = answered_once([*azure_signed_in(), *clusters.calls], azure_inventory([], []))
+    return Estate(scenario("manual-only", calls, clusters.fetches))
+
+
+def no_machines() -> Estate:
+    """Make a subscription whose one cluster is read and has no machine, and pays $365 a month for long-term support."""
+    name = "cluster-empty"
+    record = aks_record(name, sku={"name": "Base", "tier": "Premium"}, supportPlan="AKSLongTermSupport")
+    cluster = Cluster({kind.name: [] for kind in (*KINDS, *OPTIONAL_KINDS)}, (top(),))
+    reads = direct_calls(cluster, kubeconfig=kubeconfig("aks", SUB, GROUP, name))
+    calls = [*azure_signed_in(), aks_list(record), *containers(), credentials(name), *reads]
+    run = scenario(
+        "no-machines", answered_once(calls, azure_inventory([], [])), [CLUSTER_FEES], installed=("az", "kubectl")
+    )
+    return Estate(run, ONE_SAMPLE)
 
 
 def signed_out() -> Estate:
@@ -239,6 +267,7 @@ GOLDEN = (
     disks_only(),
     nothing_found(),
     nothing_readable(),
+    manual_only(),
     Estate(NO_CLI),
     signed_out(),
     no_invoke(),
