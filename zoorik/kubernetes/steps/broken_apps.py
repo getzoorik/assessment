@@ -9,7 +9,7 @@ The broken apps' pods go, with the closed machines that only they were on, and t
 """
 
 from datetime import datetime, timedelta
-from typing import Dict, FrozenSet, List, Mapping, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Tuple
 
 from zoorik.cloud.keys import PLATFORM_NAMESPACES
 from zoorik.format import count
@@ -20,7 +20,7 @@ from zoorik.kubernetes.collect import owners_of, workload_of
 from zoorik.kubernetes.manual import Changed
 from zoorik.kubernetes.model import ClusterState, Workload
 from zoorik.kubernetes.shares import asked
-from zoorik.kubernetes.steps import Pipeline, Step, without
+from zoorik.kubernetes.steps import Pipeline, without
 from zoorik.savings import Kind
 
 # The row that the scheduled jobs count in too, what it rests on, and what the customer does for it.
@@ -86,10 +86,10 @@ class BrokenApps:
     todo = TODO
     unread: Tuple[str, ...] = ()
 
-    def __init__(self, apps: Mapping[Workload, str], again: Sequence[Step]) -> None:
-        """Remove apps, each given with what is wrong with its pods, and run again's steps on what is left."""
+    def __init__(self, apps: Mapping[Workload, str], again: Pipeline) -> None:
+        """Remove apps, each given with what is wrong with its pods, and run again on what is left."""
         self._apps = apps
-        self._again = Pipeline(again)
+        self._again = again
 
     def apply(self, state: ClusterState) -> ClusterState:
         """Give the state without the broken apps."""

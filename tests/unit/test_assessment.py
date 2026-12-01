@@ -20,6 +20,7 @@ from zoorik.kubectl.objects import (
     InitContainer,
     LimitItem,
     LimitRange,
+    OwnerRef,
     PersistentVolumeClaim,
     Waiting,
 )
@@ -43,6 +44,7 @@ from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
+from zoorik.kubernetes.steps.broken_apps import CRASHING
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
 from zoorik.pricing.machines import Capacity
@@ -323,22 +325,48 @@ class AssessTest(unittest.TestCase):
 
         The broken app asks for nothing, so without it nothing more goes.
         """
-        nodes = [
-            node(name, {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}) for name in ("m1", "m2", "m3")
+        pods = [pod.source for pod in searched_twice(placed(api_pod("old", 0, 0), "m1")).pods]
+        result = self.with_a_broken_app(pods, NO_SPOT_PRICE, {"T4": (4000, 0.16), "T2": (2000, 0.1)})
+        self.assertEqual((result.after, result.manual[0].items), (350, ()))
+
+    def test_a_search_for_the_customers_steps_is_kept_by_what_the_cluster_costs_after_it(self) -> None:
+        """Two machines of 4 cores at $0.20, $0.05 on spot, hold 8 cores, 5 of them old's: 146 and 36.50, so $183.
+
+        Without old one of them holds the rest, on spot for $37, so old's going saves 146. A T3 of 3 cores at $0.15 with
+        no spot price costs less than the $146 of a regular one, but $110 after spot.
+        """
+        pods = [
+            api_pod("a", 1000, node="m1"),
+            api_pod("b", 2000, node="m2"),
+            api_pod("old-1", 3000, node="m1"),
+            api_pod("old-2", 2000, node="m2"),
         ]
-        pods = [pod.source for pod in searched_twice(placed(api_pod("old", 0, 0, ("StatefulSet", "old")), "m1")).pods]
-        broken = (Waiting("CrashLoopBackOff", 40),)
-        old = replace(pods.pop(), started=READ_AT - timedelta(hours=3), waiting=broken)
-        source = aks_read(nodes, [*pods, old])
-        listed, candidates = dict(prices(0.2, NO_SPOT_PRICE)), []
-        for name, cores, price in (("T4", 4000, 0.16), ("T2", 2000, 0.1)):
+        result = self.with_a_broken_app(pods, 0.05, {"T3": (3000, 0.15)})
+        self.assertEqual((result.after, [item.dollars for item in result.manual[0].items]), (183, [146]))
+
+    def with_a_broken_app(
+        self, pods: Sequence[ApiPod], spot: Price, candidates: Mapping[str, Tuple[int, float]]
+    ) -> ClusterResult:
+        """Assess a cluster of m1, m2 and m3 where the pods whose names start with old crash.
+
+        The machines may move to candidates of 8 GiB, each given by its name, its CPU and its price, with none on spot.
+        """
+        old = OwnerRef("StatefulSet", "old")
+        ago, crashing = READ_AT - timedelta(hours=3), (Waiting(CRASHING, 40),)
+        pods = [
+            replace(pod, controller=old, started=ago, waiting=crashing) if pod.name.startswith("old") else pod
+            for pod in pods
+        ]
+        agent_pool = {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}
+        source = aks_read([node(name, agent_pool) for name in ("m1", "m2", "m3")], pods)
+        listed, planned = dict(prices(0.2, spot)), []
+        for name, (cpu, price) in candidates.items():
             listed[(AZURE, REGION, name, Capacity.REGULAR)] = price
             listed[(AZURE, REGION, name, Capacity.SPOT)] = f"no spot price for {name} in westeurope"
-            room = TypeRoom({"cpu": cores, "memory": 8 * 2**30, "pods": 110}, {})
-            candidates.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
-        planned = Planned({Part(Capacity.REGULAR, "amd64"): tuple(candidates)}, ())
-        result = assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, planned, Costs())
-        self.assertEqual((result.after, result.manual[0].items), (350, ()))
+            room = TypeRoom({"cpu": cpu, "memory": 8 * 2**30, "pods": 110}, {})
+            planned.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
+        regular = Planned({Part(Capacity.REGULAR, "amd64"): tuple(planned)}, ())
+        return assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, regular, Costs())
 
     def regular_and_spot(
         self,

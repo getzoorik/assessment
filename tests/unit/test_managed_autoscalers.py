@@ -13,7 +13,7 @@ from zoorik.kubernetes.autoscalers import Autoscaled
 from zoorik.kubernetes.manual import fleet_rows
 from zoorik.kubernetes.model import ClusterId, ClusterState, Phase, Pod, Rate, Workload
 from zoorik.kubernetes.shares import Freed
-from zoorik.kubernetes.steps import Step, month
+from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.broken_apps import BrokenApps
 from zoorik.kubernetes.steps.managed_autoscalers import ManagedAutoscalers
 from zoorik.kubernetes.steps.packed import OneBigPool
@@ -40,7 +40,7 @@ class StepTest(unittest.TestCase):
 
     def row(self, today: ClusterState, held: Mapping[Workload, Autoscaled]) -> Saving:
         """Give the step's row."""
-        (row,) = fleet_rows(CLUSTER, today, [], [ManagedAutoscalers(held)], tail(held))
+        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [ManagedAutoscalers(held)], tail(held))
         return row
 
     def test_a_minimum_that_a_file_sets_goes_to_2(self) -> None:
@@ -151,8 +151,9 @@ class WorkedClusterTest(unittest.TestCase):
         ]
         fleet = state([pool(), pool("win"), pool("gpu")], machines, pods)
         held = {GIT: Autoscaled(6, True)}
-        broken = BrokenApps({CRASH: "2 pods in CrashLoopBackOff"}, [OneBigPool(fleet.machines)])
-        rows = fleet_rows(CLUSTER, fleet, [], [broken, ManagedAutoscalers(held)], tail(held))
+        again = Pipeline([OneBigPool(fleet.machines)])
+        broken = BrokenApps({CRASH: "2 pods in CrashLoopBackOff"}, again)
+        rows = fleet_rows(CLUSTER, fleet, again, [broken, ManagedAutoscalers(held)], tail(held))
         self.assertEqual(month(Spot().apply(fleet)), 3584)
         self.assertEqual(names(broken.apply(fleet))[2:6], ["m1", "m2", "m3", "m4"])
         self.assertEqual(

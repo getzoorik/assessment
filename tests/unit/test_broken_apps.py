@@ -15,7 +15,7 @@ from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.manual import Changed, fleet_rows
 from zoorik.kubernetes.model import ClusterId, ClusterState, Machine, Pod, Workload
 from zoorik.kubernetes.shares import Freed
-from zoorik.kubernetes.steps import Step, month
+from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.broken_apps import CANT_START, BrokenApps, broken_apps, faults
 from zoorik.kubernetes.steps.packed import OneBigPool
 from zoorik.savings import Item, Kind, Place, Saving
@@ -152,13 +152,14 @@ class StepTest(unittest.TestCase):
 
     def run_on(self, today: ClusterState, *again: Step) -> ClusterState:
         """Give the state the step leaves, with the cluster's own machines to pack onto, or with other steps."""
-        return BrokenApps({OLD: OLD_PODS}, again or [OneBigPool(today.machines)]).apply(today)
+        return BrokenApps({OLD: OLD_PODS}, Pipeline(again or [OneBigPool(today.machines)])).apply(today)
 
     def test_the_machine_a_broken_app_holds_goes(self) -> None:
         """Pods of 3 cores on two machines of $146: without the broken one, $292 to $146, all of it the app's."""
         today = state([pool()], [machine("m1"), machine("m2")], [self.old("m1"), self.web("web-1", "m2")])
+        again = Pipeline([OneBigPool(today.machines)])
         self.assertEqual(
-            fleet_rows(CLUSTER, today, [], [BrokenApps({OLD: OLD_PODS}, [OneBigPool(today.machines)])], []),
+            fleet_rows(CLUSTER, today, again, [BrokenApps({OLD: OLD_PODS}, again)], []),
             (
                 Saving(
                     "Broken pods, and jobs for the hours they run",
@@ -234,7 +235,7 @@ class StepTest(unittest.TestCase):
         agent = Workload("DaemonSet", "shop", "agent")
         pods = [placed(api_pod("agent", controller=("DaemonSet", "agent")), "g1", GPU)]
         today = state([pool("gpu")], [machine("g1", pool=GPU, open=False)], pods)
-        left = BrokenApps({agent: OLD_PODS}, [OneBigPool(today.machines)]).apply(today)
+        left = BrokenApps({agent: OLD_PODS}, Pipeline([OneBigPool(today.machines)])).apply(today)
         self.assertEqual((names(left), left.pods), (["g1"], ()))
 
     def test_the_room_a_broken_daemon_set_takes_on_every_machine_is_the_pods(self) -> None:
@@ -243,7 +244,7 @@ class StepTest(unittest.TestCase):
         agents = [placed(api_pod(f"agent-{m}", 1000, controller=("DaemonSet", "agent")), m) for m in ("m1", "m2")]
         pods = [*agents, self.web("a", "m1", 2000), self.web("b", "m2", 2000)]
         today = state([pool()], [machine("m1"), machine("m2")], pods)
-        step = BrokenApps({agent: OLD_PODS}, [OneBigPool(today.machines)])
+        step = BrokenApps({agent: OLD_PODS}, Pipeline([OneBigPool(today.machines)]))
         left = step.apply(today)
         self.assertEqual((month(today), month(left)), (292, 146))
         self.assertEqual(step.changed(today, left), {agent: Changed(Kind.WORKLOAD, OLD_PODS, Freed(2000, 256 * 2**20))})
@@ -278,7 +279,7 @@ class StepTest(unittest.TestCase):
             self.web("a", "g2", 500, pool=GPU),
         ]
         today = state([pool(), pool("gpu")], machines, pods)
-        step = BrokenApps({OLD: OLD_PODS}, [OneBigPool(today.machines)])
+        step = BrokenApps({OLD: OLD_PODS}, Pipeline([OneBigPool(today.machines)]))
         left = step.apply(today)
         self.assertEqual(names(left), ["g2", "g3"])
         self.assertEqual(step.changed(today, left), {OLD: Changed(Kind.WORKLOAD, OLD_PODS, Freed(5000, 2 * GIB))})

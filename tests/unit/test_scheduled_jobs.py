@@ -11,6 +11,7 @@ from tests.unit.test_broken_apps import OFFERS, searched_twice
 from tests.unit.test_collect import node, snapshot
 from tests.unit.test_packed import names, where
 from tests.unit.test_part_search import cheaper, offer
+from tests.unit.test_steps import Counted
 from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.api import Schedules, Snapshot
 from zoorik.kubectl.objects import AffinityTerm, CronJob, LabelSelector, Owned, OwnerRef, Run, Toleration
@@ -19,7 +20,7 @@ from zoorik.kubernetes.manual import Changed, fleet_rows
 from zoorik.kubernetes.model import JOBS_POOL, ClusterId, ClusterState, Pod, Rate, Workload
 from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL
 from zoorik.kubernetes.shares import Freed
-from zoorik.kubernetes.steps import Step, month
+from zoorik.kubernetes.steps import Pipeline, Step, month
 from zoorik.kubernetes.steps.gp3_disks import Gp3Disks
 from zoorik.kubernetes.steps.packed import OneBigPool
 from zoorik.kubernetes.steps.scheduled_jobs import ScheduledJobs, job_hours, unread_jobs
@@ -176,7 +177,7 @@ class StepTest(unittest.TestCase):
 
     def step(self, today: ClusterState, hours: Mapping[Workload, timedelta], *again: Step) -> ScheduledJobs:
         """Give the step, with the cluster's own machines to pack onto again, or with other steps."""
-        return ScheduledJobs(hours, (), again or [OneBigPool(today.machines)])
+        return ScheduledJobs(hours, (), Pipeline(again or [OneBigPool(today.machines)]))
 
     def run_on(self, today: ClusterState, *again: Step, hours: timedelta = 14 * HOUR) -> ClusterState:
         """Give the state the step leaves when report's machines run for 14 hours of the week, unless hours say else."""
@@ -194,7 +195,7 @@ class StepTest(unittest.TestCase):
         self.assertEqual(where(left), {"report-m1": "job/shop/report/m1", "a": "m1"})
         self.assertEqual(names(left), ["job/shop/report/m1", "m1"])
         self.assertEqual([pod.stays for pod in left.pods], [None, "its machine runs for its job alone"])
-        (row,) = fleet_rows(CLUSTER, today, [], [step], [])
+        (row,) = fleet_rows(CLUSTER, today, Pipeline([]), [step], [])
         self.assertEqual(
             [(item.kind, item.name, item.place.namespace, item.change, item.dollars) for item in row.items],
             [(Kind.WORKLOAD, "report", "shop", "14 of 168 hours a week", 134)],
@@ -273,6 +274,21 @@ class StepTest(unittest.TestCase):
         self.assertEqual(list(step.changed(today, left)), [REPORT])
         self.assertEqual(names(left), ["job/shop/report/m1", "m1", "m2"])
 
+    def test_a_job_is_kept_by_what_the_settled_cluster_costs(self) -> None:
+        """Seven machines of $146, $36.50 on spot, where 20% is two: 5 x 146 + 73 = $803. Two jobs could go apart.
+
+        Report's 14 hours: 4 x 146 = 584, 73 and 12 is $669. With mail's 84 too, 73, only one of the five left is on
+        spot: 584, 37 and 85 is $706. So mail stays, though before spot its copy costs 73 and frees 146.
+        """
+        machines = [machine(f"m{number}", rate=Rate(0.2, spot=0.05)) for number in range(1, 8)]
+        apps = (self.web(f"w{number}", f"m{number}") for number in range(3, 8))
+        today = state([pool()], machines, [self.job("m1"), self.job("m2", job=MAIL), *apps])
+        settles = Pipeline([OneBigPool(machines)], [Spot()])
+        step = ScheduledJobs({REPORT: 14 * HOUR, MAIL: 84 * HOUR}, (), settles)
+        left = step.apply(today)
+        self.assertEqual((month(Spot().apply(today)), month(Spot().apply(left))), (803, 669))
+        self.assertEqual(list(step.changed(today, left)), [REPORT])
+
     def test_jobs_that_cost_more_apart_stay(self) -> None:
         """Report and mail share m1 at 0.7 of the week each: 2 x 102.20 is more than 146, and one of them frees none."""
         today = state([pool()], [machine("m1")], [self.job("m1", 2000), self.job("m1", 2000, MAIL)])
@@ -331,9 +347,12 @@ class StepTest(unittest.TestCase):
         self.assertEqual(month(self.run_on(state([pool()], machines, pods))), 24)
 
     def test_a_cluster_with_no_pod_of_a_job_stays_as_it_is(self) -> None:
-        """Nothing is packed again, though one machine would do."""
+        """Nothing is packed again, though one machine would do, and nothing is settled."""
         today = state([pool()], [machine("m1"), machine("m2")], [self.web("a", "m1", 1000), self.web("b", "m2", 1000)])
-        self.assertIs(self.run_on(today), today)
+        tail = Counted()
+        step = ScheduledJobs({REPORT: 14 * HOUR}, (), Pipeline([OneBigPool(today.machines)], [tail]))
+        self.assertIs(step.apply(today), today)
+        self.assertEqual(tail.runs, 0)
 
     def test_a_job_adds_no_cost_that_the_run_cant_price(self) -> None:
         """m1's disk has no price and m2's has. Web moves from m2 to m1, so a copy of m1 would be one such disk more."""
@@ -391,7 +410,7 @@ class StepTest(unittest.TestCase):
             *(self.web(f"misc-{number}", "n5", 2000) for number in range(2)),
         ]
         fleet = state([pool()], [machine(f"n{number}", rate=rate) for number in range(1, 6)], pods)
-        (row,) = fleet_rows(CLUSTER, fleet, [], [self.step(fleet, {night: 14 * HOUR})], [Spot()])
+        (row,) = fleet_rows(CLUSTER, fleet, Pipeline([]), [self.step(fleet, {night: 14 * HOUR})], [Spot()])
         self.assertEqual(month(Spot().apply(fleet)), 621)
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("night", 134)])
 

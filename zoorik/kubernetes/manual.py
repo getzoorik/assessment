@@ -7,6 +7,7 @@ free none, it is the cluster's.
 
 Packing and searching the machines again can save more on a fleet that nothing changed. So that is done first, until it
 saves nothing more, and a step that packs and searches does so too: no step counts what it saves without its change.
+Each packing and each search is kept only where the fleet costs no more once the tail has settled it.
 """
 
 from dataclasses import dataclass
@@ -39,14 +40,14 @@ class ManualStep(Step, Protocol):
 
 
 def fleet_rows(
-    cluster: ClusterId, fleet: ClusterState, again: Sequence[Step], steps: Sequence[ManualStep], tail: Sequence[Step]
+    cluster: ClusterId, fleet: ClusterState, again: Pipeline, steps: Sequence[ManualStep], tail: Sequence[Step]
 ) -> Tuple[Saving, ...]:
     """Run the customer's steps on the fleet, with the tail that settles it, and give each row with what it saves.
 
-    Again packs and searches the fleet's machines, and what it saves alone is in no row.
+    Again, with the same tail, packs and searches the fleet's machines, and what it saves alone is in no row.
     """
     rows: List[Saving] = []
-    before = Pipeline(again, tail).repeated(fleet)
+    before = again.repeated(fleet)
     for step, (result, left) in zip(steps, Pipeline(steps, tail).stages(before)):
         items = tuple(named(cluster, result.saving, step.changed(before, left)))
         rows.append(Saving(step.row, step.assumption, step.todo, items, step.unread))

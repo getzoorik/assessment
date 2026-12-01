@@ -3,7 +3,8 @@
 The pods of a CronJob that run when the cluster is read count all month in the steps before. Here they go to copies of
 their machines, which they have to themselves for part of the week: as many runs as the schedule starts, each as long as
 the longest that the cluster keeps, with an hour for the machine to come and go. The other pods are then packed onto as
-few of the machines as hold them, and a CronJob that frees no more than its copies cost stays as it is.
+few of the machines as hold them, and a CronJob that frees no more than its copies cost, once the fleet has settled,
+stays as it is.
 
 A machine that comes for a run and goes after it costs only those hours today, so a CronJob counts only where each of
 its machines was there a day or more before the run. A pod stays that couldn't run on a machine of its job's own: one
@@ -23,7 +24,7 @@ from zoorik.kubernetes.model import JOBS_POOL, WEEK, ClusterState, Machine, Pod,
 from zoorik.kubernetes.placement import HOSTNAME, node_selected
 from zoorik.kubernetes.schedule import runs_a_week
 from zoorik.kubernetes.shares import asked
-from zoorik.kubernetes.steps import Pipeline, Step, fleet_month, grows, without
+from zoorik.kubernetes.steps import Pipeline, grows, month, without
 from zoorik.kubernetes.steps.broken_apps import ASSUMPTION, ROW, TODO, customers
 from zoorik.kubernetes.steps.packed import OneBigPool
 from zoorik.savings import Kind
@@ -138,8 +139,6 @@ def apart(state: ClusterState, hours: Mapping[Workload, timedelta]) -> Dict[Work
 
 def set_apart(state: ClusterState, jobs: Sequence[Apart]) -> ClusterState:
     """Give the state with jobs on machines of their own, and the other pods on as few machines as hold them."""
-    if not jobs:
-        return state
     moved = {pod.key: pod for job in jobs for pod in job.pods}
     left = without(state, moved.keys())
     machines = (*left.machines, *(machine for job in jobs for machine in job.machines))
@@ -155,13 +154,13 @@ class ScheduledJobs:
     assumption = ASSUMPTION
     todo = TODO
 
-    def __init__(self, hours: Mapping[Workload, timedelta], unread: Tuple[str, ...], again: Sequence[Step]) -> None:
-        """Run each job's machines for its hours of the week, and run again's steps on what is left.
+    def __init__(self, hours: Mapping[Workload, timedelta], unread: Tuple[str, ...], again: Pipeline) -> None:
+        """Run each job's machines for its hours of the week, and run again on what is left.
 
         Unread says why a cluster's jobs couldn't be read.
         """
         self._hours = hours
-        self._again = Pipeline(again)
+        self._again = again
         self.unread = unread
 
     def apply(self, state: ClusterState) -> ClusterState:
@@ -170,16 +169,24 @@ class ScheduledJobs:
         All jobs are set apart first, since several may hold one machine. Then each that saves nothing so goes back.
         """
         found = apart(state, self._hours)
+        if not found:
+            return state
         jobs = sorted(found, key=lambda job: (job.namespace, job.name))
         left = set_apart(state, list(found.values()))
+        cost = self._cost(left)
         for job in tuple(jobs):
             others = [each for each in jobs if each != job]
             back = set_apart(state, [found[each] for each in others])
-            if fleet_month(back.machines) <= fleet_month(left.machines):
-                jobs, left = others, back
-        if fleet_month(left.machines) >= fleet_month(state.machines) or grows(left.machines, state.machines):
+            less = self._cost(back)
+            if less <= cost:
+                jobs, left, cost = others, back, less
+        if cost >= self._cost(state) or grows(left.machines, state.machines):
             return state
         return self._again.repeated(left)
+
+    def _cost(self, state: ClusterState) -> int:
+        """Give what a state costs a month once it has settled."""
+        return month(self._again.settled(state))
 
     def changed(self, before: ClusterState, left: ClusterState) -> Mapping[Workload, Changed]:
         """Give the jobs on machines of their own, how long those run, and what the job asks there."""

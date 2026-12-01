@@ -490,9 +490,10 @@ def assess(
     tail: List[Step] = [fewer_copies, Autoscalers(held), Gp3Disks(), Spot()]
     fleet, first_steps = first.run(today)
     after, last_steps = Pipeline(tail).run(fleet)
+    search = Pipeline(again, tail)
     own_steps: List[ManualStep] = [
-        BrokenApps(broken_apps(snapshot), again),
-        ScheduledJobs(job_hours(snapshot), unread_jobs(snapshot), again),
+        BrokenApps(broken_apps(snapshot), search),
+        ScheduledJobs(job_hours(snapshot), unread_jobs(snapshot), search),
         ManagedAutoscalers(held),
     ]
     steps = (*first_steps, *last_steps)
@@ -511,7 +512,7 @@ def assess(
         cheaper_types=planned.reasons,
         fewer_copies=snapshot.scaling.reason,
         cost_notes=(*extras.notes, *not_on_spot(reading.cluster, after, prices)),
-        manual=fleet_rows(reading.cluster, fleet, again, own_steps, tail),
+        manual=fleet_rows(reading.cluster, fleet, search, own_steps, tail),
     )
 
 
