@@ -149,6 +149,14 @@ class AccountAssessmentTest(CloudTestCase):
         rows = self.assessed([azure_cloud(azure)], taken={"/disks/a", "/DISKS/b"})
         self.assertEqual({row.items for row in rows}, {()})
 
+    def test_a_disk_in_a_pool_still_asks_for_what_it_needs_of_its_vm(self) -> None:
+        """3,000 x 1.3 = 3,900 IOPS of it and 3,900 of one that is cached are over the VM's 6,400; 1,300 are not."""
+        for iops, count in ((3000, 0), (1000, 1)):
+            azure = estate(disk("a", P10, EASTUS, has=TO_V2, cached=True), disk("B", P10, EASTUS))
+            uses = Uses({"a": busy(EASTUS, 3000, 10), "B": busy(EASTUS, iops, 10)})
+            row = self.assessed([azure_cloud(azure, uses)], taken={"/DISKS/b"})[1]
+            self.assertEqual(len(row.items), count)
+
     def test_the_rows_in_their_order(self) -> None:
         """Those of the disks, then those of the VMs; each says first what couldn't be read of its own."""
         found = replace(estate(unread=("a disk not read",)), machines_unread=("a VM not read",))

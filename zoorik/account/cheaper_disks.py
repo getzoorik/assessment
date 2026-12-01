@@ -5,7 +5,7 @@ The first takes a type as good as today's. The second is what a type that keeps 
 
 import math
 from dataclasses import dataclass, replace
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.account.disk_types import DiskTypes, Offer, Speed
 from zoorik.account.disks import Cost, no_price, priced, to_change
@@ -81,13 +81,16 @@ class CheaperDisks:
         self._window = window
         self._console = console
 
-    def savings(self, disks: Iterable[AccountDisk]) -> Tuple[Saving, Saving]:
-        """Give the two savings of the attached disks that are the customer's to change."""
-        own, unsure = to_change(disks, DiskState.ATTACHED, WHAT)
-        prices = {key: cloud.prices for key, cloud in self._clouds.items()}
-        costs, unpriced = priced(own, prices, self._console.progress(f"{WHAT} prices"), WHAT)
+    def savings(self, disks: Sequence[AccountDisk], elsewhere: AbstractSet[str]) -> Tuple[Saving, Saving]:
+        """Give the two savings of the attached disks that are the customer's to change.
+
+        The disks in elsewhere, by their ids in lowercase, are saved on elsewhere: they only ask of their VMs.
+        """
+        here = (disk for disk in disks if disk.id.lower() not in elsewhere)
+        own, unsure = to_change(here, DiskState.ATTACHED, WHAT)
+        costs, unpriced = self._priced(own)
         cases, left = self._cases(spread(costs))
-        needs = vm_needs(cases)
+        needs = vm_needs([*((case.cost.disk, case.need) for case in cases), *self._beside(cases, disks)])
         as_good = [self._as_good(case, needs[case.cost.disk.vm]) for case in cases]
         slower = self._slower(cases)
         items = [item for choice in as_good for item in choice.items]
@@ -103,6 +106,11 @@ class CheaperDisks:
             Saving(SLOWER_ROW, SLOWER_ASSUMPTION, SLOWER_TODO, counted(more), slower_unread),
         )
 
+    def _priced(self, disks: Sequence[AccountDisk]) -> Tuple[List[Cost], Tuple[str, ...]]:
+        """Price disks, and say how many have no price."""
+        prices = {key: cloud.prices for key, cloud in self._clouds.items()}
+        return priced(disks, prices, self._console.progress(f"{WHAT} prices"), WHAT)
+
     def _cases(self, costs: Sequence[Cost]) -> Tuple[List[Case], List[Left]]:
         """Say how fast each disk that may become a cheaper one must stay, and which ones' metrics couldn't be read."""
         speeds = {cost.disk.id: self._clouds[cost.disk.place.cloud].types.most(cost.disk) for cost in costs}
@@ -117,6 +125,20 @@ class CheaperDisks:
             if most is not None:
                 cases.append(Case(cost, need(cost.disk, most, found), bool(found)))
         return cases, left
+
+    def _beside(self, cases: Iterable[Case], disks: Iterable[AccountDisk]) -> Iterable[Tuple[AccountDisk, Speed]]:
+        """Say how fast the others stay on each VM that may have to do what its host's cache answers one of the cases.
+
+        They are those that another row or nothing changes, such as a pool's, a cluster machine's own and hard disks.
+        """
+        known = {case.cost.disk.id for case in cases}
+        vms = {case.cost.disk.vm for case in cases if case.cost.disk.cached and case.measured}
+        costs, _ = self._priced([disk for disk in disks if disk.vm in vms and disk.id not in known])
+        read = self._activity([cost.disk for cost in costs])
+        for disk in (cost.disk for cost in costs):
+            most = self._clouds[disk.place.cloud].types.most(disk) or Speed(disk.spec.iops or 0, disk.spec.mbps or 0)
+            found = read.get(disk.id, {})
+            yield disk, need(disk, most, {} if isinstance(found, AssessmentError) else found)
 
     def _activity(self, disks: Sequence[AccountDisk]) -> Dict[str, Union[Hourly, AssessmentError]]:
         """Read what each disk that has been where it is for all of the window did, by its id."""
@@ -175,12 +197,12 @@ class CheaperDisks:
         return Choice(best, tuple(left))
 
 
-def vm_needs(cases: Iterable[Case]) -> Dict[Optional[MetricKey], Speed]:
+def vm_needs(speeds: Iterable[Tuple[AccountDisk, Speed]]) -> Dict[Optional[MetricKey], Speed]:
     """Add up how fast the disks of each VM must stay, and those of no one VM."""
     needs: Dict[Optional[MetricKey], Speed] = {}
-    for case in cases:
-        others = needs.get(case.cost.disk.vm, Speed(0, 0))
-        needs[case.cost.disk.vm] = Speed(others.iops + case.need.iops, others.mbps + case.need.mbps)
+    for disk, speed in speeds:
+        others = needs.get(disk.vm, Speed(0, 0))
+        needs[disk.vm] = Speed(others.iops + speed.iops, others.mbps + speed.mbps)
     return needs
 
 

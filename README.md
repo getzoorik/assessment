@@ -614,7 +614,7 @@ Every attached disk that no pool replaces, OS disks, root volumes and the volume
 
 1. **What a disk must go on doing** is its busiest minute of the last 14 days × 1.3, in IOPS and in MB/s, with reads and writes added, and no more than its type can do today.
    - A disk without those metrics must go on doing all that its type can do, its bursts too. That is a disk made, attached or moved in the last 14 days, one that several VMs share, one with no activity, or on AWS one that isn't on a Nitro instance.
-   - The metrics of an Azure disk with host caching hold what the cache answered too, which the new disk must do itself. Premium SSD v2 has no such cache, so what all the VM's disks need together must be within its size's uncached limits too. Without metrics such a disk stays, and is named.
+   - The metrics of an Azure disk with host caching hold what the cache answered too, which the new disk must do itself. Premium SSD v2 has no such cache, so what all the VM's disks need together, a pool's and a cluster machine's own too, must be within its size's uncached limits too. Without metrics such a disk stays, and is named.
 2. **What it may become** answers as soon as today's type and keeps its speed as much of the time, as the cloud publishes both, and has the fewest IOPS and MB/s that do the work.
 
 | Today | May become | When the cloud allows it | What it takes |
