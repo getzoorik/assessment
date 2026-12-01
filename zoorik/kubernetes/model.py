@@ -6,7 +6,8 @@ is how costs are rounded and reported. Requests are in scheduler units: CPU in m
 resource in whole units, and one pod slot under "pods".
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import Enum
 from typing import FrozenSet, Mapping, Optional, Tuple, Union
 
 from zoorik.cloud.aws import Ec2Instance
@@ -30,6 +31,15 @@ Resources = Mapping[str, int]
 LineKey = Tuple[str, Optional[str], Optional[Capacity]]
 
 
+class Hold(Enum):
+    """What keeps a machine charged for while it doesn't run."""
+
+    RESERVATION = "its capacity is reserved"
+    HOST = "its host is dedicated"
+    # The run can't tell whether something does.
+    UNKNOWN = "not known"
+
+
 @dataclass(frozen=True)
 class ClusterId:
     """A cluster: its cloud, its subscription or account, its region and its name."""
@@ -50,6 +60,8 @@ class ClusterRead:
     instances: Union[Mapping[str, Ec2Instance], str]
     # Each vCPU of its machines has a fee that has no price here.
     vcpu_fee: bool = False
+    # What keeps the machines of an AKS cluster's pools charged for, by the pool's id.
+    holds: Mapping[str, Hold] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -118,6 +130,8 @@ class Machine:
     open: bool = True
     # The labels that a machine a step makes may have or not, whatever labels holds; none on a node.
     unsure: FrozenSet[str] = frozenset()
+    # None when it is charged for only while it runs, as a machine a step makes is.
+    hold: Optional[Hold] = None
 
 
 @dataclass(frozen=True)

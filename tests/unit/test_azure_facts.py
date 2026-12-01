@@ -10,7 +10,7 @@ from zoorik.cloud.azure import AksCluster, AksSku, AzureCli, Container, Holder
 from zoorik.environment import Labels
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
 from zoorik.kubernetes.azure_facts import AzureFacts
-from zoorik.kubernetes.facts import Facts, Fee
+from zoorik.kubernetes.facts import Facts, Fee, Off
 from zoorik.pricing.fees import AksFee, AzureFees
 
 PRICES = {AksFee.STANDARD: 0.1, AksFee.LONG_TERM: 0.6, AksFee.AUTOMATIC: 0.16}
@@ -82,6 +82,37 @@ class LabelsTest(FactsTestCase):
         """One read serves the clusters of all of them."""
         AzureFacts(self.cli, ["sub-one", "sub-two"], self.fees).facts(aks_record())
         self.assertEqual(self.cli.containers.mock_calls, [mock.call(("sub-one", "sub-two"))])
+
+
+class UnheardTest(FactsTestCase):
+    """Why what may say that a cluster isn't production, or that it is, wasn't read."""
+
+    def test_only_a_cluster_that_says_nothing_itself_needs_what_holds_it(self) -> None:
+        """Its group and subscription were read, were refused, or aren't listed."""
+        records = [aks_record(tags={"env": value}) for value in ("dev", "prod", "other")]
+        self.assertEqual([self.facts(record).unheard for record in records], [None, None, None])
+        self.cli.containers.side_effect = AccessDenied("access denied")
+        reason = "subscription and resource group tags not readable: access denied"
+        self.assertEqual([self.facts(record).unheard for record in records], [None, None, reason])
+        self.cli.containers.side_effect = None
+        self.cli.containers.return_value = {}
+        reason = "subscription and resource group tags not readable: Azure Resource Graph doesn't list them"
+        self.assertEqual([self.facts(record).unheard for record in records], [None, None, reason])
+
+    def test_a_group_that_was_read_tells_before_a_subscription_that_wasnt(self) -> None:
+        """Nothing is missing where the group says it; where it says nothing, the subscription may."""
+        for value, missing in (("dev", False), ("prod", False), ("other", True)):
+            self.cli.containers.return_value = held(Container("sub-one", True, "group-one", {"env": value}, ""))
+            self.assertIs(self.facts(aks_record()).unheard is not None, missing, value)
+
+
+class OffTest(FactsTestCase):
+    """How a cluster is turned off."""
+
+    def test_a_cluster_that_azure_stops(self) -> None:
+        """It stops with its machines; of any other only the apps go off."""
+        for stoppable, off in ((True, Off.STOPPED), (False, Off.APPS)):
+            self.assertIs(self.facts(aks_record(stoppable=stoppable)).off, off)
 
 
 class TierTest(FactsTestCase):

@@ -12,7 +12,7 @@ from zoorik.format import count
 from zoorik.kubectl.quantity import CPU
 from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.kubelet import MILLICORES
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Hold, Machine
 
 # What a machine has uncounted when the run doesn't know its disk.
 UNKNOWN_DISK = (1, 0)
@@ -41,6 +41,9 @@ class Extras(Protocol):
 
     def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
         """Give what a new machine of a type would cost in a pool at most; None when the run can't tell."""
+
+    def hold(self, machine: Machine) -> Optional[Hold]:
+        """Give what keeps a machine charged for while it doesn't run; None when nothing does."""
 
 
 class ExtraReader(Protocol):

@@ -349,6 +349,7 @@ def worked_figure(window: SampleWindow = WINDOW) -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     sample = top(*(f"shop  {name}  app  700m  1000Mi" for names in layout.values() for name in names))
     return Cluster(objects, (sample,) * window.samples)
@@ -388,6 +389,7 @@ def quiet_hours() -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [scaled],
         "cronjobs": [],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  900m  1000Mi" for _, name in copies)),))
 
@@ -439,6 +441,7 @@ def own_steps() -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [scaled],
         "cronjobs": [cron_job("shop", "report", "0 9 * * *")],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  2700m  1000Mi" for _, name in names)),))
 
@@ -479,6 +482,7 @@ def with_disks() -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  {name}  app  700m  700Mi" for name in layout.values())),))
 
@@ -755,6 +759,7 @@ def node_kinds(window: SampleWindow = WINDOW) -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     sample = top(
         "shop  web-1  app  100m  200Mi",
@@ -979,6 +984,7 @@ def auto_mode() -> Cluster:
         "limitranges": [],
         "horizontalpodautoscalers": [],
         "cronjobs": [],
+        "namespaces": [],
     }
     return Cluster(objects, (top(*(f"shop  web-{number}  app  450m  900Mi" for number in machines)),))
 

@@ -12,7 +12,7 @@ from zoorik.cloud.cli import Window
 from zoorik.environment import Labels
 from zoorik.errors import AccessDenied, PriceNotFound
 from zoorik.kubernetes.aws_facts import AwsFacts
-from zoorik.kubernetes.facts import Facts, Fee
+from zoorik.kubernetes.facts import Facts, Fee, Off
 from zoorik.pricing.fees import AwsFees
 
 NOW = datetime(2026, 12, 1, 9, 40, 7, tzinfo=timezone.utc)
@@ -46,6 +46,11 @@ class RecordTest(FactsTestCase):
         """An account has no name the run reads, and no offer."""
         labels = self.facts(eks_record(tags={"env": "dev", "team": "one"}, name="cluster-one")).labels
         self.assertEqual(labels, Labels((("dev",), ("cluster-one",)), False))
+
+    def test_a_cluster_is_turned_off_by_its_pools(self) -> None:
+        """EKS has no stop, so each is scaled to no machines; nothing else than the cluster says what it is."""
+        found = self.facts(eks_record())
+        self.assertEqual((found.off, found.unheard), (Off.EMPTIED, None))
 
     def test_a_cluster_is_settled_while_it_is_active(self) -> None:
         """One that is being updated isn't."""

@@ -7,7 +7,7 @@ from fractions import Fraction
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 from tests.replay.clusters import READ_AT
-from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, placed, pool, state
+from tests.unit.fleet import APPS, TYPE, Costs, api_pod, disk, machine, placed, pool, state
 from tests.unit.test_broken_apps import searched_twice
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
@@ -43,7 +43,7 @@ from zoorik.kubernetes.assessment import (
 from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import Extra
-from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
+from zoorik.kubernetes.model import ClusterId, ClusterResult, Hold, KubernetesResult, Rate, StepResult
 from zoorik.kubernetes.steps.broken_apps import CRASHING
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
@@ -98,6 +98,13 @@ class RatedTest(unittest.TestCase):
         self.assertEqual(found.rate, Rate(0.2, 0.03764, 21.68, 0.08, (0, 4), 19.5))
         assert found.rate is not None
         self.assertAlmostEqual(found.rate.month, 195.1572)
+
+    def test_a_machine_says_what_keeps_it_charged_for(self) -> None:
+        """As its pool does; one in another pool is charged for only while it runs."""
+        machines = [machine("m1", hourly=None), machine("m2", hourly=None, pool="node pool other")]
+        costs = Costs(holds={APPS: Hold.RESERVATION})
+        found = rated(CLUSTER, state([pool()], machines, []), prices(0.2, 0.08), costs)
+        self.assertEqual([each.hold for each in found.machines], [Hold.RESERVATION, None])
 
     def test_a_type_with_no_spot_price_has_its_list_price_alone(self) -> None:
         """Nothing is spot for it, and nothing is wrong with its price."""

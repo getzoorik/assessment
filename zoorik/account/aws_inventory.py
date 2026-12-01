@@ -25,6 +25,7 @@ from zoorik.account.reading import Unread, claim_of, left_out, made_since, sched
 from zoorik.cloud.aws import (
     GROUP_TAG,
     NAME_TAG,
+    OWN_HARDWARE,
     WINDOWS_OPERATION,
     AttachedVolume,
     AutoScalingGroup,
@@ -55,7 +56,6 @@ SERVICE_TAGS = ("aws:elasticmapreduce:job-flow-id", "AWSBatchServiceTag")
 CLAIM_NAMESPACE = "kubernetes.io/created-for/pvc/namespace"
 CLAIM_NAME = "kubernetes.io/created-for/pvc/name"
 SPOT = "spot"
-OWN_HARDWARE = ("dedicated", "host")
 # A stopped instance isn't charged for, nor is one that is stopping.
 CHARGED = ("pending", "running")
 # What is in the name of the instance profile that lets an instance run Amazon ECS tasks.

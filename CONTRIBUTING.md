@@ -45,7 +45,8 @@ zoorik/
   console.py       the terminal: whole lines, the one status line, lines held while a question is open
   format.py        the shared number formats and units: half_up, usd, count, cents, GiB and minutes
   savings.py       what every saving ends as: the row the report draws, and the things it counts
-  environment.py   what says whether a thing is production: the words of its tags and names
+  environment.py   what says whether a thing is production: the words of its tags and names; the row of what isn't
+                   and is off at nights and weekends
   output.py        the report's folder, checked before any read, and its file, never overwritten
   system/          the outside world behind protocols: process.py (the only user of subprocess), http.py (the
                    HttpClient protocol), clock.py, prompt.py, workers.py, memo.py, env.py (the environment's facts)

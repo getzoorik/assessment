@@ -305,6 +305,7 @@ class ScriptTest(InvokeTestCase):
                 "limitranges",
                 "horizontalpodautoscalers.v2.autoscaling",
                 "cronjobs.v1.batch",
+                "namespaces",
             ],
         )
 

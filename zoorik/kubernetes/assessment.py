@@ -388,14 +388,16 @@ def offers_of(
 
 
 def rated(cluster: ClusterId, state: ClusterState, prices: Mapping[PriceKey, Price], extras: Extras) -> ClusterState:
-    """Give the state with what each machine costs, or why it has no price."""
+    """Give the state with what each machine costs and what keeps it charged for, or why it has no price."""
 
     def with_rate(machine: Machine) -> Machine:
         key = price_key(cluster, machine)
         if key is None:
             return machine
         cost = rate(key, prices, extras.machine(machine))
-        return replace(machine, note=cost) if isinstance(cost, str) else replace(machine, rate=cost)
+        if isinstance(cost, str):
+            return replace(machine, note=cost)
+        return replace(machine, rate=cost, hold=extras.hold(machine))
 
     return replace(state, machines=tuple(map(with_rate, state.machines)))
 

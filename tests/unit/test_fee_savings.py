@@ -5,7 +5,7 @@ from typing import List, Sequence, Tuple, Union
 
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.environment import Labels
-from zoorik.kubernetes.facts import Facts, Fee
+from zoorik.kubernetes.facts import Facts, Fee, Off
 from zoorik.kubernetes.fees import cluster_fees, support_fees
 from zoorik.kubernetes.model import ClusterId
 from zoorik.savings import Item, Kind, Place, Saving
@@ -23,7 +23,7 @@ def eks(name: str) -> ClusterId:
 
 def known(tier: Union[Fee, str, None] = None, support: Union[Fee, str, None] = None) -> Facts:
     """Make a cluster's facts from what its tier and its support could save."""
-    return Facts(Labels((), False), tier, support, 0.0, True)
+    return Facts(Labels((), False), tier, support, 0.0, True, None, Off.APPS)
 
 
 TO_FREE = Fee("Standard tier to Free", 0.1)

@@ -32,9 +32,9 @@ class ScheduledMachinesTest(unittest.TestCase):
             Item(Kind.VM, "half", EASTUS, "on 365 h a month, 261 h with the schedule", 16.06),
         )
         expected = Saving(
-            "Non-production VMs off at nights and weekends",
+            "Non-production off at nights and weekends",
             "nobody uses them outside 12 hours on weekdays",
-            "A start and stop schedule: 12 hours, Monday to Friday.",
+            "Set a start and stop schedule: 12 hours, Monday to Friday.",
             items,
         )
         self.assertEqual(row, expected)

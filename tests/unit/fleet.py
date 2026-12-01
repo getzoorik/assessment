@@ -13,7 +13,7 @@ from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import ContainerKey, Peak
 from zoorik.kubernetes.catalogue import AZURE_DISK, MachineType, disk_needs
 from zoorik.kubernetes.extras import Extra
-from zoorik.kubernetes.model import ClusterState, Machine, Pod, Pool, Rate, Workload
+from zoorik.kubernetes.model import ClusterState, Hold, Machine, Pod, Pool, Rate, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL, pod_request, requests_of
 from zoorik.pricing.machines import Capacity
 
@@ -132,6 +132,7 @@ class Costs:
 
     by_type: Mapping[str, Extra] = field(default_factory=dict)
     notes: Tuple[str, ...] = ()
+    holds: Mapping[str, Hold] = field(default_factory=dict)
 
     def machine(self, machine: Machine) -> Extra:
         """Give what a machine costs by its type."""
@@ -140,6 +141,10 @@ class Costs:
     def new(self, pool: str, kind: MachineType) -> Optional[Extra]:
         """Give what a new machine of a type costs, whatever its pool."""
         return self.by_type.get(kind.name, Extra())
+
+    def hold(self, machine: Machine) -> Optional[Hold]:
+        """Give what keeps a machine charged for, by its pool."""
+        return self.holds.get(machine.pool)
 
 
 def pool(name: str = "apps", kind: str = "node pool") -> Pool:

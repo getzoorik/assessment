@@ -10,7 +10,7 @@ is private only, the reason says to run this from inside its VPC.
 """
 
 from dataclasses import dataclass
-from typing import Callable, List, Mapping, Protocol, Tuple, Union
+from typing import Callable, Dict, List, Mapping, Protocol, Tuple, Union
 
 from zoorik.cloud.aws import AwsCli, AwsScope, EksCluster
 from zoorik.cloud.azure import STOPPED, AksCluster, AzureCli, AzureScope, region_of
@@ -21,8 +21,8 @@ from zoorik.errors import ApiUnreachable, AssessmentError
 from zoorik.kubectl.api import KubeApi
 from zoorik.kubectl.direct import UNREACHABLE, Kubeconfig
 from zoorik.kubectl.usage import SampleWindow
-from zoorik.kubernetes.collect import unmarked
-from zoorik.kubernetes.model import ClusterId, ClusterRead, NotAssessed, Unread
+from zoorik.kubernetes.collect import AGENT_POOL, unmarked
+from zoorik.kubernetes.model import ClusterId, ClusterRead, Hold, NotAssessed, Unread
 from zoorik.system.workers import parallel
 
 # The statuses aws eks update-kubeconfig writes a kubeconfig for.
@@ -87,6 +87,12 @@ def unreadable_aks(subscription: str, found: Unreadable) -> NotAssessed:
     return NotAssessed(AZURE, subscription, region, name, found.reason)
 
 
+def holds(record: AksCluster) -> Dict[str, Hold]:
+    """Give what keeps the machines of an AKS cluster's pools charged for, by the pool's id."""
+    reserved = {f"{AGENT_POOL} {name}": Hold.RESERVATION for name in record.reserved_pools}
+    return {**reserved, **{f"{AGENT_POOL} {name}": Hold.HOST for name in record.host_pools}}
+
+
 @dataclass(frozen=True)
 class AksDirect:
     """An AKS cluster read with kubectl."""
@@ -104,7 +110,7 @@ class AksDirect:
         """Write the cluster's kubeconfig, then read the cluster with kubectl."""
         path = self.cli.write_kubeconfig(self.record)
         snapshot = self.readers.direct(Kubeconfig(path, self.record.entra_id)).read(window)
-        return ClusterRead(snapshot, {}, self.record.automatic)
+        return ClusterRead(snapshot, {}, self.record.automatic, holds(self.record))
 
 
 @dataclass(frozen=True)
@@ -121,7 +127,8 @@ class AksInvoke:
 
     def read(self, window: SampleWindow) -> ClusterRead:
         """Read the cluster through command invoke."""
-        return ClusterRead(self.readers.invoke(self.record).read(window), {}, self.record.automatic)
+        snapshot = self.readers.invoke(self.record).read(window)
+        return ClusterRead(snapshot, {}, self.record.automatic, holds(self.record))
 
 
 class AksSource:

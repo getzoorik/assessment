@@ -19,7 +19,7 @@ from zoorik.kubernetes.assessment import rated
 from zoorik.kubernetes.aws_extras import AutoMode, AwsExtras, EksExtras, as_gp3
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra
-from zoorik.kubernetes.model import ClusterId, ClusterRead, Machine
+from zoorik.kubernetes.model import ClusterId, ClusterRead, Hold, Machine
 from zoorik.kubernetes.steps import Pipeline
 from zoorik.kubernetes.steps.packed import SpareMachines
 from zoorik.pricing.aws_ebs import EbsRate, ebs_monthly
@@ -290,6 +290,43 @@ class HiddenTest(unittest.TestCase):
         self.assertEqual(found.notes, ("machine disks not readable: a machine or a volume no longer exists",))
 
 
+class HoldTest(unittest.TestCase):
+    """What keeps a machine charged for while it doesn't run."""
+
+    def holds(self, cli: mock.Mock, machines: Sequence[Node]) -> List[Optional[Hold]]:
+        """Give it for each of a cluster's machines, read through cli."""
+        found = read(cli, machines)
+        return [found.hold(each) for each in machines_of(machines)]
+
+    def test_the_instance_says_it(self) -> None:
+        """Its host is its own, whether dedicated to it or to the customer, or its capacity is reserved."""
+        facts = (
+            NO_FACTS,
+            replace(NO_FACTS, tenancy="default", reservation=""),
+            replace(NO_FACTS, tenancy="default", reservation="cr-1"),
+            replace(NO_FACTS, tenancy="dedicated"),
+            replace(NO_FACTS, tenancy="host", reservation="cr-1"),
+        )
+        instances = [replace(instance(number), facts=each) for number, each in enumerate(facts, 1)]
+        expected = [None, None, Hold.RESERVATION, Hold.HOST, Hold.HOST]
+        self.assertEqual(self.holds(made_cli(instances), nodes(5)), expected)
+
+    def test_an_instance_the_list_hides_says_it_too(self) -> None:
+        """I-02 is read by its id; where EC2 refuses that, it isn't known."""
+        reserved = replace(INSTANCES[1], facts=replace(NO_FACTS, reservation="cr-1"))
+        cli = made_cli(INSTANCES[:1], hidden_instances=[reserved])
+        self.assertEqual(self.holds(cli, nodes()), [None, Hold.RESERVATION])
+        cli.instances_by_id.assert_called_once_with(REGION, ["i-02"])
+        self.assertEqual(self.holds(made_cli(INSTANCES[:1], hidden_instances=GONE), nodes()), [None, Hold.UNKNOWN])
+
+    def test_a_machine_whose_instance_isnt_known_may_be_held(self) -> None:
+        """The list is refused, has no such instance, or the node names none; its volumes have nothing to do with it."""
+        self.assertEqual(self.holds(made_cli(instances=DENIED), nodes()), [Hold.UNKNOWN] * 2)
+        unnamed = node("eks-9", managed("apps", "ON_DEMAND"))
+        self.assertEqual(self.holds(made_cli(INSTANCES[:1]), [*nodes(), unnamed]), [None, Hold.UNKNOWN, Hold.UNKNOWN])
+        self.assertEqual(self.holds(made_cli(volumes=DENIED), nodes()), [None, None])
+
+
 class UnknownTest(unittest.TestCase):
     """A machine whose own volumes, or their cost, the run doesn't know."""
 
@@ -339,7 +376,7 @@ class UnknownTest(unittest.TestCase):
         """A node that doesn't say how it is bought has no price, so its volumes don't count."""
         cli = made_cli()
         unpriced = [node("eks-1", karpenter("burst", None), provider(1))]
-        self.assertEqual(read(cli, unpriced), EksExtras((), AutoMode(frozenset(), {}, {"eks-1": 4}), {}, {}))
+        self.assertEqual(read(cli, unpriced), EksExtras((), AutoMode(frozenset(), {}, {"eks-1": 4}), {}, {}, {}))
         cli.instances.assert_not_called()
         cli.volumes.assert_not_called()
 

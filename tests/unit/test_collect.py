@@ -9,7 +9,7 @@ from tests.unit.ec2 import NO_FACTS
 from tests.unit.fleet import api_pod
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.kubectl.api import Scaling, Schedules, Snapshot, Storage
+from zoorik.kubectl.api import Namespaces, Scaling, Schedules, Snapshot, Storage
 from zoorik.kubectl.objects import (
     AffinityTerm,
     CsiNode,
@@ -52,6 +52,7 @@ FILES = {"file.csi.azure.com": UNBOUNDED}
 NO_VOLUMES = Storage((), (), (), None)
 NO_SCALING = Scaling((), None)
 NO_SCHEDULES = Schedules((), None, ())
+NO_NAMESPACES = Namespaces((), None)
 NO_USAGE = Usage({}, None)
 
 
@@ -70,7 +71,9 @@ def figures(state: ClusterState, *steps: Step) -> List[Tuple[int, int]]:
 
 def snapshot(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> Snapshot:
     """Make a snapshot of nodes and pods, with any other kind given by name."""
-    made = Snapshot(tuple(nodes), tuple(pods), (), NO_VOLUMES, (), NO_SCALING, NO_USAGE, READ_AT, NO_SCHEDULES)
+    made = Snapshot(
+        tuple(nodes), tuple(pods), (), NO_VOLUMES, (), NO_SCALING, NO_USAGE, READ_AT, NO_SCHEDULES, NO_NAMESPACES
+    )
     return replace(made, **kinds)
 
 

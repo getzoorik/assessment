@@ -127,7 +127,7 @@ class AccountAssessmentTest(CloudTestCase):
             ("Stopped VMs still billed", ("a VM not read",)),
             ("Cheaper VM types", ("a VM not read",)),
             ("ARM VM types", ("a VM not read",)),
-            ("Non-production VMs off at nights and weekends", ("a VM not read",)),
+            ("Non-production off at nights and weekends", ("a VM not read",)),
             ("A 1-year commitment", ("a VM not read",)),
         ]
         self.assertEqual(rows, expected)
@@ -145,7 +145,7 @@ class AccountAssessmentTest(CloudTestCase):
         uses = VmUses({"one": use(28.0, 22.5)})
         azure = estate(machines=(machine("one", "large", EASTUS, non_production=True),))
         row = self.assessed([azure_cloud(azure, uses)])[6]
-        self.assertEqual(row.row, "Non-production VMs off at nights and weekends")
+        self.assertEqual(row.row, "Non-production off at nights and weekends")
         self.assertEqual([(item.name, item.dollars) for item in row.items], [("one", 80.72)])
 
     def test_a_vm_and_the_clusters_machines_are_committed_to_together(self) -> None:

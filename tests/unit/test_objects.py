@@ -23,6 +23,7 @@ from tests.replay.clusters import (
     cron_job,
     job,
     kept_autoscaler,
+    namespace,
     node,
     owner,
     pod,
@@ -32,7 +33,7 @@ from tests.replay.clusters import (
 )
 from zoorik.cloud.fields import Record
 from zoorik.errors import UnexpectedResponse
-from zoorik.kubectl.api import Scaling, Snapshot, snapshot
+from zoorik.kubectl.api import Namespaces, Scaling, Snapshot, snapshot
 from zoorik.kubectl.objects import (
     ADDON_MODE,
     AUTOSCALER,
@@ -41,6 +42,7 @@ from zoorik.kubectl.objects import (
     JQ_HELPERS,
     KINDS,
     LIMIT_RANGE,
+    NAMESPACE,
     NODE,
     OPTIONAL_KINDS,
     POD,
@@ -63,6 +65,7 @@ from zoorik.kubectl.objects import (
     LabelSelector,
     LimitItem,
     LimitRange,
+    Namespace,
     Node,
     NodeSelectorTerm,
     Owned,
@@ -83,6 +86,7 @@ from zoorik.kubectl.objects import (
     label_keys,
     read_cron_job,
     read_limit_range,
+    read_namespace,
     read_node,
     read_pod,
     read_run,
@@ -258,6 +262,13 @@ class SlimTest(unittest.TestCase):
             {"metadata": {"name": "report", "namespace": "shop"}, "spec": {"schedule": "0 9 * * *", "suspend": False}},
         )
 
+    def test_a_namespace_keeps_its_name_and_labels(self) -> None:
+        """Not what its annotations say."""
+        self.assertEqual(
+            slim(namespace("shop", {"env": "dev"}), NAMESPACE, "namespaces[0]"),
+            {"metadata": {"name": "shop", "labels": {"kubernetes.io/metadata.name": "shop", "env": "dev"}}},
+        )
+
     def test_a_list_keeps_only_the_items_with_a_where_field_set(self) -> None:
         """With where, an item is kept when one of its fields is there and not false, as jq's select keeps it."""
         items = [{"name": "one", "controller": True}, {"name": "two", "controller": False}, {"name": "three", "x": 0}]
@@ -318,6 +329,7 @@ class SlimPageTest(unittest.TestCase):
                 "limitranges": 1,
                 "horizontalpodautoscalers": 1,
                 "cronjobs": 1,
+                "namespaces": 2,
             },
         )
 
@@ -695,6 +707,14 @@ class ReadTest(unittest.TestCase):
                 raw["spec"]["suspend"] = suspend
                 read = read_cron_job(Record(slim(raw, CRON_JOB, "cronjob"), "cronjob"))
                 self.assertEqual(read, CronJob("shop", "report", "@hourly", suspended))
+
+    def test_a_namespace_is_read(self) -> None:
+        """Its name and its labels; one may have none."""
+        batch, shop = {"kubernetes.io/metadata.name": "batch"}, {"kubernetes.io/metadata.name": "shop"}
+        found = (Namespace("batch", batch), Namespace("shop", {**shop, "env": "staging"}))
+        self.assertEqual(self.read.namespaces, Namespaces(found, None))
+        bare = read_namespace(Record(slim({"metadata": {"name": "old"}}, NAMESPACE, "namespace"), "namespace"))
+        self.assertEqual(bare, Namespace("old", {}))
 
     def test_an_autoscaler_is_read(self) -> None:
         """An autoscaler names its target, its minimum, who wrote it and its metrics' types."""

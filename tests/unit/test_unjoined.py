@@ -12,7 +12,7 @@ from zoorik.environment import Labels
 from zoorik.errors import PriceListUnreachable, PriceNotFound
 from zoorik.kubectl.api import Scaling, Snapshot, Storage
 from zoorik.kubectl.objects import Autoscaler, Owned, OwnerRef, PersistentVolumeClaim
-from zoorik.kubernetes.facts import Facts, Fee
+from zoorik.kubernetes.facts import Facts, Fee, Off
 from zoorik.kubernetes.model import ClusterId
 from zoorik.kubernetes.unjoined import (
     PoolMachine,
@@ -38,7 +38,7 @@ EXTENDED = Fee("1.33 is in extended support", 0.5)
 
 def facts(hourly: Union[float, str] = 0.0, support: Union[Fee, str, None] = None, settled: bool = True) -> Facts:
     """Make a cluster's facts: what it pays an hour for itself, its version's support, and whether no change runs."""
-    return Facts(Labels((), False), None, support, hourly, settled)
+    return Facts(Labels((), False), None, support, hourly, settled, None, Off.APPS)
 
 
 def lost(number: int, pool: str = "batch", capacity: Optional[Capacity] = Capacity.REGULAR) -> PoolMachine:

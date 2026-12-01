@@ -128,6 +128,8 @@ GROUP_TAG = "aws:autoscaling:groupName"
 # What started an instance for a cluster tags it with its own name under one of these: a managed node group, Karpenter's
 # NodePool, EKS Auto Mode's, or an Auto Scaling group, which a node group's instances are in too.
 POOL_TAGS = ("eks:nodegroup-name", "karpenter.sh/nodepool", "eks:kubernetes-node-pool-name", GROUP_TAG)
+# The tenancies of an instance on hardware that no other customer's instances run on.
+OWN_HARDWARE = ("dedicated", "host")
 # What an instance's CpuOptions says is enabled or not, and few types have.
 PROCESSOR_FEATURES = ("AmdSevSnp", "NestedVirtualization")
 # The lists of a network interface's IPv4 addresses, and of its IPv6 ones; a block of addresses takes the room of one.

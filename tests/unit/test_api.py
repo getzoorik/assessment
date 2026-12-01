@@ -30,6 +30,7 @@ from zoorik.kubectl.objects import (
     CSI_NODES,
     KINDS,
     LIMIT_RANGES,
+    NAMESPACES,
     OPTIONAL_KINDS,
     VOLUMES,
     Json,
@@ -94,6 +95,7 @@ class OptionalKindsTest(unittest.TestCase):
                 {"metadata": {"name": "nightly"}, "spec": {}},
                 "cronjobs.batch[0].metadata.namespace is missing",
             ),
+            NAMESPACES.name: ({"metadata": {"labels": {"env": "dev"}}}, "namespaces[0].metadata.name is missing"),
         }
         for kind in OPTIONAL_KINDS:
             with self.subTest(kind=kind.name):

@@ -15,7 +15,7 @@ from zoorik.cloud.azure import AzureCli, OsDisk
 from zoorik.errors import AssessmentError
 from zoorik.kubernetes.catalogue import MachineType
 from zoorik.kubernetes.extras import UNKNOWN_DISK, Extra, not_known, not_priced, not_readable, together, vcpus_of
-from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Machine
+from zoorik.kubernetes.model import ClusterId, ClusterRead, ClusterState, Hold, Machine
 from zoorik.pricing.disks import DiskPrices, DiskSpec
 from zoorik.pricing.fees import AzureFees
 
@@ -121,6 +121,8 @@ class AksExtras:
     goes: Mapping[str, DiskSpec]
     # A month; a disk with no list price isn't in it.
     prices: Mapping[DiskSpec, float]
+    # By pool.
+    holds: Mapping[str, Hold]
 
     def machine(self, machine: Machine) -> Extra:
         """Give what goes when a machine goes, as far as the run knows it."""
@@ -134,6 +136,10 @@ class AksExtras:
             return None
         disk = Extra(disk=max(known, default=0.0), uncounted=(0, 0) if pool in self.pools else UNKNOWN_DISK)
         return together(disk, self.fees.on(kind.vcpus))
+
+    def hold(self, machine: Machine) -> Optional[Hold]:
+        """Give what keeps a machine charged for while it doesn't run; None when nothing does."""
+        return self.holds.get(machine.pool)
 
     def _disk(self, machine: Machine) -> Extra:
         """Give what goes with a machine's own disk."""
@@ -159,7 +165,7 @@ class AzureExtras:
         """Read it for one cluster, from each machine that may have a price."""
         machines = [machine for machine in state.machines if not machine.note]
         if not machines:
-            return AksExtras((), VcpuFees(0.0, False), {}, {}, {}, {})
+            return AksExtras((), VcpuFees(0.0, False), {}, {}, {}, {}, {})
         disks, notes = self._disks(source, machines)
         vcpus = vcpus_of(source)
         pools = own_by_pool(machines, vcpus, disks, types)
@@ -169,7 +175,7 @@ class AzureExtras:
         }
         prices, unpriced = self._priced(cluster.region, {*goes.values(), *wanted})
         fees, unpaid = self._vcpu_fees(cluster, source.vcpu_fee)
-        return AksExtras((*notes, *unpriced, *unpaid), fees, vcpus, pools, goes, prices)
+        return AksExtras((*notes, *unpriced, *unpaid), fees, vcpus, pools, goes, prices, source.holds)
 
     def _disks(self, source: ClusterRead, machines: Sequence[Machine]) -> Tuple[Dict[str, OsDisk], List[str]]:
         """Read the known disks of machines by name, and say why others aren't known."""
