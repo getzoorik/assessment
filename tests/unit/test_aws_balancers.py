@@ -237,7 +237,7 @@ class AwsBalancersTest(CloudTestCase):
         """Read load balancers, each of them in full, and name the Ingresses that share one."""
         calls = [*self.region(albs, albs, **limits), *(call for alb in albs for call in alb.calls())]
         shared, _ = self.shared(calls)
-        return [item.name for saving in shared.savings for item in saving.items]
+        return [f"{item.place.namespace}/{item.name}" for saving in shared.savings for item in saving.items]
 
     def test_three_load_balancers_become_one(self) -> None:
         """Three Ingresses of a cluster with a load balancer each: 2 x 0.0225 x 730 = $32.85, $10.95 for each."""
@@ -245,9 +245,9 @@ class AwsBalancersTest(CloudTestCase):
         calls = [*self.region(albs, albs), *(call for alb in albs for call in alb.calls())]
         shared, _ = self.shared(calls)
         (saving,) = shared.savings
-        self.assertEqual([item.name for item in saving.items], ["web/a", "web/b", "web/c"])
+        self.assertEqual([item.name for item in saving.items], ["a", "b", "c"])
         self.assertEqual([round(item.dollars, 4) for item in saving.items], [10.95] * 3)
-        self.assertEqual({item.place for item in saving.items}, {PLACE})
+        self.assertEqual({item.place for item in saving.items}, {replace(PLACE, namespace="web")})
         self.assertEqual((saving.month, saving.unread), (33, ()))
         self.assertEqual(shared.taken, frozenset(alb.arn for alb in albs))
 
@@ -275,9 +275,7 @@ class AwsBalancersTest(CloudTestCase):
         albs[3].tags["ingress.eks.amazonaws.com/stack"] = "group-one"
         calls = [*self.region(albs, albs[:2]), *(call for alb in albs[:2] for call in alb.calls())]
         (saving,) = self.shared(calls)[0].savings
-        self.assertEqual(
-            [(item.name, round(item.dollars, 4)) for item in saving.items], [("web/a", 8.2125), ("web/b", 8.2125)]
-        )
+        self.assertEqual([(item.name, round(item.dollars, 4)) for item in saving.items], [("a", 8.2125), ("b", 8.2125)])
 
     def test_a_load_balancer_with_the_tags_of_both_controllers_counts_once(self) -> None:
         """Somebody wrote the second pair of tags on two: one goes, 0.0225 x 730 = $16.425, $8.2125 for each."""
@@ -585,7 +583,7 @@ class AwsBalancersTest(CloudTestCase):
         calls = [*self.region(albs, albs), *(call for alb in albs for call in alb.calls())]
         shared, _ = self.shared(calls)
         (saving,) = shared.savings
-        self.assertEqual([item.name for item in saving.items], ["web/a", "web/b"])
+        self.assertEqual([item.name for item in saving.items], ["a", "b"])
         self.assertEqual(saving.unread, ("2 load balancers in us-east-1: access denied",))
 
     def test_a_record_that_cannot_be_read_leaves_out_only_itself(self) -> None:
@@ -621,7 +619,7 @@ class AwsBalancersTest(CloudTestCase):
         calls[1] = answer(calls[1].argv, {"TagDescriptions": tags})
         (saving,) = self.shared(calls)[0].savings
         self.assertEqual(saving.unread, ("1 load balancer in us-east-1: its tags can't be read",))
-        self.assertEqual([item.name for item in saving.items], ["web/a", "web/b"])
+        self.assertEqual([item.name for item in saving.items], ["a", "b"])
 
     def test_only_regions_with_a_cluster_are_read(self) -> None:
         """With no cluster nothing is asked for."""

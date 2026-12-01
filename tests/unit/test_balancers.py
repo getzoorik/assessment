@@ -416,13 +416,14 @@ class SavingTest(unittest.TestCase):
             "or none, after the hosts it takes. Then move their DNS names to it.",
         )
         one, two = (f"shared load balancer {number} of its cluster" for number in (1, 2))
+        web = replace(PLACE, namespace="web")
         self.assertEqual(
             [(item.kind, item.name, item.place, item.change) for item in saving.items],
             [
-                (Kind.WORKLOAD, "web/a", PLACE, one),
-                (Kind.WORKLOAD, "web/b", PLACE, one),
-                (Kind.WORKLOAD, "web/c", PLACE, two),
-                (Kind.WORKLOAD, "web/d", PLACE, two),
+                (Kind.WORKLOAD, "a", web, one),
+                (Kind.WORKLOAD, "b", web, one),
+                (Kind.WORKLOAD, "c", web, two),
+                (Kind.WORKLOAD, "d", web, two),
             ],
         )
         self.assertEqual([round(item.dollars, 4) for item in saving.items], [8.2125] * 4)
@@ -432,7 +433,7 @@ class SavingTest(unittest.TestCase):
         """A pair saves 16.425 / 2 = $8.2125 an Ingress, and three 2 x 16.425 / 3 = $10.95."""
         five = [balancer(name, listener(f"{name}.com"), settings=name in "ab") for name in "abcde"]
         (saving,) = counted(*five).savings
-        self.assertEqual([item.name for item in saving.items], ["web/c", "web/d", "web/e", "web/a", "web/b"])
+        self.assertEqual([item.name for item in saving.items], ["c", "d", "e", "a", "b"])
 
     def test_every_load_balancer_of_the_row_is_taken(self) -> None:
         """The one that stays too: another row that counted it as unused would save the one that is left."""
@@ -451,7 +452,7 @@ class SavingTest(unittest.TestCase):
         first = "shared load balancer 1 of its cluster"
         self.assertEqual(
             {(item.name, item.place.cluster, item.change) for item in saving.items},
-            {(one.ingress, one.place.cluster, first) for one in four},
+            {(one.ingress[len("web/") :], one.place.cluster, first) for one in four},
         )
 
     def test_each_region_has_its_quotas_and_prices(self) -> None:
@@ -470,7 +471,7 @@ class SavingTest(unittest.TestCase):
         (saving,) = shared_balancers(regions, ()).savings
         self.assertEqual(
             [(item.name, round(item.dollars, 4)) for item in saving.items],
-            [("web/a", 36.5), ("web/b", 36.5), ("web/c", 24.82), ("web/d", 24.82)],
+            [("a", 36.5), ("b", 36.5), ("c", 24.82), ("d", 24.82)],
         )
         self.assertEqual(saving.month, 123)
 

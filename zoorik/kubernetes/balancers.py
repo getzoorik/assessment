@@ -10,7 +10,7 @@ today's did, and what that adds to its capacity units, at most, is taken off.
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Dict, FrozenSet, Hashable, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -68,7 +68,7 @@ class Balancer:
     """One load balancer, which serves one Ingress."""
 
     arn: str
-    # Its namespace and its name.
+    # Its namespace and its name, such as shop/web.
     ingress: str
     place: Place
     # What decides who reaches all its listeners, and what guards them: those which differ in it can't share one.
@@ -237,7 +237,11 @@ def items_of(members: Sequence[Balancer], number: int, rate: BalancerRate) -> Li
     """Give the Ingresses of one shared load balancer, its saving split evenly between them."""
     dollars = saved(members, rate) * HOURS_PER_MONTH / len(members)
     change = f"shared load balancer {number} of its cluster"
-    return [Item(Kind.WORKLOAD, one.ingress, one.place, change, dollars) for one in members]
+    items = []
+    for one in members:
+        namespace, _, name = one.ingress.partition("/")
+        items.append(Item(Kind.WORKLOAD, name, replace(one.place, namespace=namespace), change, dollars))
+    return items
 
 
 def shared_balancers(regions: Iterable[RegionBalancers], unread: Tuple[str, ...]) -> Shared:
