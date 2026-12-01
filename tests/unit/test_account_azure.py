@@ -234,6 +234,10 @@ class DisksTest(AccountCase):
         self.assertEqual(found.vm, MetricKey(vm_id("vm-one"), SUB, REGION))
         self.assertNotIn(DiskTrait.DATA, found.has)
 
+    def test_an_os_disk_is_one_whatever_its_record_says(self) -> None:
+        """A VM starts from it, so it can't become a type that only data disks have."""
+        self.assertNotIn(DiskTrait.DATA, self.disk(data("vm-one-os", osType=""), vms=[vm()]).has)
+
     def test_a_disk_whose_vm_is_not_known_is_not_measured_and_may_be_cached(self) -> None:
         """Its VM has no record, or its VM's record doesn't list it: it gets no type that asks for its VM."""
         elsewhere = vm_row("vm-one", [attached(3, "data-other", 512)])

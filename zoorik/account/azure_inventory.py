@@ -307,7 +307,7 @@ def traits(record: DiskRecord, place: Optional[Attached], known: Known) -> Froze
     skus = None if place is None else known.sizes(place.vm)
     size = None if place is None or skus is None else skus.vm_sizes.get(place.vm.size.lower())
     found = {
-        DiskTrait.DATA: not record.os_type,
+        DiskTrait.DATA: not record.os_type and (place is None or place.lun != OS_DISK),
         DiskTrait.SECTORS_512: record.sector in (None, SECTOR),
         DiskTrait.NO_IMAGE: not record.image,
         DiskTrait.NO_ADE: not record.ade,
