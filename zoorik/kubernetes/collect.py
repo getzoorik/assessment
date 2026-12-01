@@ -323,8 +323,8 @@ def stays(pod: ApiPod, bound: Sequence[Optional[PersistentVolume]]) -> Optional[
 
 
 def known_slots(machine: Machine, pods: Sequence[Pod]) -> Machine:
-    """Give a machine attach limits of the volumes known on it today, those of its overhead left out."""
-    on_it = (pod for pod in pods if pod.node == machine.name and not pod.overhead)
+    """Give a machine attach limits of the volumes known on it today."""
+    on_it = (pod for pod in pods if pod.node == machine.name)
     known = {volume.name: volume.driver for pod in on_it for volume in pod.volumes}
     taken = Counter(known.values())
     attach = {

@@ -536,14 +536,14 @@ class PodsTest(unittest.TestCase):
         self.assertEqual([machine.attach for machine in state.machines], [{DISK: 1, **FILES}, {DISK: 3, **FILES}])
         self.assertEqual(figures(state, SpareMachines()), [(292, 146)])
 
-    def test_only_the_disks_of_pods_that_move_count_as_known(self) -> None:
-        """A bare pod's unknown claim holds its machine too; a DaemonSet's disk stays, so no other takes its slot."""
+    def test_the_disks_of_bare_and_daemonset_pods_count_as_known(self) -> None:
+        """A bare pod's unknown claim holds its machine too, to its known disk and the one of the DaemonSet's pod."""
         pods = [
             api_pod("debug", claims=("data-0-debug", "data-1-debug"), controller=None, node="node-0"),
             api_pod("agent-0", claims=("data-0-agent-0",), controller=("DaemonSet", "agent"), node="node-0"),
         ]
         state = self.with_disks(pods, "data-0-debug")
-        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 1, **FILES}, {DISK: 3, **FILES}])
+        self.assertEqual([machine.attach for machine in state.machines], [{DISK: 2, **FILES}, {DISK: 3, **FILES}])
         debug = next(pod for pod in state.pods if pod.source.name == "debug")
         self.assertEqual(
             (debug.stays, [volume.name for volume in debug.volumes]), (VOLUME_UNKNOWN, ["pv-data-1-debug"])

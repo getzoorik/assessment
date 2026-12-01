@@ -12,7 +12,7 @@ from zoorik.kubernetes.model import Machine, Pod
 from zoorik.kubernetes.packing import Job, Opener, Packing, companions, largest_share, order, pack
 from zoorik.kubernetes.placement import HOSTNAME, ZONE_LABEL, Board, Daemons, Overhead, Placed
 
-NONE = Overhead({}, frozenset())
+NONE = Overhead({}, frozenset(), {})
 NO_DAEMONS = Daemons({}, (), frozenset())
 ROOM = {"cpu": 4000, "memory": 16 * 2**30, "pods": 110}
 

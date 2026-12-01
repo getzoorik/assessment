@@ -47,7 +47,7 @@ from zoorik.kubernetes.placement import (
     type_label,
 )
 
-NONE = Overhead({}, frozenset())
+NONE = Overhead({}, frozenset(), {})
 NOTHING: AbstractSet[str] = frozenset()
 WEB = LabelSelector({"app": "web"}, ())
 
@@ -568,6 +568,22 @@ class MachineTest(unittest.TestCase):
         overhead = pool_overhead([*daemons, *statics])
         self.assertEqual(dict(overhead.requests), {"cpu": 400, "memory": 320 * MEBIBYTE, "pods": 3})
         self.assertEqual(empty_room(machine("m1"), overhead).free["cpu"], 3600)
+
+    def test_a_pools_overhead_attaches_the_disks_of_each_daemon_set(self) -> None:
+        """The agent's pods have 2 disks and 1, so a machine attaches 2 for it, and 1 for the cache; the share isn't."""
+        agents = [(disk("a-1"), disk("a-2")), (disk("a-3"), PersistentVolume("share", None, None, None, False, ""))]
+        pods = [
+            placed(api_pod(f"agent-{number}", controller=("DaemonSet", "agent")), f"m{number}", volumes=volumes)
+            for number, volumes in enumerate(agents)
+        ]
+        pods.append(placed(api_pod("c-0", controller=("DaemonSet", "cache")), "m0", volumes=(disk("c-1"),)))
+        overhead = pool_overhead(pods)
+        self.assertEqual(overhead.volumes, {AZURE_DISK: 3})
+        target = machine("m1", attach={AZURE_DISK: 4})
+        for names, expected in ((("pv-1",), True), (("pv-1", "pv-2"), False)):
+            with self.subTest(names):
+                pod = placed(api_pod("db-0", 100), "m1", volumes=tuple(disk(name) for name in names))
+                self.assertEqual(fits_machine(pod, target, empty_room(target, overhead)), expected)
 
     def test_a_machine_a_step_makes_runs_every_open_machines_daemon_sets(self) -> None:
         """Those of pool a (100m) and of pool b (200m), and not that of the closed machine of pool b (400m)."""

@@ -343,19 +343,22 @@ def fits_machine(pod: Pod, machine: Machine, room: Room) -> bool:
 
 @dataclass(frozen=True)
 class Overhead:
-    """What every machine of a pool gives its DaemonSets and static pods: resources, pod slots and host ports."""
+    """What every machine of a pool gives its DaemonSets and static pods: resources, pod slots, host ports and disks."""
 
     requests: Resources
     ports: FrozenSet[HostPort]
+    # How many volumes of each CSI driver its DaemonSets' pods attach.
+    volumes: Mapping[str, int]
 
 
 def pool_overhead(pods: Sequence[Pod]) -> Overhead:
     """Work out a pool's machine overhead from its DaemonSet and static pods.
 
     It is the request of every DaemonSet with a pod in the pool (its largest pod's), plus the largest static-pod total
-    on one machine; each pod's request holds its pod slot.
+    on one machine; each pod's request holds its pod slot. It is as many volumes as each DaemonSet's pod attaches too.
     """
     daemons: Dict[Tuple[str, str], Resources] = {}
+    disks: Dict[Tuple[str, str], Mapping[str, int]] = {}
     statics: Dict[str, Resources] = {}
     ports: Set[HostPort] = set()
     for pod in pods:
@@ -364,6 +367,8 @@ def pool_overhead(pods: Sequence[Pod]) -> Overhead:
         else:
             key = (pod.workload.namespace, pod.workload.name)
             daemons[key] = largest(daemons.get(key, {}), pod.request)
+            attached = Counter(volume.driver for volume in pod.volumes if volume.driver is not None)
+            disks[key] = largest(disks.get(key, {}), attached)
         ports.update(host_ports(pod.source))
     total: Resources = {}
     for request in daemons.values():
@@ -371,7 +376,10 @@ def pool_overhead(pods: Sequence[Pod]) -> Overhead:
     static_most: Resources = {}
     for request in statics.values():
         static_most = largest(static_most, request)
-    return Overhead(added(total, static_most), frozenset(ports))
+    volumes: Mapping[str, int] = {}
+    for most in disks.values():
+        volumes = added(volumes, most)
+    return Overhead(added(total, static_most), frozenset(ports), volumes)
 
 
 def overheads(state: ClusterState) -> Dict[str, Overhead]:
@@ -389,7 +397,9 @@ def overheads(state: ClusterState) -> Dict[str, Overhead]:
 def empty_room(machine: Machine, overhead: Overhead) -> Room:
     """Give an empty machine's room: its allocatable, less its pool's overhead."""
     free = {resource: amount - overhead.requests.get(resource, 0) for resource, amount in machine.allocatable.items()}
-    return Room(free, set(overhead.ports))
+    # Each stands for a disk of a DaemonSet's pod, under a name that no volume may have.
+    volumes = {driver: {f"{driver}/{each}" for each in range(count)} for driver, count in overhead.volumes.items()}
+    return Room(free, set(overhead.ports), volumes)
 
 
 # ---------------------------------------------------------------- what keeps a pod on its node

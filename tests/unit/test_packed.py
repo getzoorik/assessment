@@ -176,6 +176,21 @@ class FitAndPinningTest(unittest.TestCase):
         unlimited = state([pool()], [replace(each, attach={AZURE_DISK: UNBOUNDED}) for each in machines], pods)
         self.assertEqual(names(SpareMachines().apply(unlimited)), ["m1"])
 
+    def test_a_daemonsets_disks_take_attach_slots(self) -> None:
+        """Both machines have a db with a disk and the DaemonSet's pod with its own: one needs slots for 3 to hold all.
+
+        With 2 slots a machine both stay, at $292; with 3 one goes: $146.
+        """
+        pods = [
+            placed(api_pod(f"{app}-{number}", controller=(kind, app)), f"m{number}", volumes=(disk(f"{app}-{number}"),))
+            for app, kind in (("db", "StatefulSet"), ("cache", "DaemonSet"))
+            for number in (1, 2)
+        ]
+        for slots, expected in ((2, 292), (3, 146)):
+            with self.subTest(slots):
+                machines = [machine(name, attach={AZURE_DISK: slots}) for name in ("m1", "m2")]
+                self.assertEqual(month(SpareMachines().apply(state([pool()], machines, pods))), expected)
+
     def test_a_driver_only_one_machine_has_keeps_it(self) -> None:
         """m1 (2 cores) has the driver of x's volume, m2 (4 cores) doesn't: x (1 core) and y (3) keep both: 2 x $146.
 

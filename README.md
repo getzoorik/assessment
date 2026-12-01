@@ -256,7 +256,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - A machine with GPUs, a Windows machine and a machine with no list price stay as they are: they keep their pods and take no other.
 - An AKS cluster with System node pools keeps at least one of their machines, which opens first and takes every app. Every other System machine is like any other machine. A pool may reach 0 machines, whatever its autoscaler's minimum.
 
-**Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead. These pods keep their machines in every step:
+**Pods that stay where they are.** DaemonSet and static pods count as each machine's overhead, with the attach slots of their volumes. These pods keep their machines in every step:
 - a pod with a device claim, such as one for a GPU;
 - a pod whose volume is bound to its node;
 - a pod whose volume claim is not bound to a volume the run read, which is every pod with a volume claim where the cluster's volumes can't be read. Its machine takes no more volumes than the run knows on it today, since the slots the unknown one takes can't be known;

@@ -28,7 +28,6 @@ from zoorik.kubernetes.placement import (
     ARCH_LABEL,
     HOSTNAME,
     Placed,
-    Room,
     added,
     allows,
     attach_fits,
@@ -461,7 +460,8 @@ class PartSearch:
     def _misfits(self, offer: Offer) -> FrozenSet[str]:
         """Name the moving pods that an empty new machine of the offer takes in none of its zones."""
         if offer.machine_type not in self._misfit:
-            room = Room(dict(self._rooms[offer.machine_type]), set())
+            machine = self._machine(offer, self._search.zones[0])
+            room = empty_room(machine, self._overheads[machine.pool])
             large = {
                 pod.key
                 for pods in self._sizes
