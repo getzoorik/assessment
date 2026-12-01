@@ -16,8 +16,9 @@ from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubernetes.collect import NO_CONTROLLER
 from zoorik.kubernetes.model import ClusterState, Machine, Pod
 from zoorik.kubernetes.placement import HOSTNAME, Board, node_selected, term_of
-from zoorik.kubernetes.steps import DIRECT, everywhere
+from zoorik.kubernetes.steps import everywhere
 from zoorik.pricing.machines import Capacity
+from zoorik.savings import DIRECT
 
 ROW = "spot"
 ASSUMPTION = "20% of the machines, rounded up, run on spot: the ones where it saves the most"

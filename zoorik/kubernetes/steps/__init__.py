@@ -21,8 +21,6 @@ from zoorik.kubernetes.model import WEEK, ClusterState, LineKey, Machine, Rate, 
 # what it rests on.
 SHARED_ROW = "smaller pods, spare machines and one big pool"
 SHARED_ASSUMPTION = "an app may run in any pool: a selector or a taint that names a pool ties no app to it"
-# What the customer does for a step that needs nothing of them.
-DIRECT = "Direct."
 
 
 class Step(Protocol):
@@ -42,7 +40,7 @@ class Step(Protocol):
 
     @property
     def todo(self) -> str:
-        """Say what the customer does for the step's saving, for the report to show beside it."""
+        """Say how the row is saved, for the report to show beside its figure: DIRECT or INDIRECT."""
 
     def apply(self, state: ClusterState) -> ClusterState:
         """Give the state the step leaves."""

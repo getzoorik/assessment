@@ -334,7 +334,7 @@ Each cluster's saving is worked out in steps. Each step works on what the step b
 - It is done when a pod is created anyway, so nothing restarts for it. A pod that nothing recreates keeps its start-up containers' requests until step 6 has it created again.
 - The report states the assumption beside the figure: a start-up step needs no more reserved than its app's running containers do; its limit stays.
 
-**Step 6, pods that nothing recreates.** A pod with no controller keeps its machine in the steps before, since nothing would recreate it. Here it moves too, once: you create it again, its start-up containers come down (step 5), and the machines are packed, searched and packed again (steps 3 and 4). A pod that something else keeps on its machine, such as a volume bound to its node, stays. The report states the assumption beside the figure: the pods that nothing recreates are created again on other machines.
+**Step 6, pods that nothing recreates.** A pod with no controller keeps its machine in the steps before, since nothing would recreate it. Here it moves too, once: you create it again, its start-up containers come down (step 5), and the machines are packed, searched and packed again (steps 3 and 4). A pod that something else keeps on its machine, such as a volume bound to its node, stays. The report states the assumption beside the figure: you create these pods again once, and they then run on other machines.
 
 **Step 7, fewer copies at quiet times.** Apps with copies to spare and no autoscaler run fewer of them for half of the hours, 12 a day, and today's count for the other half.
 - An app is a Deployment or an Argo Rollout, and its copies are its pods the run read. StatefulSets, DaemonSets and Jobs stay as they are, and so does an app the platform puts back as it was (`addonmanager.kubernetes.io/mode: Reconcile`).
@@ -592,7 +592,7 @@ Every figure in the report is one of these:
 - read from the public price lists;
 - computed from those by the method above.
 
-One big pool, steps 5 to 8 and step 10 also rest on an assumption each, which the report states beside their figures: that an app may run in any pool, that a start-up step needs no more reserved than its app, that the pods nothing recreates are created again, that 2 copies, or a minimum of 2, hold an app for 12 hours a day, and that 20% of the machines run on spot.
+One big pool, steps 5 to 8 and step 10 also rest on an assumption each, which the report states beside their figures: that an app may run in any pool, that a start-up step needs no more reserved than its app, that you create again the pods nothing recreates, that 2 copies, or a minimum of 2, hold an app for 12 hours a day, and that 20% of the machines run on spot.
 
 When a figure can't be known, the report gives the reason instead of a number: a node pool with no list price shows Not priced and why, and a cluster or VM with no estimate is listed under Not in the saving yet, with the reason. Nothing is guessed or filled in.
 

@@ -27,7 +27,8 @@ from zoorik.kubernetes.placement import (
     pod_total,
     requests_of,
 )
-from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW
+from zoorik.savings import DIRECT
 
 HEADROOM = Fraction(11, 10)
 # Today's floors: 0.010 cores, in millicores, and 32 MiB, in bytes.

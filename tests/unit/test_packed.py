@@ -24,10 +24,11 @@ from zoorik.kubernetes.collect import LOCAL_VOLUME, NAMESPACES_BY_LABEL, NO_CONT
 from zoorik.kubernetes.model import UNBOUNDED, ClusterState, Machine, Pod, Rate, StepResult, Workload
 from zoorik.kubernetes.placement import ARCH_LABEL, HOSTNAME, OS_LABEL, ZONE_LABEL
 from zoorik.kubernetes.shares import workload_results
-from zoorik.kubernetes.steps import DIRECT, SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
+from zoorik.kubernetes.steps import SHARED_ASSUMPTION, SHARED_ROW, Pipeline, month
 from zoorik.kubernetes.steps.packed import OneBigPool, SpareMachines
 from zoorik.kubernetes.steps.smaller_pods import SmallerPods
 from zoorik.pricing.machines import Capacity
+from zoorik.savings import DIRECT
 
 A = Workload("Deployment", "shop", "a")
 B = Workload("Deployment", "shop", "b")

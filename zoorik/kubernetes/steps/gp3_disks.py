@@ -7,7 +7,8 @@ a machine that an earlier step removed went with it.
 from dataclasses import replace
 
 from zoorik.kubernetes.model import ClusterState, Machine
-from zoorik.kubernetes.steps import DIRECT, everywhere
+from zoorik.kubernetes.steps import everywhere
+from zoorik.savings import INDIRECT
 
 ROW = "machine disks on gp3"
 
@@ -18,7 +19,7 @@ class Gp3Disks:
     name = "Machine disks on gp3"
     row = ROW
     assumption = ""
-    todo = DIRECT
+    todo = INDIRECT
 
     def apply(self, state: ClusterState) -> ClusterState:
         """Give the state with each machine's own disk at what it costs as gp3."""
