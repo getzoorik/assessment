@@ -111,17 +111,15 @@ class StepTest(unittest.TestCase):
         return win(name, in_pool, rate=Rate(hourly), allocatable=room)
 
     def test_each_pool_is_packed_before_all_of_them_are(self) -> None:
-        """Two machines of 4 cores at $0.32, 233.60, hold 0.5 and 3 cores, two of 8 at $0.64, 467.20, 3 and 3 cores.
+        """Two machines of 4 cores, at $0.32, 233.60, and $0.35, 255.50, are empty; b1 of 8 at $0.64, 467.20, holds 6.
 
-        B1's pod stays. Each pool goes to one machine, with 3.5 and 6 cores: 467 + 934 to 234 + 467. Packed all at once,
-        b1 takes w2's 3 cores beside its own, so b2's 3 stay there: 934.
+        Their pool goes first, and b1 stays: 956.30 to 467.20. Packed all at once, the two small ones take 3 cores each,
+        which cost less for each core, and b1 goes: 489.10.
         """
-        small = [self.sized(f"w{n}", WIN.id, 4, 0.32) for n in (1, 2)]
-        large = [self.sized(f"b{n}", BATCH.id, 8, 0.64) for n in (1, 2)]
-        pods = [app("a", 500, small[0]), app("b", 3000, small[1]), app("d", 3000, large[1])]
-        pods.append(app("c", 3000, large[0], stays="it has no controller"))
-        today = state([WIN, BATCH], [*small, *large], pods)
-        self.assertEqual((month(today), month(packed(today))), (1401, 701))
+        small = [self.sized(f"w{n}", WIN.id, 4, hourly) for n, hourly in ((1, 0.32), (2, 0.35))]
+        large = self.sized("b1", BATCH.id, 8, 0.64)
+        today = state([WIN, BATCH], [*small, large], [app("a", 3000, large), app("b", 3000, large)])
+        self.assertEqual((month(today), month(packed(today))), (956, 467))
 
     def test_a_machine_that_its_pools_packing_removed_may_come_back(self) -> None:
         """B1 and b2 of 4 cores at $0.32, 233.60, hold 0.5 and 3 cores, and w1, of 16 cores at $1.60, 1168, holds 3.
