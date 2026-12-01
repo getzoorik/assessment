@@ -51,8 +51,7 @@ END = "E"
 BTRFS_STATES = ("loaded", "module", "absent")
 INCOMPLETE = "the command's output came back incomplete"
 UNREADABLE = "the command's output was not readable"
-LSBLK_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})")
-HEX = 16
+LSBLK_ESCAPES = re.compile(r"(?:\\x[0-9a-fA-F]{2})+")
 
 # How long one read takes, for the question's estimate.
 RUN_COMMAND_SECONDS = 45
@@ -266,8 +265,10 @@ def add_mount(mounts: Dict[str, int], value: str) -> None:
 
 
 def unescape_lsblk(text: str) -> str:
-    r"""Write lsblk's \xHH escapes, such as \x20 for a space in a mount point, as their characters."""
-    return LSBLK_ESCAPE.sub(lambda match: chr(int(match.group(1), HEX)), text)
+    r"""Write lsblk's \xHH escapes, each a byte, as their characters: \x20 for a space, \xc3\xa9 for an accented e."""
+    return LSBLK_ESCAPES.sub(
+        lambda match: bytes.fromhex(match.group(0).replace("\\x", "")).decode("utf-8", "replace"), text
+    )
 
 
 def kernel_version(kernel: str) -> Optional[Tuple[int, int]]:

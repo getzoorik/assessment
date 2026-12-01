@@ -69,15 +69,16 @@ class ParseTest(unittest.TestCase):
     def test_the_output_gives_the_kernel_btrfs_each_disks_mount_points_and_each_mounts_used_bytes(self) -> None:
         """The escapes lsblk writes are read; a LUN that isn't a number and a used figure that isn't are passed over."""
         lines = ["S", "K 5.15.0-1057-azure", "B loaded", "L 0  /data /data/more ", "L x  /odd "]
-        lines += ["V vol-01  /srv\\x20files ", "D 1073741824 /", "D 2147483648 /srv files", "D n/a /bad", "E"]
+        lines += ["V vol-01  /srv\\x20files ", "V vol-02  /caf\\xc3\\xa9\\x20one ", "D 1073741824 /"]
+        lines += ["D 2147483648 /srv files", "D 3221225472 /caf\u00e9 one", "D n/a /bad", "E"]
         self.assertEqual(
             parse("\r\n".join(lines) + "\r\n"),
             Printed(
                 kernel="5.15.0-1057-azure",
                 btrfs="loaded",
                 luns={0: ("/data", "/data/more")},
-                volumes={"vol-01": ("/srv files",)},
-                mounts={"/": GIB, "/srv files": 2 * GIB},
+                volumes={"vol-01": ("/srv files",), "vol-02": ("/caf\u00e9 one",)},
+                mounts={"/": GIB, "/srv files": 2 * GIB, "/caf\u00e9 one": 3 * GIB},
             ),
         )
 
