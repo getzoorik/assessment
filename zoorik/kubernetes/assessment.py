@@ -362,7 +362,7 @@ def discovery_lines(key: str, found: Found) -> List[str]:
 def read_line(cluster: ClusterId, read: ClusterRead) -> str:
     """Say what was read of a cluster, and why its usage wasn't read, when it wasn't."""
     snapshot = read.snapshot
-    nodes, pods = count(len(snapshot.nodes), "node"), count(len(snapshot.pods), "pod")
+    nodes, pods = count(len(snapshot.nodes) - len(snapshot.passing), "node"), count(len(snapshot.pods), "pod")
     reason = snapshot.usage.reason
     usage = "" if reason is None else f" (usage not read: {reason})"
     return f"Cluster {cluster.name} ({cluster.region}): {nodes}, {pods}{usage}"

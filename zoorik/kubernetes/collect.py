@@ -268,7 +268,7 @@ def machines_and_pools(cluster: ClusterId, read: ClusterRead) -> Tuple[Tuple[Mac
     memberships = Memberships(cluster.cloud, read)
     lines: Dict[Tuple[str, Optional[str], Optional[Capacity]], List[Tuple[Node, Membership]]] = {}
     for node in read.snapshot.nodes:
-        if not not_machine(cluster, node):
+        if not not_machine(cluster, node) and node.name not in read.snapshot.passing:
             membership = memberships.of(node)
             key = (membership.pool, node.labels.get(TYPE_LABEL), membership.capacity)
             lines.setdefault(key, []).append((node, membership))

@@ -18,7 +18,7 @@ from zoorik.report.names import Names
 from zoorik.report.part_one import page_one, saved_section
 from zoorik.report.part_two import items_section, manual_section
 from zoorik.report.parts import Parts
-from zoorik.report.summary import disclosure
+from zoorik.report.summary import disclosure, missed, of_all
 
 TITLE = "Cloud cost assessment"
 
@@ -39,7 +39,9 @@ def report(kubernetes: KubernetesResult, disks: DisksResult, parts: Parts, run: 
     """Write the report of both parts as one PDF, the names in it as names gives them."""
     date = f"{run.started.day} {run.started:%B %Y}"
     read = [" and ".join(run.clouds)]
-    if kubernetes.clusters:
+    if missed(kubernetes):
+        read.append(f"{of_all(len(kubernetes.clusters), kubernetes)} read")
+    elif kubernetes.clusters:
         read.append(count(len(kubernetes.clusters), "cluster"))
     if disks.vms:
         read.append(count(len(disks.vms), "VM"))

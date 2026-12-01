@@ -709,8 +709,19 @@ def invoke_logs(text: str) -> str:
     return f"@@begin\n{encoded}@@end\n"
 
 
-def invoke_answer(window: SampleWindow, cluster: AksCluster, value: Json) -> Call:
-    """Make command invoke's answer for the read of cluster over window."""
+# The id of the command that reads a cluster, and what az says of it, as it doesn't wait for it.
+COMMAND = "0a1b2c"
+COMMAND_STARTED = f"command id: {COMMAND}, started at: None, status: Running\nPlease use command to get the result\n"
+# What Azure says of a command whose pod no machine has room for.
+NO_ROOM_YET = {
+    "provisioningState": "Failed",
+    "reason": "Unschedulable - 0/2 nodes are available: 1 Insufficient memory, 1 node(s) had untolerated taint(s). "
+    "no new claims to deallocate, preemption: 0/2 nodes are available: 2 Preemption is not helpful for scheduling.",
+}
+
+
+def invoke_answer(window: SampleWindow, cluster: AksCluster) -> Call:
+    """Make az's answer when command invoke starts the read of cluster over window."""
     argv = [
         "az",
         "aks",
@@ -723,35 +734,38 @@ def invoke_answer(window: SampleWindow, cluster: AksCluster, value: Json) -> Cal
         cluster.name,
         "--command",
         script(window),
+        "--no-wait",
         *AZURE.output,
     ]
-    return call(argv, json.dumps(value))
+    return call(argv, COMMAND_STARTED)
 
 
-def invoke_call(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> Call:
-    """Make command invoke's answer for a read that ended while az waited for it: it succeeded, with its logs."""
-    ended = {"id": "run-one", "provisioningState": "Succeeded", "exitCode": 0, "logs": logs, "reason": None}
-    return invoke_answer(window, cluster, ended)
+def result_calls(cluster: AksCluster, results: Sequence[Json]) -> List[Call]:
+    """Make the answers of the reads of cluster's command's result, one after another."""
+    url = (
+        f"/subscriptions/{cluster.subscription}/resourceGroups/{cluster.resource_group}/providers/"
+        f"Microsoft.ContainerService/managedClusters/{cluster.name}/commandResults/{COMMAND}?api-version=2025-07-01"
+    )
+    return [
+        az_call(["rest", "--method", "get", "--url", url], {"id": COMMAND, "properties": result}) for result in results
+    ]
+
+
+def invoke_calls(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> List[Call]:
+    """Make command invoke's answers for a read that has succeeded when its result is first read."""
+    return [invoke_answer(window, cluster), *result_calls(cluster, [succeeded(logs)])]
 
 
 def long_invoke_calls(window: SampleWindow, logs: str, cluster: AksCluster = AKS) -> List[Call]:
-    """Make the answers for a read that takes longer than az waits for it: it runs, twice, then it has succeeded."""
-    running = {"id": "run-one", "provisioningState": "Running", "exitCode": None, "logs": None, "reason": None}
-    url = (
-        f"/subscriptions/{cluster.subscription}/resourceGroups/{cluster.resource_group}/providers/"
-        f"Microsoft.ContainerService/managedClusters/{cluster.name}/commandResults/run-one?api-version=2025-07-01"
-    )
-    results = (
-        {"provisioningState": "Running", "startedAt": "2026-01-05T09:30:00Z"},
-        {"provisioningState": "Succeeded", "startedAt": "2026-01-05T09:30:00Z", "exitCode": 0, "logs": logs},
-    )
-    return [
-        invoke_answer(window, cluster, running),
-        *(
-            az_call(["rest", "--method", "get", "--url", url], {"id": "run-one", "properties": result})
-            for result in results
-        ),
-    ]
+    """Make the answers for a read whose pod has no room at first: then it runs, twice, and then it has succeeded."""
+    running = {"provisioningState": "Running", "startedAt": "2026-01-05T09:30:00Z"}
+    results = (NO_ROOM_YET, running, running, succeeded(logs))
+    return [invoke_answer(window, cluster), *result_calls(cluster, results)]
+
+
+def succeeded(logs: str) -> Json:
+    """Make the result of a command that printed logs."""
+    return {"provisioningState": "Succeeded", "startedAt": "2026-01-05T09:30:00Z", "exitCode": 0, "logs": logs}
 
 
 # ---------------------------------------------------------------- a cluster sized like a large one

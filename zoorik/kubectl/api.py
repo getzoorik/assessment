@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable, List, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
+from typing import Callable, FrozenSet, List, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
 from zoorik.cloud.fields import Record
 from zoorik.errors import AssessmentError
@@ -108,6 +108,8 @@ class Snapshot:
     read_at: datetime
     schedules: Schedules
     namespaces: Namespaces
+    # The nodes that came only to make room for the pod that read the cluster, and go with it: they are in no figure.
+    passing: FrozenSet[str] = frozenset()
 
 
 class KubeApi(Protocol):

@@ -614,9 +614,9 @@ def azure_scenario(name: str, calls: Sequence[Call], fetches: Sequence[Fetch] = 
 def invoked(scenario: str, name: str, access: Mapping[str, object], sku: str, **changes: object) -> KubernetesScenario:
     """Make a scenario whose one cluster of a SKU, with access settings that need command invoke, is read through it.
 
-    It is on the Standard tier, and its record has changes. The read takes longer than az waits for it, as it does over
-    the default window. The cluster's nodes run 1.30.4 but show the allocatable memory of AKS's reservation before 1.29,
-    so step 4 goes by what they show. Resource Graph has node-one's disk and not node-two's.
+    It is on the Standard tier, and its record has changes. The read's pod has no room at first. The cluster's nodes run
+    1.30.4 but show the allocatable memory of AKS's reservation before 1.29, so step 4 goes by what they show. Resource
+    Graph has node-one's disk and not node-two's.
     """
     logs = invoke_logs(invoke_text(Cluster(small_objects(), SAMPLES[:1])))
     calls = [

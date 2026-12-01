@@ -7,15 +7,17 @@ import os
 import tempfile
 import unittest
 from datetime import datetime
-from typing import Dict, List, Mapping, Optional, Sequence
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence
 
 from tests.replay.clusters import (
     AKS,
+    COMMAND,
     CONTROLLER,
     FORBIDDEN,
     METRICS_MISSING,
     METRICS_NOT_YET,
     METRICS_UNAVAILABLE,
+    NO_ROOM_YET,
     NOW,
     SAMPLES,
     SMALL,
@@ -25,25 +27,31 @@ from tests.replay.clusters import (
     autoscaler,
     container,
     direct_calls,
-    invoke_call,
+    invoke_answer,
+    invoke_calls,
     invoke_logs,
     invoke_text,
     kept_autoscaler,
     kept_snapshot,
     large_cluster,
+    node,
     owner,
     pod,
+    result_calls,
     status,
+    succeeded,
     top,
     without,
     writer,
 )
+from tests.replay.fake_cloud import VirtualClock
 from tests.replay.invoke_script import missing_tools, run_script
+from tests.replay.scenarios import FACTS
 from tests.unit.clis import CloudTestCase, WatchingRunner
-from zoorik.cloud.azure import AzureCli
+from zoorik.cloud.azure import COMMAND_START_TIMEOUT, AzureCli
 from zoorik.cloud.cli import REASON_LENGTH
 from zoorik.cloud.started import StartedCommands
-from zoorik.errors import ClusterUnreadable, UnexpectedResponse
+from zoorik.errors import ClusterUnreadable, CommandTimedOut, UnexpectedResponse
 from zoorik.kubectl.api import Scaling, Snapshot
 from zoorik.kubectl.direct import DOCS, DirectKubeApi, Kubeconfig
 from zoorik.kubectl.invoke import (
@@ -109,11 +117,12 @@ class InvokeTestCase(CloudTestCase):
 
     def invoke(self, logs: str, window: SampleWindow = DEFAULT_WINDOW) -> Snapshot:
         """Read the cluster whose command invoke gives logs; the runner that answered stays in self.runner."""
-        host, self.runner = self.host([invoke_call(window, logs)])
+        host, self.runner = self.host(invoke_calls(window, logs))
         return InvokeKubeApi(AzureCli(host, StartedCommands()), AKS).read(window)
 
     def direct(self, cluster: Cluster, window: SampleWindow) -> Snapshot:
-        """Read cluster with kubectl directly, for the answer the invoke read should match."""
+        """Read cluster with kubectl directly at the run's start, for the answer the invoke read should match."""
+        self.clock = VirtualClock(FACTS.started)
         host, _ = self.host(direct_calls(cluster))
         return DirectKubeApi(host, Kubeconfig(os.path.join(self.temp_root, "kube", "one.yaml"), False)).read(window)
 
@@ -134,7 +143,7 @@ class InvokeReadTest(InvokeTestCase):
             with self.subTest(minutes=minutes):
                 window = SampleWindow(minutes)
                 self.assertEqual(self.invoke(logs, window), expected(SMALL))
-                self.assertEqual(len(self.runner.runs), 1)
+                self.assertEqual([argv[1] for argv in self.runner.argvs], ["aks", "rest"])
                 self.assertIn(f'[ "$i" -ge {window.samples} ] && break', script(window))
 
     def test_the_timeout_is_the_window_the_samples_requests_and_the_reads(self) -> None:
@@ -143,17 +152,21 @@ class InvokeReadTest(InvokeTestCase):
         The default window's 5 minutes give 300 + 11 x 60 + 600 s, 3 minutes 180 + 7 x 60 + 600, and none 60 + 600.
         """
         self.assertEqual(INVOKE_READ_SECONDS, 600)
-        logs = invoke_logs(invoke_text(SMALL))
-        for minutes, timeout in ((15, 3360.0), (DEFAULT_SAMPLE_MINUTES, 1560.0), (3, 1200.0), (0, 660.0)):
+        for minutes, timeout in ((15, 3360), (DEFAULT_SAMPLE_MINUTES, 1560), (3, 1200), (0, 660)):
             with self.subTest(minutes=minutes):
-                self.invoke(logs, SampleWindow(minutes))
-                self.assertEqual(self.runner.runs[0][1], timeout)
+                window, begun = SampleWindow(minutes), self.clock.monotonic()
+                running = result_calls(AKS, [{"provisioningState": "Running"}] * (timeout // 10))
+                host, runner = self.host([invoke_answer(window, AKS), *running])
+                with self.assertRaises(CommandTimedOut):
+                    InvokeKubeApi(AzureCli(host, StartedCommands()), AKS).read(window)
+                self.assertEqual(self.clock.monotonic() - begun, timeout)
+                self.assertEqual(runner.runs[0][1], COMMAND_START_TIMEOUT)
 
     def test_an_answer_over_512_kb_is_named_and_not_read_again(self) -> None:
         """Logs with no end mark, as Azure keeps at most 512 KB of them, are named, and nothing is read again."""
         logs = invoke_logs(invoke_text(SMALL))
         self.assertEqual(self.unreadable(logs[: logs.index("@@end")]), TOO_LARGE)
-        self.assertEqual(len(self.runner.runs), 1)
+        self.assertEqual([argv[1] for argv in self.runner.argvs], ["aks", "rest"])
         self.assertEqual(TOO_LARGE, "its inventory is larger than command invoke can return (512 KB)")
 
     def test_a_kind_that_fails_makes_the_cluster_unreadable(self) -> None:
@@ -256,6 +269,68 @@ class InvokeReadTest(InvokeTestCase):
         )
         self.assertEqual(len(read.usage.peaks), 6000)
         self.assertEqual(len(large.samples), DEFAULT_WINDOW.samples)
+
+
+class PassingTest(InvokeTestCase):
+    """Which node came to make room for the command's pod alone, and goes with it.
+
+    The result is read every 10 seconds, and the pod has no room in the first two reads: it waited for 20 seconds, or
+    up to 10 more. It starts at 09:30:00, so a node made from 09:29:30 on came while it waited.
+    """
+
+    def passing(
+        self, made: str, *others: Json, waits: int = 2, command: str = COMMAND, on: str = "node-new"
+    ) -> FrozenSet[str]:
+        """Read a cluster with a node made then, and give the nodes it leaves out: the command's pod is on one node."""
+        new = node("node-new", "westeurope-1")
+        new["metadata"]["creationTimestamp"] = made
+        own = pod(INVOKE_NAMESPACE, f"command-{command}", on, [container("command")], started="2026-01-05T09:30:00Z")
+        objects = {
+            **SMALL.objects,
+            "nodes": [*SMALL.objects["nodes"], new],
+            "pods": [*SMALL.objects["pods"], *others, own],
+        }
+        text = invoke_text(Cluster(objects, SMALL.samples))
+        results = [*[NO_ROOM_YET] * waits, succeeded(invoke_logs(text))]
+        host, _ = self.host([invoke_answer(DEFAULT_WINDOW, AKS), *result_calls(AKS, results)])
+        read = InvokeKubeApi(AzureCli(host, StartedCommands()), AKS).read(DEFAULT_WINDOW)
+        self.assertEqual(len(read.nodes), 3)
+        return read.passing
+
+    def test_the_node_that_came_while_the_pod_waited_goes_with_it(self) -> None:
+        """Every node has the DaemonSets' pods and its own static ones, so they keep none."""
+        agent = pod("kube-system", "agent-new", "node-new", [container("agent")], owners=[owner("DaemonSet", "agent")])
+        proxy = pod("kube-system", "proxy-new", "node-new", [container("proxy")], owners=[owner("Node", "node-new")])
+        self.assertEqual(self.passing("2026-01-05T09:29:30Z", agent, proxy), {"node-new"})
+
+    def test_the_pod_of_another_command_changes_nothing(self) -> None:
+        """Azure keeps a command's pod for a while: here one that ran before, on a node that was there."""
+        before = pod(INVOKE_NAMESPACE, "command-9f8e7d", "node-one", [container("command")])
+        self.assertEqual(self.passing("2026-01-05T09:29:30Z", before), {"node-new"})
+
+    def test_a_node_that_was_there_before_the_pod_waited_stays(self) -> None:
+        """It was made a second before the wait could have begun."""
+        self.assertEqual(self.passing("2026-01-05T09:29:29Z"), frozenset())
+
+    def test_a_node_with_another_app_stays(self) -> None:
+        """An app of the customer's took the room too, with a controller or without, or another command's pod did."""
+        apps = (
+            pod("shop", "cart-new", "node-new", [container("app")], owners=[owner("ReplicaSet", "cart")]),
+            pod("shop", "shell", "node-new", [container("app")]),
+            pod(INVOKE_NAMESPACE, "command-9f8e7d", "node-new", [container("command")]),
+        )
+        for app in apps:
+            with self.subTest(app["metadata"]["name"]):
+                self.assertEqual(self.passing("2026-01-05T09:29:30Z", app), frozenset())
+
+    def test_where_the_pod_had_room_at_once_every_node_stays(self) -> None:
+        """A node that came in the same seconds came for something else."""
+        self.assertEqual(self.passing("2026-01-05T09:30:00Z", waits=0), frozenset())
+
+    def test_a_node_the_pod_is_not_on_stays(self) -> None:
+        """The pod got its room on a node of before, or the pod there is another command's."""
+        self.assertEqual(self.passing("2026-01-05T09:29:30Z", on="node-one"), frozenset())
+        self.assertEqual(self.passing("2026-01-05T09:29:30Z", command="9f8e7d"), frozenset())
 
 
 @unittest.skipIf(missing_tools(), "the command-invoke script runs on POSIX with sh, jq, awk, sort and base64")

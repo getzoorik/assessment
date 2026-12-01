@@ -585,6 +585,16 @@ class PodsTest(unittest.TestCase):
             (collected.state.pods[0].os, collected.state.pods[0].archs, collected.not_machines), ("linux", {"amd64"}, 1)
         )
 
+    def test_a_node_that_came_for_the_read_alone_is_no_machine(self) -> None:
+        """It is in no figure, nor among the nodes that are no machines; its DaemonSet's pod holds no machine's room."""
+        pool_label = {"kubernetes.azure.com/agentpool": "apps"}
+        nodes = [node("aks-apps-0", pool_label), node("aks-apps-1", pool_label)]
+        pods = [api_pod(f"on-{each.name}", controller=("DaemonSet", "logs"), node=each.name) for each in nodes]
+        collected = collect(AKS_CLUSTER, aks_read(nodes, pods, passing=frozenset({"aks-apps-1"})))
+        self.assertEqual([machine.name for machine in collected.state.machines], ["aks-apps-0"])
+        self.assertEqual([pod.source.name for pod in collected.state.pods], ["on-aks-apps-0"])
+        self.assertEqual(collected.not_machines, 0)
+
     def test_a_pods_platform_is_its_machines(self) -> None:
         """Its OS, its architecture and, on Windows, its build of it."""
         pool_label = {"kubernetes.azure.com/agentpool": "apps"}

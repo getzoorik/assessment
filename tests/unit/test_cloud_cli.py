@@ -96,6 +96,15 @@ class CallTest(CloudTestCase):
         with self.assertRaisesRegex(CommandFailed, r"^not found$"):
             cli.run(["az", "aks", "get-credentials", "--name", "one"])
 
+    def test_text_gives_the_answer_as_it_is_and_fails_like_read(self) -> None:
+        """A call that answers with no JSON gives what it printed, and its failure is named as a read's is."""
+        argv = az("aks", "command", "invoke")
+        host, _ = self.host([call(argv, "command id: 1f\n"), failing(argv, "ERROR: (ResourceNotFound) gone")])
+        cli = CloudCli(AZURE, host)
+        self.assertEqual(cli.text(["az", "aks", "command", "invoke"], 60.0), "command id: 1f\n")
+        with self.assertRaisesRegex(CommandFailed, r"^not found$"):
+            cli.text(["az", "aks", "command", "invoke"], 60.0)
+
     def test_read_unless_gives_none_for_its_reason_only(self) -> None:
         """read_unless gives None when the call fails with the reason given, and raises any other failure."""
         argv = aws("ssm", "get-command-invocation", "--region", "eu-west-1")

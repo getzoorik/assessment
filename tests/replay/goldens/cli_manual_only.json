@@ -22,11 +22,11 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 1,
-   "sha256": "aef093bb2b4c59d4d76c1e09835df4dcf0617547e297523b40a74bddc55ed2c2",
+   "sha256": "98cfe61b4b14ef748cb189acc04f7fe86b6eb6a1cda08b59177e5da90fca69a0",
    "text": [
     [
      "Cloud cost assessment",
-     "Azure · 5 January 2026",
+     "Azure · 0 of 1 cluster read · 5 January 2026",
      "You",
      "can",
      "save",

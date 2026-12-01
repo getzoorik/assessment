@@ -25,11 +25,11 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 3,
-   "sha256": "2d84485b6abdeeca5e7e5f2b711d8dce2f51ea494e8e3371969aabfc559143cd",
+   "sha256": "d212bdd0d5223d94950f01468e5aeec4ab0e1ea96d47b60e12a2c7be4f8cc035",
    "text": [
     [
      "Cloud cost assessment",
-     "Azure · 1 cluster · 5 January 2026",
+     "Azure · 1 of 2 clusters read · 5 January 2026",
      "Coral",
      "saves",
      "you",
@@ -79,7 +79,9 @@
      "machines",
      "of",
      "1",
-     "cluster",
+     "of",
+     "2",
+     "clusters",
      "($830),",
      "each",
      "cost",
