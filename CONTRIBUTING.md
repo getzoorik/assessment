@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. This repo holds the `zoorik` Python package. Its one command, `zoorik assess`, reads the AKS and EKS clusters and the VM data disks of every Azure and AWS account the `az` and `aws` CLIs are signed in to, estimates a saving and writes one PDF report. The [README](README.md) says exactly what it reads, changes and writes. Read it first: it is our promise to the people who run it.
+Thanks for helping. This repo holds the `zoorik` Python package. Its one command, `zoorik assess`, reads the AKS and EKS clusters, VMs, disks, load balancers and other resources of every Azure and AWS account the `az` and `aws` CLIs are signed in to, estimates a saving and writes one PDF report. The [README](README.md) says exactly what it reads, changes and writes. Read it first: it is our promise to the people who run it.
 
 ## Before you start
 
@@ -52,8 +52,9 @@ zoorik/
                    HttpClient protocol), clock.py, prompt.py, workers.py, memo.py, env.py (the environment's facts)
                    and runtime.py
   cloud/           az and aws: cli.py (one CLI call, its JSON, the retry when throttled, the reasons), azure.py,
-                   aws.py, keys.py (each cloud's key and names), fields.py, premium_v2.py (where Azure takes Premium
-                   SSD v2), shell.py (which Cloud Shell) and started.py (what the run started in the cloud)
+                   aws.py, keys.py (each cloud's key and names), fields.py, gpus.py (a machine type's GPUs),
+                   premium_v2.py (where Azure takes Premium SSD v2), shell.py (which Cloud Shell) and started.py (what
+                   the run started in the cloud)
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
@@ -204,7 +205,7 @@ By sending a pull request, you agree that your contribution is licensed under Ap
 Maintainers publish the `zoorik` package to PyPI, and its launcher to npm:
 
 1. Bump `__version__` in `zoorik/__init__.py`, and `version` in `npm/package.json` to the same number, in a pull request.
-2. Once it is merged, publish a GitHub release whose tag is `v` plus that version, such as `v2.0.1`.
+2. Once it is merged, publish a GitHub release whose tag is `v` plus that version, such as `v2.1.0`.
 3. The release workflow checks that the tag matches both versions, builds the package with `build` 1.6.1, installs the wheel, and runs `zoorik --version` and `zoorik assess --help`. It publishes to PyPI after a maintainer approves the `pypi` environment, then the same version to npm. PyPI trusts this workflow directly (trusted publishing), so no PyPI token is stored anywhere.
 
 The npm launcher installs exactly its own version from PyPI, so each npm release runs the PyPI release of the same number.

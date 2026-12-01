@@ -1,6 +1,6 @@
 {
   "name": "zoorik",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Zoorik's free cloud cost assessment: npx zoorik assess",
   "keywords": ["kubernetes", "aks", "eks", "azure", "aws", "ebs", "block storage", "cloud cost", "assessment"],
   "homepage": "https://zoorik.com/assessment",
