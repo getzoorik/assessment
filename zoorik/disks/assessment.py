@@ -16,7 +16,6 @@ from zoorik.console import ConsolePart, Progress
 from zoorik.disks.aws_inventory import AwsInventory
 from zoorik.disks.azure_inventory import AzureInventory
 from zoorik.disks.guest import GuestReader, RunCommandReader, SsmReader, kernel_version
-from zoorik.disks.metrics import METRIC_DAYS, AzureMetrics, DiskMetrics, EbsMetrics, metric_window
 from zoorik.disks.model import (
     Activity,
     AzureLimits,
@@ -25,11 +24,9 @@ from zoorik.disks.model import (
     DisksResult,
     EbsLimits,
     Guest,
-    Hourly,
     Inside,
     Inventory,
     Limits,
-    Load,
     NotAssessed,
     Price,
     Saving,
@@ -37,23 +34,25 @@ from zoorik.disks.model import (
     Vm,
     VmResult,
 )
-from zoorik.disks.pools import (
+from zoorik.disks.pools import MIN_VM_SLOTS, Demand, NotEstimated, Overloaded, Pool, aws_pool, azure_pool
+from zoorik.errors import AssessmentError, NotMeasured, PriceNotFound
+from zoorik.format import GIB, cents, count, half_up, usd
+from zoorik.metrics.aws import AwsUse
+from zoorik.metrics.azure import AzureUse
+from zoorik.metrics.model import (
     MEGABYTE,
-    MIN_VM_SLOTS,
-    Demand,
-    NotEstimated,
-    Overloaded,
-    Pool,
-    aws_pool,
-    azure_pool,
+    METRIC_DAYS,
+    Hourly,
+    Load,
+    MetricKey,
+    UseMetrics,
+    metric_window,
     peak_of,
 )
-from zoorik.errors import AssessmentError, PriceNotFound
-from zoorik.format import GIB, cents, count, half_up, usd
 from zoorik.pricing.disks import DiskPrices
 from zoorik.system.clock import Clock
 from zoorik.system.prompt import Prompt
-from zoorik.system.workers import parallel
+from zoorik.system.workers import parallel, spread
 
 KERNEL_FLOOR = (5, 14)
 BTRFS_READY = ("loaded", "module")
@@ -92,19 +91,28 @@ class DiskCloud:
     key: str
     inventory: VmInventory
     guest: GuestReader
-    metrics: DiskMetrics
+    metrics: UseMetrics
     prices: DiskPrices
 
 
 def azure_disks(cli: AzureCli, scope: AzureScope, prices: DiskPrices) -> DiskCloud:
     """Read the VMs of scope's subscriptions through cli, and price their disks with prices."""
     names = {sub.id: sub.name for sub in scope.subscriptions}
-    return DiskCloud(AZURE, AzureInventory(cli, scope), RunCommandReader(cli, names), AzureMetrics(cli), prices)
+    return DiskCloud(AZURE, AzureInventory(cli, scope), RunCommandReader(cli, names), AzureUse(cli, scope), prices)
 
 
 def aws_disks(cli: AwsCli, scope: AwsScope, prices: DiskPrices, clock: Clock) -> DiskCloud:
     """Read the instances of scope's regions through cli, waiting on clock, and price their volumes with prices."""
-    return DiskCloud(AWS, AwsInventory(cli, scope), SsmReader(cli, clock), EbsMetrics(cli), prices)
+    return DiskCloud(AWS, AwsInventory(cli, scope), SsmReader(cli, clock), AwsUse(cli), prices)
+
+
+@dataclass(frozen=True)
+class Asked:
+    """A disk whose activity a pool needs, and the VM and LUN it is measured at."""
+
+    disk: Disk
+    vm: MetricKey
+    lun: int
 
 
 @dataclass(frozen=True)
@@ -261,14 +269,15 @@ class DisksAssessment:
         self, vms: Sequence[Vm], inside: Mapping[str, Inside], prices: Mapping[str, Price]
     ) -> Dict[str, Activity]:
         """Read 14 days of metrics for each disk a pool could take, once each, a few at a time."""
-        disks = list({disk.id: disk for vm in vms for disk in measured_disks(vm, inside.get(vm.id), prices)}.values())
+        disks = {each.disk.id: each for vm in vms for each in measured_disks(vm, inside.get(vm.id), prices)}
+        asked = spread(list(disks.values()))
         window = metric_window(self._clock)
 
-        def hourly(disk: Disk) -> Hourly:
-            return self._clouds[disk.cloud].metrics.hourly(disk, window)
+        def hourly(one: Asked) -> Hourly:
+            return self._clouds[one.disk.cloud].metrics.disk(one.disk.id, one.vm, one.lun, window)
 
-        results = parallel(hourly, disks, self._console.progress("disk metrics"))
-        return {disk.id: activity_of(result) for disk, result in zip(disks, results)}
+        results = parallel(hourly, asked, self._console.progress("disk metrics"))
+        return {one.disk.id: activity_of(result) for one, result in zip(asked, results)}
 
 
 def inventory_lines(key: str, inventory: Inventory) -> List[str]:
@@ -308,6 +317,8 @@ def inside_of(result: Union[Guest, AssessmentError]) -> Inside:
 
 def activity_of(result: Union[Hourly, AssessmentError]) -> Activity:
     """Give a disk's metrics, or why it has none."""
+    if isinstance(result, NotMeasured):
+        return Activity(None, str(result))
     if isinstance(result, AssessmentError):
         return Activity(None, f"metrics not readable: {result}")
     if not result:
@@ -396,16 +407,17 @@ def under(vm: Vm, mounts: Mounts) -> List[DataDisk]:
     return [data for data in vm.data if data.lun in luns]
 
 
-def measured_disks(vm: Vm, inside: Optional[Inside], prices: Mapping[str, Price]) -> List[Disk]:
+def measured_disks(vm: Vm, inside: Optional[Inside], prices: Mapping[str, Price]) -> List[Asked]:
     """Give the disks whose activity a pool on the VM needs: those of the groups only their metrics can keep back."""
     if inside is None or inside.guest is None:
         return []
-    disks: List[Disk] = []
+    key = MetricKey(vm.id, vm.account, vm.region)
+    asked: List[Asked] = []
     for group in poolable(vm, inside.guest):
         priced = priced_disks(vm, inside.guest, group, prices)
         if not isinstance(priced, str):
-            disks += [disk for _, disk, _ in priced]
-    return disks
+            asked += [Asked(disk, key, lun) for lun, disk, _ in priced]
+    return asked
 
 
 def used_space(guest: Guest, mounts: Mounts) -> float:

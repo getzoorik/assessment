@@ -3,7 +3,7 @@
 import unittest
 from typing import Callable, List, Tuple
 
-from zoorik.cloud.fields import Listed, Record, listed, parse_json, records_of, texts_of
+from zoorik.cloud.fields import Listed, Record, listed, numbers_of, parse_json, records_of, texts_of
 from zoorik.errors import AccessDenied, UnexpectedResponse
 
 ANSWER = {
@@ -47,7 +47,10 @@ class ParseTest(unittest.TestCase):
             records_of([{"name": "a"}, "b"], "az aks list")
         with self.assertRaisesRegex(UnexpectedResponse, r"regions is not a list of texts$"):
             texts_of(["eu-west-1", 2], "regions")
+        with self.assertRaisesRegex(UnexpectedResponse, r"values is not a list of numbers$"):
+            numbers_of([1, True], "values")
         self.assertEqual(texts_of(["eu-west-1"], "regions"), ["eu-west-1"])
+        self.assertEqual(numbers_of([1, 0.5], "values"), [1.0, 0.5])
 
 
 class ListedTest(unittest.TestCase):
@@ -80,6 +83,31 @@ class ListedTest(unittest.TestCase):
 
         with self.assertRaisesRegex(AccessDenied, r"^access denied: az aks list\[0\]$"):
             listed(records_of([{}], "az aks list"), denied)
+
+
+class TableTest(unittest.TestCase):
+    """Record.table."""
+
+    def test_each_row_is_read_by_its_columns_names(self) -> None:
+        """The columns say what each value of a row is, in their order; a short row lacks the columns it ends before."""
+        table = {"columns": [{"name": "cost"}, {"name": "meter"}], "rows": [[1.5, "m-one"], [2, None], [3.0]]}
+        first, second, short = Record(table, "answer").table("columns", "rows")
+        self.assertEqual((first.number("cost"), first.text("meter")), (1.5, "m-one"))
+        self.assertEqual((second.number("cost"), second.optional_text("meter")), (2.0, None))
+        with self.assertRaisesRegex(UnexpectedResponse, r"^unexpected answer: answer\.rows\[2\]\.meter is missing$"):
+            short.text("meter")
+
+    def test_a_table_of_another_shape_is_unexpected(self) -> None:
+        """Its columns, its rows or one of them aren't what the API documents."""
+        columns = [{"name": "cost"}]
+        for table, message in (
+            ({"rows": []}, r"answer\.columns is missing$"),
+            ({"columns": [{}], "rows": []}, r"answer\.columns\[0\]\.name is missing$"),
+            ({"columns": columns}, r"answer\.rows is not a list$"),
+            ({"columns": columns, "rows": [[1.0], {"cost": 1.0}]}, r"answer\.rows\[1\] is not a list$"),
+        ):
+            with self.assertRaisesRegex(UnexpectedResponse, message):
+                Record(table, "answer").table("columns", "rows")
 
 
 class RecordTest(unittest.TestCase):
@@ -140,6 +168,24 @@ class RecordTest(unittest.TestCase):
         for read, message in cases:
             with self.assertRaisesRegex(UnexpectedResponse, message):
                 read()
+
+    def test_a_number_that_is_no_number_or_past_64_bits_is_unexpected(self) -> None:
+        """JSON may hold either, and no API gives one: a figure worked out of it would be none."""
+        whole, number = r"answer\.count is not a whole number$", r"answer\.count is not a number$"
+        for written in ("NaN", "Infinity", "-Infinity", "1e400", "9223372036854775809", "-" + "9" * 400, "9" * 400):
+            record = Record(parse_json(f'{{"count": {written}, "counts": [1, {written}]}}', "az"), "answer")
+            with self.subTest(written[:20]):
+                with self.assertRaisesRegex(UnexpectedResponse, whole):
+                    record.integer("count")
+                with self.assertRaisesRegex(UnexpectedResponse, number):
+                    record.number("count")
+                with self.assertRaisesRegex(UnexpectedResponse, r"answer\.counts is not a list of numbers$"):
+                    record.numbers("counts")
+        for count in (2**63, -(2**63)):
+            record = Record({"count": count, "counts": [count]}, "answer")
+            with self.subTest(count):
+                self.assertEqual((record.integer("count"), record.number("count")), (count, float(count)))
+                self.assertEqual(record.numbers("counts"), [float(count)])
 
     def test_a_record_that_cant_be_read_is_named_by_the_texts_it_gives(self) -> None:
         """A text names the record; a field that is missing, null or of another type gives an empty name."""

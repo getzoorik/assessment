@@ -125,7 +125,7 @@ def disk_instance_reads() -> List[Call]:
         types_call(),
         ssm_online(["i-07"]),
         *ssm_read("i-07", printed),
-        *cloudwatch("vol-07", (6000, 6000, 600e6, 300e6)),
+        cloudwatch({"vol-07": (6000, 6000, 600e6, 300e6), **{f"vol-root-{number:02}": () for number in range(1, 8)}}),
         *ebs_prices(),
     ]
 

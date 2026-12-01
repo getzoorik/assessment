@@ -17,7 +17,7 @@ Thanks for helping. This repo holds the `zoorik` Python package. Its one command
 - **Never guess a figure.** When a value can't be known, don't show it as 0: leave it out and let the report give the reason, such as under Not in the saving yet.
 - **One rule per decision.** No fallbacks: no "try one way, then another", no aliases for removed commands or options, no old paths kept alive. How a cluster is read is decided from its settings, before the read.
 - **Run everywhere.** The package runs on Linux, macOS and Windows. Every program starts through the command runner in `zoorik/system/process.py`, which finds `az.cmd` on Windows, and `zoorik/cloud/cli.py` passes any `az` argument that `cmd.exe` would change through a file. Calls that exist on one platform only sit under `sys.platform` checks.
-- **Name the two parts `kubernetes` and `disks`,** in modules, files, classes, functions and messages.
+- **Name the three parts `kubernetes`, `disks` and `account`,** in modules, files, classes, functions and messages.
 - **Keep the docs in step.** If you change what the run reads, changes or writes, or how it estimates, update the README in the same pull request. A new permission goes under "Access it needs", and a new Kubernetes kind in the `kubectl create clusterrole` line there, because people grant exactly that role.
 
 ## Set up
@@ -51,12 +51,13 @@ zoorik/
                    HttpClient protocol), clock.py, prompt.py, workers.py, memo.py, env.py (the environment's facts)
                    and runtime.py
   cloud/           az and aws: cli.py (one CLI call, its JSON, the retry when throttled, the reasons), azure.py,
-                   aws.py, keys.py (each cloud's key and names), fields.py, shell.py (which Cloud Shell) and
-                   started.py (what the run started in the cloud)
+                   aws.py, keys.py (each cloud's key and names), fields.py, premium_v2.py (where Azure takes Premium
+                   SSD v2), shell.py (which Cloud Shell) and started.py (what the run started in the cloud)
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
-                   Prices API), machines.py, fees.py (the fees a machine pays), disks.py, azure_disks.py and aws_ebs.py
+                   Prices API), machines.py, fees.py (the fees a machine pays), disks.py, azure_disks.py, aws_ebs.py,
+                   disk_limits.py and billed.py (prices by the name a bill gives what it charges for)
   kubernetes/      the Kubernetes part: discovery.py (which clusters, and how each is read), collect.py (pools,
                    machines and pods), one_pool.py (the cluster as one big pool), placement.py (where a pod may run),
                    packing.py, catalogue.py (the machine types a region offers), allocatable.py (what a type a pool
@@ -65,8 +66,16 @@ zoorik/
                    autoscalers.py (who sets an autoscaler's minimum), shares.py, model.py, assessment.py and steps/
                    (the saving steps, in order, and part_search.py, the search for the cheapest mix of machine
                    types)
-  disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, metrics.py, guest.py (the read
-                   inside a VM), pools.py, model.py and assessment.py
+  metrics/         what VMs and their disks did in the last 14 days: model.py, azure.py and aws.py
+  disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
+                   pools.py, model.py and assessment.py
+  account/         the account part: azure_inventory.py and aws_inventory.py (the account's disks and VMs),
+                   reading.py (what the two share), disks.py (what each disk costs), free_disks.py (disks attached to
+                   nothing), cheaper_disks.py, disk_types.py, azure_disk_types.py and aws_disk_types.py (what each
+                   disk may become), running.py (the VMs that run), stopped_machines.py, disk_loads.py,
+                   cheaper_machines.py, machines.py, azure_machines.py and aws_machines.py (what each VM may become),
+                   scheduled_machines.py (VMs off at nights and weekends), commitment.py, billing.py (the bills, and
+                   the saving with their discounts), azure_billing.py, aws_billing.py, model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (page 1), kubernetes_pages.py,
                    disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py, names.py
                    (--anonymize) and document.py
@@ -79,11 +88,11 @@ Pages never work out figures, and figures never draw. Values are frozen dataclas
 
 ## The layers, and what enforces each rule
 
-Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes` and `disks`; `kubectl` and `pricing`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
+Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes`, `disks` and `account`; `kubectl`, `pricing` and `metrics`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
 
 | Rule | Enforced by |
 |---|---|
-| Each layer imports only the layers below it; nothing imports `cli.py`; `kubernetes` and `disks` never import each other | import-linter's layers contract in `pyproject.toml` |
+| Each layer imports only the layers below it; nothing imports `cli.py`; `kubernetes`, `disks` and `account` never import each other | import-linter's layers contract in `pyproject.toml` |
 | Only the runtime, `cloud/` and `kubectl/` import the command runner | import-linter, a protected contract |
 | Only the runtime, `cloud/` and `pricing/` import the HTTP protocol | import-linter, a protected contract |
 | Only `cli.py` imports the runtime and the HTTP client in `pricing/http.py` | import-linter, a protected contract |
@@ -138,21 +147,25 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 |---|---|
 | `ClusterSource`: the clusters, and how each is read | `zoorik/kubernetes/discovery.py` |
 | `KubeApi`: one cluster's objects and usage | `zoorik/kubectl/api.py` |
-| `MachinePrices`: a machine type's hourly list price | `zoorik/pricing/machines.py` |
+| `MachinePrices`: a machine type's hourly list price, and what a 1-year commitment lowers it to | `zoorik/pricing/machines.py` |
 | `MachineCatalogue`: the machine types a region offers | `zoorik/kubernetes/catalogue.py` |
 | `ExtraReader`: what a machine costs besides its price | `zoorik/kubernetes/extras.py` |
 | `VmInventory`: the VMs and their data disks | `zoorik/disks/assessment.py` |
 | `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |
-| `DiskMetrics`: a disk's busiest minute of each hour | `zoorik/disks/metrics.py` |
+| `AccountInventory`: the account's disks and VMs | `zoorik/account/model.py` |
+| `DiskTypes`: how fast a disk can be, and what it may become | `zoorik/account/disk_types.py` |
+| `VmTypes`: the VM types a cloud offers | `zoorik/account/machines.py` |
+| `UseMetrics`: what a VM did, and a disk's busiest minute of each hour | `zoorik/metrics/model.py` |
 | `DiskPrices`: a disk's monthly list price | `zoorik/pricing/disks.py` |
+| `BillReader`: what a subscription or an account pays | `zoorik/account/billing.py` |
 
 A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds its commands), an implementation of each protocol, and the wiring in `cli.py`, which alone builds the concrete classes. Prices must be public list prices, read through a public URL or the cloud's own CLI. Add replay scenarios for it, and its permissions to "Access it needs" in the README.
 
 ## Regions, prices and limits
 
 - **Regions** come from the cloud at run time, and prices are looked up by region, so most new regions need no code. If a report says there is no list price in a region, first check that the public price list has that region.
-- **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/disks/facts.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
-- **Disk sizes and limits:** the Premium SSD sizes and performance and the Premium SSD v2 and gp3 limits in `zoorik/disks/pools.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. The pool sizing constants at the top of that file are the disk method's own; please open an issue before changing one.
+- **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/cloud/premium_v2.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
+- **Disk sizes and limits:** the sizes in `zoorik/pricing/azure_disks.py`, what each type may be set to and does in `zoorik/pricing/disk_limits.py`, what a disk may become in `zoorik/account/azure_disk_types.py` and `zoorik/account/aws_disk_types.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. So does what no price list or record says of a VM type: how much a size sends, how much of its vCPUs a burstable one runs all day and how fast a vCPU is, in `zoorik/account/azure_machines.py` and `zoorik/account/aws_machines.py`. The pool sizing constants at the top of `zoorik/disks/pools.py` are the disk method's own; please open an issue before changing one.
 
 ## Code style
 

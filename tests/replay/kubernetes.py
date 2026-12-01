@@ -164,14 +164,18 @@ def machine_item(sku: str, product: str, meter: str, price: float) -> Json:
 
 def retail_prices(terms: str, *items: Json) -> Fetch:
     """Make the fetch of the region's retail prices that terms name, whose list holds items."""
-    query = f"armRegionName eq '{REGION}' and {terms} and priceType eq 'Consumption'"
+    query = f"armRegionName eq '{REGION}' and {terms}"
     url = RETAIL_PRICES_URL + "?" + urllib.parse.urlencode({"$filter": query})
     return Fetch(url, Body({"Items": list(items), "NextPageLink": None}))
 
 
 def machine_prices(*items: Json) -> Fetch:
     """Make the fetch of the region's machine prices, whose list holds items."""
-    return retail_prices("serviceName eq 'Virtual Machines'", *items)
+    terms = (
+        "serviceName eq 'Virtual Machines' and "
+        "(priceType eq 'Consumption' or (priceType eq 'Reservation' and reservationTerm eq '1 Year'))"
+    )
+    return retail_prices(terms, *items)
 
 
 # A D4s v5 machine costs $0.20 an hour, or $0.04 on spot; an F4s v2 $0.17, or $0.05.
@@ -218,7 +222,7 @@ PLAN_ON = az_call(PLAN_ARGS, {"properties": {"pricingTier": "Standard", "freeTri
 PLAN_REFUSED = az_failure(PLAN_ARGS, REFUSED_AZURE)
 # Defender for Containers charges $0.0125 an hour for a vCPU.
 DEFENDER_PRICES = retail_prices(
-    f"productName eq '{DEFENDER}' and meterName eq '{DEFENDER_VCPU}'",
+    f"productName eq '{DEFENDER}' and meterName eq '{DEFENDER_VCPU}' and priceType eq 'Consumption'",
     {"unitOfMeasure": "1/Hour", "unitPrice": 0.0125},
 )
 

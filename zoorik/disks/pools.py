@@ -6,18 +6,27 @@ on equal gp3 volumes. The pool is built beside today's disks, so its members mus
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
-from zoorik.cloud.keys import AWS, AZURE
-from zoorik.disks.facts import PREMIUM_V2
-from zoorik.disks.model import AzureLimits, EbsLimits, Hourly, Load
+from zoorik.cloud.premium_v2 import PREMIUM_V2
+from zoorik.disks.model import AzureLimits, EbsLimits
 from zoorik.format import GIB, MIB_PER_GIB, SECONDS_PER_MINUTE, half_up
+from zoorik.metrics.model import DEMAND_FACTOR, Load
 from zoorik.pricing.aws_ebs import GP3_BASE_IOPS, GP3_BASE_MBPS
 from zoorik.pricing.azure_disks import TIER_SIZES
+from zoorik.pricing.disk_limits import (
+    GP3_IOPS_PER_GIB,
+    GP3_MAX_IOPS,
+    GP3_MAX_MBPS,
+    GP3_MBPS_PER_IOPS,
+    V1_TIER_PERFORMANCE,
+    V2_MAX_IOPS_PER_GIB,
+    V2_MAX_MBPS,
+    V2_MBPS_PER_IOPS,
+    V2_MIN_IOPS,
+    V2_MIN_MBPS,
+)
 from zoorik.pricing.disks import DiskPrices, DiskSpec
-
-# MB/s: 10^6 bytes per second on Azure; on AWS MiB/s, the unit gp3 throughput is set in.
-MEGABYTE = {AZURE: 1e6, AWS: float(2**20)}
 
 # The pool holds today's data plus headroom, laid out as anchors and elastics.
 HEADROOM_FRACTION = 0.20
@@ -41,34 +50,9 @@ DEGRADED_MAX_ELASTICS = 3
 MIN_POOL_SLOTS = 2
 MIN_VM_SLOTS = 8
 RESERVED_SLOTS = 1
-DEMAND_FACTOR = 1.3
 
-# Premium SSD v2 limits, from Azure's documentation.
-V2_MIN_IOPS = 3000
-V2_MIN_MBPS = 125
-V2_MAX_IOPS_PER_GIB = 500
-V2_MBPS_PER_IOPS = 0.25
-V2_MAX_MBPS = 2000
-
-# Premium SSD sizes, and the provisioned IOPS and MB/s of each, from Azure's documentation (bursting not counted).
 PREMIUM_V1 = "Premium_LRS"
 V1_TIER_GIB = tuple(size for size, _ in TIER_SIZES)
-V1_TIER_PERFORMANCE = {
-    4: (120, 25),
-    8: (120, 25),
-    16: (120, 25),
-    32: (120, 25),
-    64: (240, 50),
-    128: (500, 100),
-    256: (1100, 125),
-    512: (2300, 150),
-    1024: (5000, 200),
-    2048: (7500, 250),
-    4096: (7500, 250),
-    8192: (16000, 500),
-    16384: (18000, 750),
-    32767: (20000, 900),
-}
 
 # How the disk method lays out a new pool on AWS: the hold size, then equal gp3 volumes. A pool is held at most 90%
 # full, the high edge of the band every VM starts with.
@@ -78,10 +62,6 @@ URGENT_USED = 0.95
 FREE_FLOOR_GIB = 10
 BTRFS_OVERHEAD = 0.03
 MIN_MEMBERS = 2
-GP3_MAX_IOPS = 80000
-GP3_IOPS_PER_GIB = 500
-GP3_MAX_MBPS = 2000
-GP3_MBPS_PER_IOPS = 0.25
 GP3_MAX_GIB = 16384
 
 TOO_MUCH_DATA = "too much data for one pool: not estimated"
@@ -133,20 +113,6 @@ class Gp3Layout:
     size: int
     iops: int
     mbps: int
-
-
-def peak_of(hourlies: Sequence[Hourly], megabyte: float) -> Load:
-    """Give the peak of the disks a pool replaces: their load added per hour, then each figure's busiest hour (MB/s)."""
-    hours: Dict[str, Load] = {}
-    for hourly in hourlies:
-        for stamp, load in hourly.items():
-            hours[stamp] = hours[stamp].plus(load) if stamp in hours else load
-    return Load(
-        max(hour.iops for hour in hours.values()),
-        max(hour.throughput for hour in hours.values()) / megabyte,
-        max(hour.write_iops for hour in hours.values()),
-        max(hour.write_throughput for hour in hours.values()) / megabyte,
-    )
 
 
 def ceil_div(numerator: int, divisor: int) -> int:

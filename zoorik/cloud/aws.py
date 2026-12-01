@@ -1,4 +1,4 @@
-"""AWS through aws: the account, EKS, EC2, CloudWatch, Systems Manager, the Price List and spot price history.
+"""AWS through aws: the account and its bill, EKS, EC2, CloudWatch, Systems Manager, the Price List and spot prices.
 
 AwsCli is the only class that builds aws commands. Every call names its region, so no region is taken from the
 environment or a profile. Each answer is parsed into the dataclasses below, with a field Optional only where AWS
@@ -8,7 +8,7 @@ documents that it may leave it out. A machine, disk or price of a list that can'
 import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, utc_text
 from zoorik.cloud.fields import Listed, Record, listed, parse_json, texts_of
@@ -31,7 +31,7 @@ NOT_DELIVERED = Reason(r"invocationdoesnotexist", CommandFailed, "the command ha
 # comes first: a throttled call is tried again whatever else its error says.
 AWS_REASONS = (
     Reason(
-        r"requestlimitexceeded|throttl|rate exceeded|too ?many ?requests|\b429\b",
+        r"limitexceeded|throttl|rate exceeded|too ?many ?requests|\b429\b",
         Throttled,
         "AWS is throttling requests; try again later",
     ),
@@ -83,12 +83,39 @@ SSM_COMMENT = "Zoorik disk assessment: reads disk usage"
 # How long the script may run on the instance, and how long Systems Manager may take to deliver it.
 SSM_EXECUTION_SECONDS = 120
 SSM_DELIVERY_SECONDS = 300
-# CloudWatch figures are read per hour.
-CLOUDWATCH_PERIOD = 3600
-SPOT_PRODUCT = "Linux/UNIX"
+# CloudWatch figures are read METRICS_A_CALL series in a call. On Windows a command line holds at most 32,767
+# characters, and each quote of the queries' JSON takes two.
+METRICS_A_CALL = 100
+QUERIES_LENGTH = 24_000
+# How CloudWatch says it couldn't read a series.
+SERIES_FAILED = ("InternalError", "Forbidden")
+# The term of a 1-year commitment with nothing paid upfront, as the Price List names it.
+ONE_YEAR_TERM = {"LeaseContractLength": "1yr", "OfferingClass": "standard", "PurchaseOption": "No Upfront"}
+# What a bill's figures are, with the payments of its commitments spread over what they cover.
+COST_METRICS = ("NetAmortizedCost", "UsageQuantity")
 # A Nitro instance type that lists no attachment limit of its own shares 28 among its network interfaces, EBS volumes
 # and NVMe instance store volumes.
 NITRO_ATTACHMENTS = 28
+# An instance on Xen takes this many volumes.
+XEN_ATTACHMENTS = 39
+# EKS tags each node with one of these keys; a self-managed node carries kubernetes.io/cluster/<name> instead.
+EKS_TAG_KEYS = ("eks:cluster-name", "eks:eks-cluster-name", "aws:eks:cluster-name")
+CLUSTER_TAG = "kubernetes.io/cluster/"
+NAME_TAG = "Name"
+# EC2 tags an Auto Scaling group's instances with its name.
+GROUP_TAG = "aws:autoscaling:groupName"
+# What an instance's CpuOptions says is enabled or not, and few types have.
+PROCESSOR_FEATURES = ("AmdSevSnp", "NestedVirtualization")
+# The lists of a network interface's IPv4 addresses, and of its IPv6 ones; a block of addresses takes the room of one.
+ADDRESSES = (("PrivateIpAddresses", "Ipv4Prefixes"), ("Ipv6Addresses", "Ipv6Prefixes"))
+# What lists the GPUs and other accelerators of an instance type, and the list's name there.
+ACCELERATORS = (
+    ("GpuInfo", "Gpus"),
+    ("InferenceAcceleratorInfo", "Accelerators"),
+    ("NeuronInfo", "NeuronDevices"),
+    ("FpgaInfo", "Fpgas"),
+    ("MediaAcceleratorInfo", "Accelerators"),
+)
 
 
 @dataclass(frozen=True)
@@ -116,6 +143,46 @@ class AttachedVolume:
 
     device: str
     volume: str
+    # When it was attached, in UTC; "" when not given.
+    attached: str
+
+
+@dataclass(frozen=True)
+class InstanceFacts:
+    """What says how an instance is bought and what it may become; a text is "" where AWS doesn't give it."""
+
+    # When it was last started, in UTC.
+    launched: str
+    # What is charged for it, such as RunInstances:0002 for Windows.
+    operation: str
+    zone: str
+    # The Outpost it is on, by its ARN.
+    outpost: str
+    # default, dedicated or host.
+    tenancy: str
+    placement_group: str
+    # The capacity reservation it is in, by its id.
+    reservation: str
+    hibernation: bool
+    enclave: bool
+    # A service of AWS's manages it (Operator.Managed).
+    managed: bool
+    ena: bool
+    # legacy-bios or uefi.
+    boot_mode: str
+    # Its root volume is its host's, and no EBS volume.
+    root_on_host: bool
+    # Its image is sold on the AWS Marketplace, 32-bit or paravirtual, so not every type takes it.
+    limited_image: bool
+    # It uses AMD SEV-SNP or nested virtualization, which few types have.
+    processor_feature: bool
+    # One of its network interfaces is an EFA or of another special kind, or has ENA Express on.
+    network_feature: bool
+    tpm: bool
+    # The most IPv4 or IPv6 addresses, or blocks of them, that one of its network interfaces has.
+    addresses: int
+    # The id of the instance profile that lets it call AWS.
+    profile: str
 
 
 @dataclass(frozen=True)
@@ -135,6 +202,23 @@ class Ec2Instance:
     root_device: Optional[str]
     volumes: Tuple[AttachedVolume, ...]
     interfaces: int
+    facts: InstanceFacts
+
+    @property
+    def name(self) -> str:
+        """Name the instance by its Name tag, or by its id when it has none."""
+        return (self.tags or {}).get(NAME_TAG) or self.id
+
+
+@dataclass(frozen=True)
+class AutoScalingGroup:
+    """One Auto Scaling group: what says whether its instances change by themselves."""
+
+    name: str
+    least: int
+    most: int
+    # It may have instances of several types, or on spot and on demand.
+    mixed: bool
 
 
 @dataclass(frozen=True)
@@ -157,7 +241,40 @@ class EbsVolume:
     iops: Optional[int]
     throughput: Optional[int]
     multi_attach: bool
+    zone: str
+    # The Outpost it is on, by its ARN; "" for none.
+    outpost: str
+    # Such as in-use, or available for a volume that nothing holds.
+    state: str
+    # When it was created, in UTC.
+    created: str
+    tags: Mapping[str, str]
+    # A service of AWS's manages it (Operator.Managed).
+    managed: bool
     holders: Tuple[VolumeHolder, ...]
+
+
+@dataclass(frozen=True)
+class TypeFacts:
+    """What says which instances an instance type may hold; what AWS doesn't give is None, "" or not true."""
+
+    current: bool
+    clock_ghz: Optional[float]
+    # The vCPUs a processor core runs.
+    threads: Optional[int]
+    # nitro or xen; "" for a bare-metal type.
+    hypervisor: str
+    boot_modes: Tuple[str, ...]
+    ena: bool
+    tpm: bool
+    # What it gives to its network all day, over all of its network cards, and what it bursts to.
+    network_gbps: float
+    network_burst_gbps: float
+    # What it bursts to for its volumes; None for a type that isn't EBS-optimized.
+    burst_iops: Optional[int]
+    burst_mbps: Optional[float]
+    # Its GPUs and other accelerators, such as 1 x T4; "" for none.
+    accelerators: str
 
 
 @dataclass(frozen=True)
@@ -186,6 +303,25 @@ class InstanceType:
     # The network interfaces of its default network card, and the IPv4 addresses each takes.
     max_interfaces: int
     ipv4_per_interface: int
+    facts: TypeFacts
+
+    @property
+    def nitro(self) -> bool:
+        """Tell whether the type attaches EBS volumes as NVMe devices: a Nitro instance type."""
+        return self.ebs_nvme == "required"
+
+    @property
+    def attachments(self) -> int:
+        """Give how many volumes and network interfaces after the first the type takes together.
+
+        A limit AWS lists already leaves out the first interface and the NVMe instance store. A Nitro type that lists
+        none shares 28 with them too, and a Xen type takes 39 volumes.
+        """
+        if self.max_attachments is not None:
+            return self.max_attachments
+        if not self.nitro:
+            return XEN_ATTACHMENTS
+        return NITRO_ATTACHMENTS - 1 - (0 if self.store_nvme in (None, "unsupported") else self.store_disks)
 
 
 @dataclass(frozen=True)
@@ -200,17 +336,22 @@ class Invocation:
 
 
 @dataclass(frozen=True)
-class Datapoint:
-    """One hour of one CloudWatch metric: its Maximum."""
+class CloudWatchSeries:
+    """One series of a CloudWatch metric, by its dimensions, and the seconds its figures are read by."""
 
-    stamp: str
-    # None for an hour with no data.
-    maximum: Optional[float]
+    namespace: str
+    metric: str
+    dimensions: Tuple[Tuple[str, str], ...]
+    period: int = 3600
+
+
+# A series' Maximum of each hour or other period that has data, by its time stamp, or why CloudWatch couldn't read it.
+Maxima = Union[Mapping[str, float], AssessmentError]
 
 
 @dataclass(frozen=True)
 class PriceDimension:
-    """One on-demand price of a Price List product: US dollars per unit."""
+    """One price of a Price List product: US dollars per unit."""
 
     usd: float
     unit: str
@@ -218,10 +359,11 @@ class PriceDimension:
 
 @dataclass(frozen=True)
 class PriceProduct:
-    """One product of the AWS Price List, with its on-demand prices."""
+    """One product of the AWS Price List, with its prices on demand and for a year with nothing paid upfront."""
 
     attributes: Mapping[str, str]
     on_demand: Tuple[PriceDimension, ...]
+    one_year: Tuple[PriceDimension, ...]
 
 
 @dataclass(frozen=True)
@@ -232,6 +374,17 @@ class SpotPrice:
     zone: str
     price: float
     stamp: str
+
+
+@dataclass(frozen=True)
+class AwsCost:
+    """What one group of lines of an account's bill comes to over a month or a part of one, in US dollars."""
+
+    # The group's value of each dimension, such as its usage type.
+    keys: Tuple[str, ...]
+    quantity: float
+    unit: str
+    paid: float
 
 
 class AwsCli:
@@ -288,7 +441,7 @@ class AwsCli:
         return self._instances.get(region)
 
     def volumes(self, region: str) -> Listed[EbsVolume]:
-        """Read the EBS volumes of a region; read once per run, for both parts."""
+        """Read the EBS volumes of a region; read once per run."""
         return self._volumes.get(region)
 
     def instances_by_id(self, region: str, ids: Sequence[str]) -> List[Ec2Instance]:
@@ -300,6 +453,24 @@ class AwsCli:
         """Read volumes of a region by their ids, also those a list hides, such as EKS Auto Mode's."""
         parts = [ids[start : start + VOLUMES_A_CALL] for start in range(0, len(ids), VOLUMES_A_CALL)]
         return [each for part in parts for each in self._describe_volumes(region, ["--volume-ids", *part]).read]
+
+    def auto_scaling_groups(self, region: str) -> Mapping[str, AutoScalingGroup]:
+        """Read the Auto Scaling groups of a region, by their names; one that can't be read is left out."""
+        answer = self._cli.read(["aws", "autoscaling", "describe-auto-scaling-groups", "--region", region])
+        groups = Record(answer, "aws autoscaling describe-auto-scaling-groups").records("AutoScalingGroups")
+        return {group.name: group for group in listed(groups, _auto_scaling_group).read}
+
+    def eks_node(self, region: str, instance: Ec2Instance) -> bool:
+        """Tell whether an instance is an EKS cluster's node, from its tags.
+
+        A node that EKS doesn't tag itself has its cluster's name in a tag, as the nodes of other clusters do; so the
+        region's EKS clusters are read for one.
+        """
+        keys = tuple(instance.tags or {})
+        if any(key in EKS_TAG_KEYS for key in keys):
+            return True
+        clusters = [key[len(CLUSTER_TAG) :] for key in keys if key.startswith(CLUSTER_TAG)]
+        return bool(clusters) and any(cluster in self.cluster_names(region) for cluster in clusters)
 
     def instance_types(self, region: str) -> Mapping[str, InstanceType]:
         """Read every instance type of a region, by name; read once per run."""
@@ -362,31 +533,24 @@ class AwsCli:
             stdout=record.optional_text("StandardOutputContent") or "",
         )
 
-    def volume_maxima(self, region: str, volume: str, metric: str, window: Window) -> List[Datapoint]:
-        """Read the Maximum of each hour of the window, for one CloudWatch metric of an EBS volume."""
-        argv = [
-            "aws",
-            "cloudwatch",
-            "get-metric-statistics",
-            "--namespace",
-            "AWS/EBS",
-            "--metric-name",
-            metric,
-            "--dimensions",
-            f"Name=VolumeId,Value={volume}",
-            "--start-time",
-            utc_text(window.start),
-            "--end-time",
-            utc_text(window.end),
-            "--period",
-            str(CLOUDWATCH_PERIOD),
-            "--statistics",
-            "Maximum",
-            "--region",
-            region,
-        ]
-        points = Record(self._cli.read(argv), "aws cloudwatch get-metric-statistics").records("Datapoints")
-        return [Datapoint(point.text("Timestamp"), point.optional_number("Maximum")) for point in points]
+    def maxima(self, region: str, series: Sequence[CloudWatchSeries], window: Window) -> List[Maxima]:
+        """Read the Maximum of each period of the window of each CloudWatch series, METRICS_A_CALL series at a time."""
+        found: List[Maxima] = []
+        for queries in _query_parts(series):
+            argv = ["aws", "cloudwatch", "get-metric-data", "--start-time", utc_text(window.start)]
+            argv += ["--end-time", utc_text(window.end), "--metric-data-queries", f"[{','.join(queries)}]"]
+            answer = Record(self._cli.read([*argv, "--region", region]), "aws cloudwatch get-metric-data")
+            results: Dict[str, List[Record]] = {}
+            for result in answer.records("MetricDataResults"):
+                results.setdefault(result.known_text("Id"), []).append(result)
+            found += [_maxima(results.get(f"m{index}", [])) for index in range(len(queries))]
+        return found
+
+    def metric_series(self, region: str, namespace: str, metric: str) -> Tuple[CloudWatchSeries, ...]:
+        """Read the series of a CloudWatch metric that a region has had data for in the last two weeks."""
+        argv = ["aws", "cloudwatch", "list-metrics", "--namespace", namespace, "--metric-name", metric]
+        answer = Record(self._cli.read([*argv, "--region", region]), "aws cloudwatch list-metrics")
+        return listed(answer.records("Metrics"), _series).read
 
     def price_products(self, service: str, terms: Sequence[Tuple[str, str]]) -> List[PriceProduct]:
         """Read a service's products of the Price List that match every term, a field and its value."""
@@ -407,8 +571,8 @@ class AwsCli:
         items = Record(self._cli.read(argv, PRICE_LIST_TIMEOUT), "aws pricing get-products").texts("PriceList")
         return [product for product in map(_price_item, items) if product is not None]
 
-    def spot_prices(self, region: str, at: datetime) -> List[SpotPrice]:
-        """Read the Linux spot prices of every machine type in each zone of a region, in effect at the time given.
+    def spot_prices(self, region: str, product: str, at: datetime) -> List[SpotPrice]:
+        """Read every machine type's spot prices in each zone of a region, for a product and in effect at a time.
 
         A type with an entry that can't be read has none, since its zones' average could be too low without that one.
         """
@@ -417,7 +581,7 @@ class AwsCli:
             "ec2",
             "describe-spot-price-history",
             "--product-descriptions",
-            SPOT_PRODUCT,
+            product,
             "--start-time",
             utc_text(at),
             "--region",
@@ -427,6 +591,31 @@ class AwsCli:
         history = listed(answer.records("SpotPriceHistory"), _spot_price)
         unknown = {entry.record.known_text("InstanceType") for entry in history.unreadable}
         return [price for price in history.read if price.machine_type not in unknown]
+
+    def cost_rows(
+        self, account: str, lines: Mapping[str, Sequence[str]], groups: Sequence[str], days: Window
+    ) -> List[AwsCost]:
+        """Read what the account's lines of these kinds come to over whole days, in groups of one or two dimensions.
+
+        lines gives the values of each dimension that are read. An organization's management account answers for all
+        its accounts, so the account is one of the filters.
+        """
+        kinds = {"LINKED_ACCOUNT": (account,), **lines}
+        terms = [{"Dimensions": {"Key": key, "Values": list(values)}} for key, values in kinds.items()]
+        argv = ["aws", "ce", "get-cost-and-usage"]
+        argv += ["--time-period", f"Start={days.start:%Y-%m-%d},End={days.end:%Y-%m-%d}", "--granularity", "MONTHLY"]
+        argv += ["--metrics", *COST_METRICS, "--filter", json.dumps({"And": terms})]
+        argv += ["--group-by", *(f"Type=DIMENSION,Key={group}" for group in groups), "--region", ACCOUNT_REGION]
+        costs: List[AwsCost] = []
+        token: Sequence[str] = ()
+        while True:
+            page = Record(self._cli.read([*argv, *token]), "aws ce get-cost-and-usage")
+            months = page.records("ResultsByTime")
+            costs.extend(_cost(group, len(groups)) for month in months for group in month.records("Groups"))
+            following = page.optional_text("NextPageToken")
+            if not following:
+                return costs
+            token = ("--next-page-token", following)
 
     def _read_cluster_names(self, region: str) -> Tuple[str, ...]:
         """Read the names of a region's EKS clusters."""
@@ -480,28 +669,140 @@ def _decimal(record: Record, key: str) -> float:
         raise UnexpectedResponse(f"unexpected answer: {record.path}.{key} is not a number") from None
 
 
+def _query_parts(series: Sequence[CloudWatchSeries]) -> List[List[str]]:
+    """Write each series' query, in parts of at most METRICS_A_CALL queries and QUERIES_LENGTH characters."""
+    parts: List[List[str]] = []
+    length = 0
+    for one in series:
+        if not parts or len(parts[-1]) == METRICS_A_CALL or length > QUERIES_LENGTH:
+            parts.append([])
+            length = 0
+        parts[-1].append(_query(len(parts[-1]), one))
+        length += len(parts[-1][-1])
+    return parts
+
+
+def _query(index: int, series: CloudWatchSeries) -> str:
+    """Write the query of one series' Maximum of each period, with its id in the call."""
+    metric = {
+        "Namespace": series.namespace,
+        "MetricName": series.metric,
+        "Dimensions": [{"Name": name, "Value": value} for name, value in series.dimensions],
+    }
+    stat = {"Metric": metric, "Period": series.period, "Stat": "Maximum"}
+    return json.dumps({"Id": f"m{index}", "MetricStat": stat}, separators=(",", ":"))
+
+
+def _maxima(results: Sequence[Record]) -> Maxima:
+    """Read one series' results, one for each page that holds some of its periods; with no result, it wasn't read."""
+    hours: Dict[str, float] = {}
+    for result in results:
+        try:
+            status, figures = result.text("StatusCode"), zip(result.texts("Timestamps"), result.numbers("Values"))
+        except UnexpectedResponse as error:
+            return error
+        if status in SERIES_FAILED:
+            return CommandFailed(f"CloudWatch gave no figures ({status})")
+        hours.update(figures)
+    return hours if results else CommandFailed("CloudWatch gave no figures")
+
+
+def _series(record: Record) -> CloudWatchSeries:
+    """Read one series of aws cloudwatch list-metrics."""
+    dimensions = tuple((item.text("Name"), item.text("Value")) for item in record.records("Dimensions"))
+    return CloudWatchSeries(record.text("Namespace"), record.text("MetricName"), dimensions)
+
+
 def _instance(record: Record) -> Ec2Instance:
     """Read one instance of aws ec2 describe-instances."""
-    tags = record.optional_records("Tags")
     volumes = [_attached_volume(mapping) for mapping in record.optional_records("BlockDeviceMappings") or ()]
     return Ec2Instance(
         id=record.text("InstanceId"),
         instance_type=record.text("InstanceType"),
         state=record.record("State").text("Name"),
         platform=record.optional_text("Platform"),
-        tags=None if tags is None else {tag.text("Key"): tag.optional_text("Value") or "" for tag in tags},
+        tags=_tags(record),
         lifecycle=record.optional_text("InstanceLifecycle"),
         root_device=record.optional_text("RootDeviceName"),
         volumes=tuple(volume for volume in volumes if volume is not None),
         interfaces=len(record.records("NetworkInterfaces")),
+        facts=_instance_facts(record),
     )
+
+
+def _instance_facts(record: Record) -> InstanceFacts:
+    """Read how an instance is bought and what it may become."""
+    placement, options = record.optional_record("Placement"), record.optional_record("CpuOptions")
+    interfaces = _records(record, "NetworkInterfaces")
+    return InstanceFacts(
+        launched=_text(record, "LaunchTime"),
+        operation=_text(record, "UsageOperation"),
+        zone=_text(placement, "AvailabilityZone"),
+        outpost=_text(record, "OutpostArn"),
+        tenancy=_text(placement, "Tenancy"),
+        placement_group=_text(placement, "GroupName"),
+        reservation=_text(record, "CapacityReservationId"),
+        hibernation=_says(record.optional_record("HibernationOptions"), "Configured"),
+        enclave=_says(record.optional_record("EnclaveOptions"), "Enabled"),
+        managed=_says(record.optional_record("Operator"), "Managed"),
+        ena=_says(record, "EnaSupport"),
+        boot_mode=_text(record, "CurrentInstanceBootMode"),
+        root_on_host=_text(record, "RootDeviceType") == "instance-store",
+        limited_image=_limited_image(record),
+        processor_feature=any(_text(options, feature) == "enabled" for feature in PROCESSOR_FEATURES),
+        network_feature=any(_network_feature(interface) for interface in interfaces),
+        tpm=_text(record, "TpmSupport") != "",
+        addresses=max((_addresses(interface) for interface in interfaces), default=0),
+        profile=_text(record.optional_record("IamInstanceProfile"), "Arn"),
+    )
+
+
+def _limited_image(record: Record) -> bool:
+    """Tell whether an instance's image is one that not every type takes."""
+    sold = any(_text(code, "ProductCodeType") == "marketplace" for code in _records(record, "ProductCodes"))
+    return sold or _text(record, "Architecture") == "i386" or _text(record, "VirtualizationType") == "paravirtual"
+
+
+def _network_feature(interface: Record) -> bool:
+    """Tell whether an instance's network interface is of a special kind, or has ENA Express on."""
+    attachment = interface.optional_record("Attachment")
+    express = None if attachment is None else attachment.optional_record("EnaSrdSpecification")
+    return _text(interface, "InterfaceType") not in ("", "interface") or _says(express, "EnaSrdEnabled")
+
+
+def _addresses(interface: Record) -> int:
+    """Count the addresses and blocks of them of a network interface, of IPv4 or of IPv6, whichever it has more of."""
+    return max(sum(len(_records(interface, key)) for key in keys) for keys in ADDRESSES)
+
+
+def _tags(record: Record) -> Optional[Dict[str, str]]:
+    """Read the tags of an instance or a volume; None for one that has none."""
+    tags = record.optional_records("Tags")
+    return None if tags is None else {tag.text("Key"): tag.optional_text("Value") or "" for tag in tags}
+
+
+def _records(record: Record, key: str) -> List[Record]:
+    """Read records that AWS may leave out, as none."""
+    return record.optional_records(key) or []
+
+
+def _text(record: Optional[Record], key: str) -> str:
+    """Read a text that AWS may leave out, as ""."""
+    return "" if record is None else record.optional_text(key) or ""
+
+
+def _says(record: Optional[Record], key: str) -> bool:
+    """Read a true or false that AWS may leave out, as false."""
+    return record is not None and record.optional_flag(key) is True
 
 
 def _attached_volume(record: Record) -> Optional[AttachedVolume]:
     """Read one block device mapping of an instance; None for one that maps no EBS volume."""
     ebs = record.optional_record("Ebs")
     volume = None if ebs is None else ebs.optional_text("VolumeId")
-    return None if volume is None else AttachedVolume(record.text("DeviceName"), volume)
+    if ebs is None or volume is None:
+        return None
+    return AttachedVolume(record.text("DeviceName"), volume, _text(ebs, "AttachTime"))
 
 
 def _volume(record: Record) -> EbsVolume:
@@ -513,10 +814,26 @@ def _volume(record: Record) -> EbsVolume:
         iops=record.optional_integer("Iops"),
         throughput=record.optional_integer("Throughput"),
         multi_attach=record.flag("MultiAttachEnabled"),
+        zone=_text(record, "AvailabilityZone"),
+        outpost=_text(record, "OutpostArn"),
+        state=_text(record, "State"),
+        created=_text(record, "CreateTime"),
+        tags=_tags(record) or {},
+        managed=_says(record.optional_record("Operator"), "Managed"),
         holders=tuple(
-            VolumeHolder(held.optional_text("InstanceId") or "", held.optional_flag("DeleteOnTermination") or False)
+            VolumeHolder(_text(held, "InstanceId"), _says(held, "DeleteOnTermination"))
             for held in record.optional_records("Attachments") or ()
         ),
+    )
+
+
+def _auto_scaling_group(record: Record) -> AutoScalingGroup:
+    """Read one group of aws autoscaling describe-auto-scaling-groups."""
+    return AutoScalingGroup(
+        name=record.text("AutoScalingGroupName"),
+        least=record.integer("MinSize"),
+        most=record.integer("MaxSize"),
+        mixed=record.optional_record("MixedInstancesPolicy") is not None,
     )
 
 
@@ -547,12 +864,49 @@ def _instance_type(record: Record) -> InstanceType:
         store_nvme=None if storage is None else storage.text("NvmeSupport"),
         max_interfaces=default_card.integer("MaximumNetworkInterfaces"),
         ipv4_per_interface=network.integer("Ipv4AddressesPerInterface"),
+        facts=_type_facts(record, network, optimized),
+    )
+
+
+def _type_facts(record: Record, network: Record, optimized: Optional[Record]) -> TypeFacts:
+    """Read what says which instances a type may hold."""
+    cards = network.records("NetworkCards")
+    listed_under = [(record.optional_record(key), devices) for key, devices in ACCELERATORS]
+    devices = [device for info, key in listed_under if info is not None for device in _records(info, key)]
+    return TypeFacts(
+        current=_says(record, "CurrentGeneration"),
+        clock_ghz=record.record("ProcessorInfo").optional_number("SustainedClockSpeedInGhz"),
+        threads=record.record("VCpuInfo").optional_integer("DefaultThreadsPerCore"),
+        hypervisor=_text(record, "Hypervisor"),
+        boot_modes=tuple(record.optional_texts("SupportedBootModes") or ()),
+        ena=_text(network, "EnaSupport") in ("supported", "required"),
+        tpm=_text(record, "NitroTpmSupport") == "supported",
+        network_gbps=sum(card.optional_number("BaselineBandwidthInGbps") or 0.0 for card in cards),
+        network_burst_gbps=sum(card.optional_number("PeakBandwidthInGbps") or 0.0 for card in cards),
+        burst_iops=None if optimized is None else optimized.optional_integer("MaximumIops"),
+        burst_mbps=None if optimized is None else optimized.optional_number("MaximumThroughputInMBps"),
+        accelerators=", ".join(f"{each.optional_integer('Count')} x {_text(each, 'Name')}" for each in devices),
     )
 
 
 def _offering(record: Record) -> Tuple[str, str]:
     """Read one offering of aws ec2 describe-instance-type-offerings: an instance type and a zone that offers it."""
     return record.text("InstanceType"), record.text("Location")
+
+
+def _cost(group: Record, dimensions: int) -> AwsCost:
+    """Read one group of aws ce get-cost-and-usage, which is named by its value of each dimension."""
+    keys = tuple(group.texts("Keys"))
+    if len(keys) != dimensions:
+        raise UnexpectedResponse(f"unexpected answer: {group.path}.Keys is not one value for each dimension")
+    metrics = group.record("Metrics")
+    paid, used = (metrics.record(metric) for metric in COST_METRICS)
+    return AwsCost(
+        keys=keys,
+        quantity=_decimal(used, "Amount"),
+        unit=used.text("Unit"),
+        paid=_decimal(paid, "Amount"),
+    )
 
 
 def _spot_price(record: Record) -> SpotPrice:
@@ -574,14 +928,28 @@ def _price_item(text: str) -> Optional[PriceProduct]:
 
 
 def _product(record: Record) -> PriceProduct:
-    """Read one Price List product and its on-demand prices; a product sold only on other terms has none."""
-    terms = record.record("terms").optional_keyed_records("OnDemand")
-    dimensions = (
-        ()
-        if terms is None
-        else tuple(_dimension(dimension) for term in terms for dimension in term.keyed_records("priceDimensions"))
+    """Read one Price List product and its prices; a product sold only on other terms has none.
+
+    A reserved term that can't be read leaves out only itself.
+    """
+    terms = record.record("terms")
+    on_demand = [_dimensions(term) for term in terms.optional_keyed_records("OnDemand") or ()]
+    reserved = listed(terms.optional_keyed_records("Reserved") or (), _one_year).read
+    return PriceProduct(
+        attributes=record.record("product").text_map("attributes"),
+        on_demand=tuple(price for prices in on_demand for price in prices),
+        one_year=tuple(price for prices in reserved for price in prices),
     )
-    return PriceProduct(record.record("product").text_map("attributes"), dimensions)
+
+
+def _one_year(term: Record) -> Tuple[PriceDimension, ...]:
+    """Read a reserved term's prices; a term that isn't for a year with nothing paid upfront has none here."""
+    return _dimensions(term) if term.text_map("termAttributes") == ONE_YEAR_TERM else ()
+
+
+def _dimensions(term: Record) -> Tuple[PriceDimension, ...]:
+    """Read the prices of a Price List term."""
+    return tuple(_dimension(dimension) for dimension in term.keyed_records("priceDimensions"))
 
 
 def _dimension(record: Record) -> PriceDimension:

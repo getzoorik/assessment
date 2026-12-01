@@ -46,3 +46,5 @@ SPOT_LABELS = {
 }
 # The taints the cluster autoscaler puts on a machine it removes.
 HELD_TAINTS = frozenset({"ToBeDeletedByClusterAutoscaler", "DeletionCandidateOfClusterAutoscaler"})
+# What has a bill of its own on each cloud.
+BILLED = {AZURE: "subscription", AWS: "AWS account"}

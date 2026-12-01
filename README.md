@@ -94,22 +94,24 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 ### Disks
 
-The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once.
+The data disks of every VM, except the VMs that are AKS or EKS nodes: the Kubernetes part counts those, so each cost is counted once. What you could save yourself is counted on every managed disk and EBS volume, those of Kubernetes volume claims too.
 
 **Azure:**
-- **Azure Resource Graph:** your VMs and managed disks, and which resource groups another Azure service manages. The VMs in a resource group that an AKS cluster manages are its nodes.
+- **Azure Resource Graph:** your VMs, with their tags and how each is bought, placed and set up; your scale sets, with the same, and which of them Azure Monitor autoscales; your managed disks, with their tags and what holds each; your resource groups and subscriptions, with their tags, each subscription's offer and which groups another Azure service manages; and which disks were attached or detached, and which VMs and scale sets took another size, in the last 14 days. The VMs in a resource group that an AKS cluster manages are its nodes.
 - **Azure Compute:**
   - each VM size's data-disk slots;
   - each VM size's uncached disk IOPS and throughput limits;
-  - which zones offer Premium SSD v2 to your subscription.
-- **Azure Monitor:** 14 days of IOPS and throughput for the data disks the pool would replace, on each VM whose disk usage was read, as each hour's busiest minute. The metrics are Composite Disk Read/Write Operations/sec and Bytes/sec, with the Maximum aggregation.
-- **prices.azure.com:** the public list prices of managed disks.
+  - which zones offer Premium SSD v2 to your subscription;
+  - each VM size's vCPUs, memory, processor, speeds and features, whether it retires, and which zones offer it to your subscription.
+- **Azure Monitor:** 14 days of IOPS and throughput for the data disks the pool would replace, on each VM whose disk usage was read, and for every other attached disk that a cheaper type may replace, as each hour's busiest minute and its average. The metrics are the VM's Data Disk Read/Write Operations/Sec and Bytes/sec at each disk's LUN, and its OS Disk ones, with the Maximum and Average aggregations, 20 VMs at a time, through Azure Monitor's batch read. The disks' own metrics are not used, since they are averages of whole hours. For each VM that runs, also Percentage CPU, Available Memory Bytes, Network Out Total and the temporary disk's operations a second.
+- **prices.azure.com:** the public list prices of managed disks and VMs.
 
 **AWS, in each enabled region:**
-- **EC2:** your instances and EBS volumes, and the EBS limits of each instance type with data volumes (volume slots, baseline IOPS and throughput, whether its volumes are NVMe devices). An instance tagged `eks:cluster-name`, `eks:eks-cluster-name` or `aws:eks:cluster-name`, or tagged `kubernetes.io/cluster/<name>` for an EKS cluster of its region, is an EKS node.
+- **EC2:** your instances and EBS volumes, and the EBS limits of each instance type with data volumes (volume slots, baseline IOPS and throughput, whether its volumes are NVMe devices). For the types of your VMs, also each type's vCPUs, memory, processor, speeds and features, and which zones offer it (`describe-instance-type-offerings`). An instance tagged `eks:cluster-name`, `eks:eks-cluster-name` or `aws:eks:cluster-name`, or tagged `kubernetes.io/cluster/<name>` for an EKS cluster of its region, is an EKS node.
 - **Systems Manager:** which instances its agent manages.
-- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points. These requests count toward CloudWatch's free tier of 1 million API requests a month.
-- **The AWS Price List API:** EBS list prices, through `aws pricing get-products`.
+- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, and for every other attached volume that a cheaper type may replace, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. For each instance that runs, also CPUUtilization, NetworkIn and NetworkOut, and the CloudWatch agent's mem_used_percent where the agent reports it. CloudWatch charges $0.01 for each 1,000 metrics read, so 250 volumes or instances cost 1 cent.
+- **EC2 Auto Scaling:** the groups of your instances.
+- **The AWS Price List API:** EBS and EC2 list prices, through `aws pricing get-products`.
 
 ## What it changes
 
@@ -217,7 +219,7 @@ npx zoorik assess --anonymize
 When a cluster, a subscription, a region or a VM can't be read, the run goes on, and the report lists it under Not in the saving yet, with the reason.
 
 **Azure:**
-- Reader on the subscriptions. The plan of Microsoft Defender for Containers needs its `Microsoft.Security/pricings/read`.
+- Reader on the subscriptions. It also covers Azure Monitor's batch read. The plan of Microsoft Defender for Containers needs its `Microsoft.Security/pricings/read`.
 - The *Azure Kubernetes Service Cluster User Role* on each cluster read with kubectl.
 - For `command invoke`, also `Microsoft.ContainerService/managedClusters/runcommand/action` and `Microsoft.ContainerService/managedClusters/commandResults/read`.
 - For the read inside VMs, `Microsoft.Compute/virtualMachines/runCommand/action`. Virtual Machine Contributor has it.
@@ -225,7 +227,8 @@ When a cluster, a subscription, a region or a VM can't be read, the run goes on,
 **AWS:**
 - `ec2:DescribeRegions`;
 - for the clusters, `eks:ListClusters`, `eks:DescribeCluster`, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ec2:DescribeInstanceTypeOfferings` and `ec2:DescribeSpotPriceHistory`;
-- for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricStatistics`;
+- for the disks, `ec2:DescribeInstances`, `ec2:DescribeVolumes`, `ec2:DescribeInstanceTypes`, `ssm:DescribeInstanceInformation` and `cloudwatch:GetMetricData`;
+- for the types of the VMs, also `ec2:DescribeInstanceTypeOfferings`, `autoscaling:DescribeAutoScalingGroups` and `cloudwatch:ListMetrics`;
 - `pricing:GetProducts`;
 - for the read inside instances, `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document) and `ssm:GetCommandInvocation`. An instance also needs the Systems Manager agent, registered with Systems Manager;
 - an EKS access entry for the identity on each cluster.
@@ -350,7 +353,7 @@ The run estimates a saving for each Linux VM whose disk usage was read: the data
 
 1. **Used space** is the space used on the data-disk mounts the pool takes. A shared disk (an Azure disk attached to several VMs, or an AWS Multi-Attach volume) is never pooled; it stays as it is.
    - Mounts that share a data disk, directly or through others (several file systems on one disk, or one over several disks), move together, as one group.
-   - A group stays on its disks when one of its mounts is `/` or has no used space reported, or when one of its disks is shared or has no details, list price or metrics. The pool takes the other groups. If no group is left, the VM is not estimated.
+   - A group stays on its disks when one of its mounts is `/` or has no used space reported, or when one of its disks is shared or has no details, list price or metrics. An Azure disk that was detached from a VM in the last 14 days counts as one without metrics: they don't follow it to its new place. The pool takes the other groups. If no group is left, the VM is not estimated.
 2. **Pool size:**
    - **Azure:** used + 20% of used (at least 50 GB), rounded up. Each mount is first rounded up to a whole GB.
    - **AWS:** used × 1.03 (btrfs's own space), held at most 90% full and with at least 10 GB free, rounded up to whole GB. One reading has no growth or burst to add.
@@ -394,13 +397,91 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
 
 **Units:** GB means GiB (2^30 bytes), the unit both clouds size disks in. On Azure, MB/s means 10^6 bytes per second. On AWS, MB/s means MiB/s (2^20 bytes per second), the unit gp3 throughput is set in.
 
+### Disks attached to nothing
+
+A disk that nothing holds saves its whole list price, with the tier, IOPS and MB/s set on it. The report states the assumption beside the figure: nobody needs what is on them.
+
+- **Azure:** a managed disk whose state is Unattached. A deallocated VM's disk (Reserved), one that is uploaded to or exported, one that Site Recovery or Azure Backup writes to, and one in a resource group that another Azure service manages, are not counted.
+- **AWS:** a volume whose state is available, unless an AWS service manages it.
+- A disk made for a Kubernetes volume claim counts like any other. Its line names the claim, so you can look there first.
+
+### Cheaper disk types
+
+Every attached disk that no pool replaces, OS disks, root volumes and the volumes of clusters too, is compared with what its cloud lets it become in its own size and redundancy. It saves its list price less the cheapest one's. The report states the assumption beside the figure: the next 14 days are like the last 14. A cluster machine's own disk, and a disk that another service of the cloud manages, are not yours to change.
+
+1. **What a disk must go on doing** is its busiest minute of the last 14 days × 1.3, in IOPS and in MB/s, with reads and writes added, and no more than its type can do today.
+   - A disk without those metrics must go on doing all that its type can do, its bursts too. That is a disk made, attached or moved in the last 14 days, one that several VMs share, one with no activity, or on AWS one that isn't on a Nitro instance.
+   - The metrics of an Azure disk with host caching hold what the cache answered too, which the new disk must do itself. Premium SSD v2 has no such cache, so what all the VM's disks need together must be within its size's uncached limits too. Without metrics such a disk stays, and is named.
+2. **What it may become** answers as soon as today's type and keeps its speed as much of the time, as the cloud publishes both, and has the fewest IOPS and MB/s that do the work.
+
+| Today | May become | When the cloud allows it | What it takes |
+|---|---|---|---|
+| Premium SSD or Standard SSD, locally redundant | Premium SSD v2 | a data disk with 512-byte sectors, not made from a gallery image, without Azure Disk Encryption or double encryption, on a VM whose size takes premium disks, where Premium SSD v2 is offered | the VM stopped and deallocated; first host caching, Write Accelerator and bursting off, Site Recovery off, and Azure Backup on its Enhanced policy. A shared disk is detached from its VMs. A cluster's volume is made anew from a snapshot |
+| Premium SSD on a higher performance tier than its size's | the same on a lower tier that does the work without bursts | always | nothing is stopped (a shared disk's VMs are); once in 12 hours |
+| Ultra Disk | Premium SSD v2 | as above, with sectors of either size, when it isn't shared | a new disk from a snapshot |
+| Premium SSD v2, Ultra Disk | the same with fewer IOPS and MB/s | always | nothing is stopped |
+| gp2 | gp3 | always | nothing is stopped |
+| gp3, io1, io2 | the same with fewer IOPS and MB/s | always | nothing is stopped |
+| io1 | io2 | on a Nitro instance | nothing is stopped |
+| st1, magnetic (standard) | sc1, st1 | a data volume of 125 GB or more, whose IOPS and MB/s are no more than the MB/s the new type has without bursts | nothing is stopped |
+
+### Cheaper disks with a 99% speed promise
+
+The same disks, with a type that does the same work and answers as soon, but that its cloud promises to keep at its speed 99% of the time instead of 99.9%. The line is only what that saves beyond **Cheaper disk types**. The report states the assumption beside the figure: a disk may be slower 1% of the time instead of 0.1%, and on Azure a VM on its own has a 99.5% uptime promise instead of 99.9%.
+
+- **Azure:** a Premium SSD without Write Accelerator, whose work a Standard SSD of its size and redundancy does without bursts. The VM is stopped and deallocated for the change, and bursting turned off first; a cluster's volume needs its app stopped. A Standard SSD's operations cost extra, which is taken off the saving: the last 14 days' average a second, plus one for each 256 KiB, at the region's dearest list price for them. A disk without 14 days of metrics stays.
+- **AWS:** an io1 volume becomes gp3 with the IOPS and MB/s that do the work, unless several instances share it. Nothing is stopped.
+
+### Stopped VMs still billed
+
+An Azure VM that was shut down from the inside (its state is Stopped) is charged for like one that runs, until it is deallocated. It saves its list price, with Windows where it pays for that, for a 730-hour month.
+
+Not counted: a VM on a dedicated host or reserved capacity, which are charged for all the same, one whose OS disk is its host's, which can't be deallocated, and one that another Azure service manages.
+
+### Cheaper VM types
+
+Every VM that runs and isn't a cluster's machine is compared with the types its cloud offers it where it is. It saves its list price less the cheapest one's, for the share of a 730-hour month that it ran in the last 14 days. The report states the assumption beside the figure: the next 14 days are like the last 14, and 30% is kept on top of the busiest minute. On AWS, an instance without detailed monitoring has its busiest 5 minutes.
+
+1. **What a VM must go on having** is its busiest minute of the last 14 days × 1.3, and no more than its type gives today: CPU, memory, what it sends, and the IOPS and MB/s of all its disks together; on Azure, also those of the host's cache and the temporary disk. It keeps room for its disks and network interfaces.
+   - What isn't known of a VM stays as it is today. Memory on AWS is known where the CloudWatch agent reports it for every hour the VM ran. A VM made, resized or (on AWS) started in the last 14 days keeps everything.
+   - A VM whose size an autoscaler or a scheduler goes by (one in a group that grows and shrinks, a Kubernetes or Amazon ECS machine) keeps all but what it sends. One whose disks a pool replaces keeps its disks' speed.
+2. **What it may become** has today's architecture, no more vCPUs, and a processor as new, whose vCPU is as fast as the cloud publishes today's. It has all that the VM has or uses, such as premium disks, trusted launch, its disk controller, boot mode, hypervisor and accelerated networking, and on Windows a temporary disk or none. Its zone offers it to you, and it has a list price and no retirement date.
+   - A type that may run above what it runs all day (Azure's B series, AWS's T family and flex types) must hold the busiest minute × 1.3 without that, unless today's type can't either.
+   - The VMs of a scale set or an Auto Scaling group take one type together, which holds what each of them needs.
+3. **These keep their type:** a VM on spot, a dedicated host or reserved capacity, or on capacity with a price of its own (an EC2 Capacity Block, an interruptible capacity reservation or a scheduled instance); one in a placement group or a group of several types; one with a local disk, its OS disk on its host, hibernation, an enclave, a confidential VM's protection, a processor feature or network interface that few types have, or an image that not every type takes; and one that another service of the cloud manages.
+
+Each VM is restarted for the change. A scale set's or a group's machines are replaced.
+
+### ARM VM types
+
+The same for a Linux VM that is rebuilt from an arm64 image, on an ARM type. The line is only what that saves beyond **Cheaper VM types**. The report states the assumption beside the figure: everything on the VM has an arm64 build. An ARM vCPU is a whole core, so a VM goes there only from a type whose vCPUs are threads of a core, and to a processor as new.
+
+### Non-production VMs off at nights and weekends
+
+A VM that isn't production, with a start and stop schedule of 12 hours from Monday to Friday, runs 60 of a week's 168 hours: 261 of a month's 730. It saves its list price, as the rows above leave it, for the hours it runs beyond those. The report states the assumption beside the figure: nobody uses them outside 12 hours on weekdays.
+
+A VM isn't production when its tags say so; where they say nothing, its name; on Azure, then its resource group and its subscription, by their tags and names, or a Dev/Test subscription. The words are dev, test, qa, uat, stage, staging, sandbox, demo, nonprod and preprod, whole. The words prod, production, prd and live say production, and where nothing is said a VM is production.
+
+Not counted: a VM that is charged for while it is off (a dedicated host, reserved capacity), one that can't be stopped or may end with it (an OS disk on its host, a one-time spot request), and one that another service of the cloud manages.
+
+### A 1-year commitment
+
+The machines that run all day at their regular price, as every row above and every Kubernetes step leaves them, cost less with a 1-year commitment and nothing paid upfront. The report states the assumption beside the figure: these machines run all year.
+
+- **A VM** runs all day when it ran at least 333 of the last 336 hours. One that was made or resized in them isn't counted, nor is one on spot, on a dedicated host or on capacity with a price of its own, one that a schedule turns off, or one that another service of the cloud manages.
+- **The price** is, on Azure, the 1-year reservation's, or the 1-year savings plan's for a size that has none; neither pays for Windows. On AWS it is the 1-year standard Reserved Instance's with nothing upfront, which is also the EC2 Instance Savings Plan's, and it pays for Windows too.
+- **Today's commitments come first.** What each cloud's bills show that they pay for, at regular prices, is taken off before anything is counted, from the machines that a commitment saves the largest share of. A bill that can't be read counts as no commitments, and is named.
+
+Commitments are bought for a number of machines of a type and region, so the report lists them that way.
+
 ## What is not in the saving
 
 **Not counted:**
 - discounts, reservations, savings plans and credits;
 - Kubernetes clusters other than AKS and EKS;
 - in clusters: storage other than the machines' own disks, network, load balancers, control-plane fees and licences, AKS Automatic's fee on machines, and pods not yet placed on a machine;
-- for disks: transaction and I/O request charges, bursting and snapshots; VMs' OS disks and root volumes; instance store; unmanaged (VHD) disks; scale-set (uniform) instances; unattached disks.
+- for VMs: charges for software other than Windows, data transfer and requests;
+- for disks: what today's disks are charged for transactions, I/O requests and bursting; snapshots; instance store; unmanaged (VHD) disks; scale-set (uniform) instances.
 
 **Named in the report, under Not in the saving yet, with the reason:**
 - a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
@@ -414,7 +495,12 @@ A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryptio
   - not enough free data-disk slots to build the pool beside today's disks;
   - a pool that would cost no less;
   - no group of mounts that can move: each one holds `/`, has a mount with no used space reported, or has a disk with no details, list price or metrics;
-- in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons.
+- in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
+- how many disks, attached and attached to nothing, have no list price, and how many a cluster or another service may manage;
+- how many attached disks have no metrics the run could read, host caching and no metrics, or no list price for a type they could become or for its operations;
+- how many stopped VMs have no list price;
+- how many machines have no price on a 1-year commitment;
+- how many VMs that run have no CPU metrics, no list price or a type their cloud doesn't list, and how many keep today's memory, disk speed or all of today's figures, with the reason.
 
 ## Where the figures come from
 

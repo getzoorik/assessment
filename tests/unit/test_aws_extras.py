@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Dict, List, Mapping, Optional, Sequence, Union
 from unittest import mock
 
+from tests.unit.ec2 import NO_FACTS
 from tests.unit.fleet import api_pod
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import karpenter, managed, node, provider, snapshot
@@ -83,15 +84,16 @@ def nodes(count: int = 2, group: str = "apps") -> List[Node]:
 
 def instance(number: int, *volumes: str) -> Ec2Instance:
     """Make instance i-0<number> with volumes attached."""
-    attached = tuple(AttachedVolume(f"/dev/sd{letter}", volume) for letter, volume in zip("abcd", volumes))
-    return Ec2Instance(f"i-0{number}", TYPE, "running", None, None, None, "/dev/sda", attached, 1)
+    attached = tuple(AttachedVolume(f"/dev/sd{letter}", volume, "") for letter, volume in zip("abcd", volumes))
+    return Ec2Instance(f"i-0{number}", TYPE, "running", None, None, None, "/dev/sda", attached, 1, NO_FACTS)
 
 
 def volume(name: str, number: int, sku: str = "gp2", size: int = 100, own: bool = True) -> EbsVolume:
     """Make a volume attached to instance i-0<number>, deleted with it when it is its own."""
     iops = {"gp2": max(100, 3 * size), "gp3": 3000, "io1": 1000}.get(sku)
     holders = (VolumeHolder(f"i-0{number}", own),)
-    return EbsVolume(name, sku, size, iops, 125 if sku == "gp3" else None, False, holders)
+    mbps = 125 if sku == "gp3" else None
+    return EbsVolume(name, sku, size, iops, mbps, False, "", "", "in-use", "", {}, False, holders)
 
 
 ROOTS = [volume(f"vol-{n}", n) for n in (1, 2)]

@@ -56,7 +56,7 @@ from zoorik.kubernetes.steps.spot import Spot, unpriced
 from zoorik.kubernetes.steps.startup import StartUp
 from zoorik.pricing.disks import DiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
-from zoorik.pricing.machines import Capacity, MachinePrices
+from zoorik.pricing.machines import Capacity, MachinePrices, System
 from zoorik.savings import Item, Kind, Place, Saving, counted
 from zoorik.system.workers import parallel
 
@@ -260,7 +260,7 @@ class KubernetesAssessment:
     def _hourly(self, key: PriceKey) -> float:
         """Give one machine type's hourly list price in a region, bought one way."""
         cloud, region, machine_type, capacity = key
-        return self._clouds[cloud].prices.hourly(region, machine_type, capacity)
+        return self._clouds[cloud].prices.hourly(region, machine_type, capacity, System.LINUX)
 
 
 def read_line(cluster: ClusterId, read: ClusterRead) -> str:

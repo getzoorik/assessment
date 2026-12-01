@@ -2,24 +2,33 @@
 
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Dict, List, Sequence
+from unittest import mock
 
+from tests.unit.bills import COMPUTE, DAYS, cost_and_usage, cost_month
 from tests.unit.clis import CloudTestCase, answer, aws, failing
+from tests.unit.ec2 import NO_FACTS, NO_TYPE_FACTS
 from zoorik.cloud.aws import (
     EC2_PRICES,
     INSTANCE_TYPES_TIMEOUT,
     PRICE_LIST_TIMEOUT,
     AttachedVolume,
+    AutoScalingGroup,
     AwsCli,
+    AwsCost,
     AwsScope,
-    Datapoint,
+    CloudWatchSeries,
     EbsVolume,
     Ec2Instance,
     EksCluster,
+    InstanceFacts,
     Invocation,
+    Maxima,
     PriceDimension,
     SpotPrice,
+    TypeFacts,
     VolumeHolder,
 )
 from zoorik.cloud.cli import Window, kubeconfig_file
@@ -210,9 +219,164 @@ class Ec2Test(CloudTestCase):
                 tags=None,
                 lifecycle=None,
                 root_device="/dev/xvda",
-                volumes=(AttachedVolume("/dev/xvda", "vol-root"), AttachedVolume("/dev/sdf", "vol-data")),
+                volumes=(AttachedVolume("/dev/xvda", "vol-root", ""), AttachedVolume("/dev/sdf", "vol-data", "")),
                 interfaces=1,
+                facts=NO_FACTS,
             ),
+        )
+
+    def facts(self, **changes: object) -> InstanceFacts:
+        """Read the facts of an instance whose record has changes."""
+        host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [instance("i-one", **changes)]}]})])
+        (found,) = AwsCli(host, StartedCommands()).instances("eu-west-1").read
+        return found.facts
+
+    def test_an_instance_says_how_it_is_bought_and_what_it_may_become(self) -> None:
+        """Each fact from its own field; a placement may leave any of its own out."""
+        found = self.facts(
+            LaunchTime="2025-01-15T08:00:00+00:00",
+            UsageOperation="RunInstances:0002",
+            Placement={"AvailabilityZone": "eu-west-1a", "Tenancy": "host", "GroupName": "placement-one"},
+            OutpostArn="arn:aws:outposts:eu-west-1:123456789012:outpost/op-01",
+            CapacityReservationId="cr-01",
+            HibernationOptions={"Configured": True},
+            EnclaveOptions={"Enabled": True},
+            Operator={"Managed": True, "Principal": "eks.amazonaws.com"},
+            EnaSupport=True,
+            CurrentInstanceBootMode="uefi",
+            RootDeviceType="instance-store",
+            ProductCodes=[{"ProductCodeId": "code-one", "ProductCodeType": "marketplace"}],
+            CpuOptions={"CoreCount": 1, "ThreadsPerCore": 2, "AmdSevSnp": "enabled"},
+            NetworkInterfaces=[{"InterfaceType": "efa", "PrivateIpAddresses": [{"Primary": True}]}],
+            TpmSupport="v2.0",
+            IamInstanceProfile={"Arn": "arn:aws:iam::123456789012:instance-profile/ecsInstanceRole", "Id": "AIP"},
+        )
+        expected = InstanceFacts(
+            launched="2025-01-15T08:00:00+00:00",
+            operation="RunInstances:0002",
+            zone="eu-west-1a",
+            outpost="arn:aws:outposts:eu-west-1:123456789012:outpost/op-01",
+            tenancy="host",
+            placement_group="placement-one",
+            reservation="cr-01",
+            hibernation=True,
+            enclave=True,
+            managed=True,
+            ena=True,
+            boot_mode="uefi",
+            root_on_host=True,
+            limited_image=True,
+            processor_feature=True,
+            network_feature=True,
+            tpm=True,
+            addresses=1,
+            profile="arn:aws:iam::123456789012:instance-profile/ecsInstanceRole",
+        )
+        self.assertEqual(found, expected)
+
+    def test_what_an_instance_says_no_to(self) -> None:
+        """A false is as good as nothing, and an EBS root volume isn't the host's."""
+        found = self.facts(
+            Placement={},
+            HibernationOptions={"Configured": False},
+            EnclaveOptions={"Enabled": False},
+            Operator={"Managed": False},
+            EnaSupport=False,
+            RootDeviceType="ebs",
+            ProductCodes=[{"ProductCodeId": "code-one", "ProductCodeType": "devpay"}],
+            Architecture="x86_64",
+            VirtualizationType="hvm",
+            CpuOptions={"AmdSevSnp": "disabled", "NestedVirtualization": "disabled"},
+            NetworkInterfaces=[{"InterfaceType": "interface", "Attachment": {"EnaSrdSpecification": {}}}],
+        )
+        self.assertEqual(found, NO_FACTS)
+
+    def test_an_image_that_not_every_type_takes(self) -> None:
+        """One sold on the Marketplace may be allowed on some types alone; few take 32 bits or a paravirtual image."""
+        for changes in (
+            {"ProductCodes": [{"ProductCodeType": "marketplace"}]},
+            {"Architecture": "i386"},
+            {"VirtualizationType": "paravirtual"},
+        ):
+            with self.subTest(changes):
+                self.assertTrue(self.facts(**changes).limited_image)
+
+    def test_each_processor_feature(self) -> None:
+        """Each is enough."""
+        for name in ("AmdSevSnp", "NestedVirtualization"):
+            with self.subTest(name):
+                self.assertTrue(self.facts(CpuOptions={name: "enabled"}).processor_feature)
+
+    def test_a_network_interface_of_a_special_kind(self) -> None:
+        """An EFA, any other kind, and one with ENA Express on; it may be any of the instance's."""
+        plain = {"InterfaceType": "interface"}
+        for odd in (
+            {"InterfaceType": "efa"},
+            {"InterfaceType": "trunk"},
+            {"InterfaceType": "interface", "Attachment": {"EnaSrdSpecification": {"EnaSrdEnabled": True}}},
+        ):
+            with self.subTest(odd):
+                self.assertTrue(self.facts(NetworkInterfaces=[plain, odd]).network_feature)
+
+    def test_the_most_addresses_of_a_network_interface(self) -> None:
+        """Of IPv4 or of IPv6, each with its blocks of addresses, whichever is more, on the interface with most."""
+        one: List[Dict[str, object]] = [{}]
+        two, three = one * 2, one * 3
+        for interfaces, most in (
+            ([], 0),
+            ([{"PrivateIpAddresses": three, "Ipv6Addresses": two}], 3),
+            ([{"PrivateIpAddresses": one, "Ipv6Addresses": two}], 2),
+            ([{"PrivateIpAddresses": one, "Ipv4Prefixes": three}], 4),
+            ([{"PrivateIpAddresses": one, "Ipv6Prefixes": two}], 2),
+            ([{"PrivateIpAddresses": one}, {"PrivateIpAddresses": three}], 3),
+        ):
+            with self.subTest(interfaces):
+                self.assertEqual(self.facts(NetworkInterfaces=interfaces).addresses, most)
+
+    def test_an_instance_is_named_by_its_name_tag_or_by_its_id(self) -> None:
+        """An instance with no tags, with no Name tag, and with an empty one."""
+        for tags, name in (
+            (None, "i-one"),
+            ([{"Key": "env", "Value": "dev"}], "i-one"),
+            ([{"Key": "Name", "Value": ""}], "i-one"),
+            ([{"Key": "Name", "Value": "web"}], "web"),
+        ):
+            host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [instance("i-one", Tags=tags)]}]})])
+            (found,) = AwsCli(host, StartedCommands()).instances("eu-west-1").read
+            with self.subTest(tags):
+                self.assertEqual(found.name, name)
+
+    def test_an_eks_node_is_told_by_its_tags(self) -> None:
+        """EKS tags its own nodes; another node names its cluster, and is EKS's only if the region has that cluster."""
+        for tags, clusters, node in (
+            ({"eks:cluster-name": "one"}, None, True),
+            ({"eks:eks-cluster-name": "one"}, None, True),
+            ({"aws:eks:cluster-name": "one"}, None, True),
+            ({"kubernetes.io/cluster/one": "owned"}, ["one", "two"], True),
+            ({"kubernetes.io/cluster/other": "owned"}, ["one", "two"], False),
+            ({"kubernetes.io/cluster/other": "", "kubernetes.io/cluster/two": ""}, ["one", "two"], True),
+            ({"Name": "eks:cluster-name"}, None, False),
+        ):
+            record = instance("i-one", Tags=[{"Key": key, "Value": value} for key, value in tags.items()])
+            calls = [answer(INSTANCES, {"Reservations": [{"Instances": [record]}]})]
+            if clusters is not None:
+                calls.append(answer(aws("eks", "list-clusters", "--region", "eu-west-1"), {"clusters": clusters}))
+            host, _ = self.host(calls)
+            cli = AwsCli(host, StartedCommands())
+            (found,) = cli.instances("eu-west-1").read
+            with self.subTest(tags):
+                self.assertIs(cli.eks_node("eu-west-1", found), node)
+
+    def test_auto_scaling_groups_are_read_by_their_names(self) -> None:
+        """One that mixes instances says so; one that can't be read is left out."""
+        fixed: Dict[str, object] = {"AutoScalingGroupName": "web", "MinSize": 2, "MaxSize": 5}
+        mixed = {**fixed, "AutoScalingGroupName": "jobs", "MixedInstancesPolicy": {"LaunchTemplate": {}}}
+        listing = aws("autoscaling", "describe-auto-scaling-groups", "--region", "eu-west-1")
+        host, _ = self.host([answer(listing, {"AutoScalingGroups": [fixed, {**fixed, "MinSize": None}, mixed]})])
+        web = AutoScalingGroup("web", 2, 5, mixed=False)
+        self.assertEqual(
+            AwsCli(host, StartedCommands()).auto_scaling_groups("eu-west-1"),
+            {"web": web, "jobs": replace(web, name="jobs", mixed=True)},
         )
 
     def test_instances_are_read_once_per_region(self) -> None:
@@ -225,7 +389,7 @@ class Ec2Test(CloudTestCase):
     def test_what_an_instance_leaves_out_is_read_as_none(self) -> None:
         """A root device it doesn't name, a tag with no value, and a mapping of no EBS volume; or no mappings at all."""
         mappings = [
-            {"DeviceName": "/dev/xvda", "Ebs": {"VolumeId": "vol-root"}},
+            {"DeviceName": "/dev/xvda", "Ebs": {"VolumeId": "vol-root", "AttachTime": "2025-01-15T08:00:00+00:00"}},
             {"DeviceName": "/dev/sdb", "VirtualName": "ephemeral0"},
             {"DeviceName": "/dev/sdc", "Ebs": {"Status": "attaching"}},
         ]
@@ -234,7 +398,8 @@ class Ec2Test(CloudTestCase):
         host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [odd, bare]}]})])
         first, second = AwsCli(host, StartedCommands()).instances("eu-west-1").read
         self.assertEqual((first.root_device, first.tags), (None, {"Name": ""}))
-        self.assertEqual((first.volumes, second.volumes), ((AttachedVolume("/dev/xvda", "vol-root"),), ()))
+        root = AttachedVolume("/dev/xvda", "vol-root", "2025-01-15T08:00:00+00:00")
+        self.assertEqual((first.volumes, second.volumes), ((root,), ()))
 
     def test_an_instance_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """So does a reservation without its instances: the first and the third of three instances are read."""
@@ -317,10 +482,16 @@ class Ec2Test(CloudTestCase):
             "Iops": 3000,
             "Throughput": 125,
             "MultiAttachEnabled": False,
+            "AvailabilityZone": "eu-west-1b",
+            "OutpostArn": "arn:aws:outposts:eu-west-1:123456789012:outpost/op-01",
+            "State": "in-use",
+            "CreateTime": "2025-01-15T08:00:00+00:00",
+            "Tags": [{"Key": "Name", "Value": "data"}],
+            "Operator": {"Managed": True},
             "Attachments": [
                 {"InstanceId": "i-one", "DeleteOnTermination": True},
                 {"InstanceId": "i-two", "DeleteOnTermination": False},
-                {"AssociatedResource": "task-one"},
+                {"InstanceOwningService": "ecs.amazonaws.com"},
             ],
         }
         st1: Dict[str, object] = {
@@ -330,15 +501,31 @@ class Ec2Test(CloudTestCase):
             "MultiAttachEnabled": False,
         }
         found = self.volumes([gp3, st1])
-        holders = (VolumeHolder("i-one", True), VolumeHolder("i-two", False), VolumeHolder("", False))
-        self.assertEqual(
-            found.read,
-            (
-                EbsVolume("vol-one", "gp3", 100, 3000, 125, False, holders),
-                EbsVolume("vol-two", "st1", 500, None, None, False, ()),
-            ),
+        one = EbsVolume(
+            id="vol-one",
+            volume_type="gp3",
+            size_gib=100,
+            iops=3000,
+            throughput=125,
+            multi_attach=False,
+            zone="eu-west-1b",
+            outpost="arn:aws:outposts:eu-west-1:123456789012:outpost/op-01",
+            state="in-use",
+            created="2025-01-15T08:00:00+00:00",
+            tags={"Name": "data"},
+            managed=True,
+            holders=(VolumeHolder("i-one", own=True), VolumeHolder("i-two", own=False), VolumeHolder("", own=False)),
         )
+        two = EbsVolume("vol-two", "st1", 500, None, None, False, "", "", "", "", {}, False, ())
+        self.assertEqual(found.read, (one, two))
         self.assertEqual(found.unreadable, ())
+
+    def test_a_regions_volumes_are_read_once(self) -> None:
+        """Both the disk part and the account part ask for them."""
+        host, _ = self.host([answer(aws("ec2", "describe-volumes", "--region", "eu-west-1"), {"Volumes": []})])
+        cli = AwsCli(host, StartedCommands())
+        none: Listed[EbsVolume] = Listed((), ())
+        self.assertEqual([cli.volumes("eu-west-1") for _ in range(2)], [none, none])
 
     def test_a_volume_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """The second of three doesn't say whether it is shared, so a pool can't take it as its instance's own."""
@@ -374,6 +561,32 @@ class Ec2Test(CloudTestCase):
         self.assertEqual(sorted(name for name, kind in types.items() if kind.gpu), ["g0.large", "g1.large", "g2.large"])
         self.assertFalse(types["m5.large"].gpu)
 
+    def test_a_types_accelerators_are_named(self) -> None:
+        """Of every kind, each by its number and name; a type that lists none has none."""
+        for info, named in (
+            ({"GpuInfo": {"Gpus": [{"Name": "T4", "Manufacturer": "NVIDIA", "Count": 4}]}}, "4 x T4"),
+            ({"InferenceAcceleratorInfo": {"Accelerators": [{"Name": "Inferentia", "Count": 1}]}}, "1 x Inferentia"),
+            ({"NeuronInfo": {"NeuronDevices": [{"Name": "Trainium2", "Count": 16}]}}, "16 x Trainium2"),
+            ({"FpgaInfo": {"Fpgas": [{"Name": "VU47P", "Count": 2}]}}, "2 x VU47P"),
+            ({"MediaAcceleratorInfo": {"Accelerators": [{"Name": "U30", "Count": 2}]}}, "2 x U30"),
+            ({"GpuInfo": {}}, ""),
+            ({}, ""),
+        ):
+            host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [{**instance_type("x1.large"), **info}]})])
+            with self.subTest(info):
+                kind = AwsCli(host, StartedCommands()).instance_types("eu-west-1")["x1.large"]
+                self.assertEqual(kind.facts.accelerators, named)
+
+    def test_what_a_type_says_of_ena_and_nitro_tpm(self) -> None:
+        """ENA that it needs or takes, and NitroTPM that it takes."""
+        for said, ena in (("required", True), ("supported", True), ("unsupported", False)):
+            record = {**instance_type("x1.large"), "NetworkInfo": {**NETWORK, "EnaSupport": said}}
+            record["NitroTpmSupport"] = said
+            host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [record]})])
+            facts = AwsCli(host, StartedCommands()).instance_types("eu-west-1")["x1.large"].facts
+            with self.subTest(said):
+                self.assertEqual((facts.ena, facts.tpm), (ena, said == "supported"))
+
     def test_an_offering_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """The type is offered in the zones its other offerings name."""
         offers = [
@@ -393,25 +606,45 @@ class Ec2Test(CloudTestCase):
         """
         full = {
             "InstanceType": "m5d.large",
-            "VCpuInfo": {"DefaultVCpus": 2},
+            "CurrentGeneration": True,
+            "Hypervisor": "nitro",
+            "SupportedBootModes": ["legacy-bios", "uefi"],
+            "NitroTpmSupport": "supported",
+            "VCpuInfo": {"DefaultVCpus": 2, "DefaultThreadsPerCore": 2},
             "MemoryInfo": {"SizeInMiB": 8192},
-            "ProcessorInfo": {"SupportedArchitectures": ["x86_64"]},
+            "ProcessorInfo": {"SupportedArchitectures": ["x86_64"], "SustainedClockSpeedInGhz": 3.1},
             "SupportedVirtualizationTypes": ["hvm"],
             "BurstablePerformanceSupported": False,
             "EbsInfo": {
                 "MaximumEbsAttachments": 27,
                 "AttachmentLimitType": "shared",
                 "NvmeSupport": "required",
-                "EbsOptimizedInfo": {"BaselineIops": 3600, "BaselineThroughputInMBps": 81.25},
+                "EbsOptimizedInfo": {
+                    "BaselineIops": 3600,
+                    "BaselineThroughputInMBps": 81.25,
+                    "MaximumIops": 18750,
+                    "MaximumThroughputInMBps": 593.75,
+                },
             },
             "InstanceStorageInfo": {"Disks": [{"Count": 1, "SizeInGB": 75}], "NvmeSupport": "required"},
             "NetworkInfo": {
                 "MaximumNetworkInterfaces": 6,
                 "Ipv4AddressesPerInterface": 10,
                 "DefaultNetworkCardIndex": 1,
+                "EnaSupport": "required",
                 "NetworkCards": [
-                    {"NetworkCardIndex": 0, "MaximumNetworkInterfaces": 4},
-                    {"NetworkCardIndex": 1, "MaximumNetworkInterfaces": 3},
+                    {
+                        "NetworkCardIndex": 0,
+                        "MaximumNetworkInterfaces": 4,
+                        "BaselineBandwidthInGbps": 0.75,
+                        "PeakBandwidthInGbps": 10.0,
+                    },
+                    {
+                        "NetworkCardIndex": 1,
+                        "MaximumNetworkInterfaces": 3,
+                        "BaselineBandwidthInGbps": 0.5,
+                        "PeakBandwidthInGbps": 5.0,
+                    },
                 ],
             },
         }
@@ -438,6 +671,22 @@ class Ec2Test(CloudTestCase):
         self.assertEqual((large.max_attachments, large.attachment_limit, large.ebs_nvme), (27, "shared", "required"))
         self.assertEqual((large.baseline_iops, large.baseline_mbps, large.store_disks), (3600, 81.25, 1))
         self.assertEqual((large.store_nvme, large.max_interfaces, large.ipv4_per_interface), ("required", 3, 10))
+        facts = TypeFacts(
+            current=True,
+            clock_ghz=3.1,
+            threads=2,
+            hypervisor="nitro",
+            boot_modes=("legacy-bios", "uefi"),
+            ena=True,
+            tpm=True,
+            # Over both of its network cards.
+            network_gbps=1.25,
+            network_burst_gbps=15.0,
+            burst_iops=18750,
+            burst_mbps=593.75,
+            accelerators="",
+        )
+        self.assertEqual((large.facts, micro.facts), (facts, NO_TYPE_FACTS))
         self.assertEqual((micro.burstable, micro.max_attachments, micro.baseline_iops), (True, None, None))
         self.assertEqual((micro.store_disks, micro.store_nvme, micro.hvm, large.hvm), (0, None, False, True))
         zones = cli.type_zones("eu-west-1")
@@ -521,37 +770,120 @@ class SystemsManagerTest(CloudTestCase):
 class MetricsAndPricesTest(CloudTestCase):
     """CloudWatch, the Price List and spot price history."""
 
-    def test_the_maximum_of_each_hour_is_read(self) -> None:
-        """Each datapoint gives its hour and its Maximum; an hour with no data may come without one."""
+    WINDOW = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
+    HOURS = ("2026-01-04T09:00:00+00:00", "2026-01-04T10:00:00+00:00")
+
+    def result(self, query: str, *values: float, status: str = "Complete") -> Dict[str, object]:
+        """Make one result of get-metric-data: a query's figures of the first hours."""
+        stamps = list(self.HOURS[: len(values)])
+        return {"Id": query, "Label": "", "Timestamps": stamps, "Values": list(values), "StatusCode": status}
+
+    def maxima(self, series: Sequence[CloudWatchSeries], *results: Dict[str, object]) -> List[Maxima]:
+        """Read series whose one call answers results."""
+        queries = json.dumps(
+            [
+                {
+                    "Id": f"m{index}",
+                    "MetricStat": {
+                        "Metric": {
+                            "Namespace": one.namespace,
+                            "MetricName": one.metric,
+                            "Dimensions": [{"Name": name, "Value": value} for name, value in one.dimensions],
+                        },
+                        "Period": 3600,
+                        "Stat": "Maximum",
+                    },
+                }
+                for index, one in enumerate(series)
+            ],
+            separators=(",", ":"),
+        )
         argv = aws(
             "cloudwatch",
-            "get-metric-statistics",
-            "--namespace",
-            "AWS/EBS",
-            "--metric-name",
-            "VolumeReadOps",
-            "--dimensions",
-            "Name=VolumeId,Value=vol-one",
+            "get-metric-data",
             "--start-time",
             "2026-01-04T09:00:00Z",
             "--end-time",
             "2026-01-05T09:00:00Z",
-            "--period",
-            "3600",
-            "--statistics",
-            "Maximum",
+            "--metric-data-queries",
+            queries,
             "--region",
             "eu-west-1",
         )
-        points = [
-            {"Timestamp": "2026-01-04T09:00:00Z", "Maximum": 600.0, "Unit": "Count"},
-            {"Timestamp": "2026-01-04T10:00:00Z", "Unit": "Count"},
+        host, _ = self.host([answer(argv, {"MetricDataResults": list(results)})])
+        return AwsCli(host, StartedCommands()).maxima("eu-west-1", series, self.WINDOW)
+
+    def test_the_maximum_of_each_hour_is_read_for_each_series(self) -> None:
+        """The series come in the order asked, with the hours of every page; one with no data has no hour."""
+        series = [CloudWatchSeries("AWS/EBS", name, (("VolumeId", "vol-one"),)) for name in ("a", "b", "c")]
+        page = {**self.result("m0", 30.0), "Timestamps": [self.HOURS[1]]}
+        results = [self.result("m2", 7), self.result("m0", 600.0), self.result("m1"), page]
+        first, second = self.HOURS
+        self.assertEqual(self.maxima(series, *results), [{first: 600.0, second: 30.0}, {}, {first: 7.0}])
+
+    def test_a_series_cloudwatch_couldnt_read_gives_the_reason(self) -> None:
+        """It fails on one series and leaves one out of its answer; the third is read."""
+        series = [CloudWatchSeries("AWS/EBS", name, (("VolumeId", "vol-one"),)) for name in ("a", "b", "c")]
+        failed, missing, good = self.maxima(
+            series, self.result("m0", 1.0, status="InternalError"), self.result("m2", 1.0, status="PartialData")
+        )
+        self.assertIsInstance(failed, CommandFailed)
+        self.assertEqual(str(failed), "CloudWatch gave no figures (InternalError)")
+        self.assertIsInstance(missing, CommandFailed)
+        self.assertEqual(str(missing), "CloudWatch gave no figures")
+        self.assertEqual(good, {self.HOURS[0]: 1.0})
+
+    def test_a_series_whose_result_cannot_be_read_gives_only_its_own_reason(self) -> None:
+        """Its figures are no list; the second is read, and what says no id is nobody's."""
+        series = [CloudWatchSeries("AWS/EBS", name, (("VolumeId", "vol-one"),)) for name in ("a", "b")]
+        odd, nobody = {**self.result("m0", 1.0), "Values": None}, {**self.result("", 1.0), "Id": None}
+        failed, good = self.maxima(series, odd, nobody, self.result("m1", 2.0))
+        self.assertIsInstance(failed, UnexpectedResponse)
+        path = "aws cloudwatch get-metric-data.MetricDataResults[0].Values"
+        self.assertEqual(str(failed), f"unexpected answer: {path} is missing")
+        self.assertEqual(good, {self.HOURS[0]: 2.0})
+
+    def split(self, series: Sequence[CloudWatchSeries]) -> List[List[str]]:
+        """Give the commands that read series, whose answers don't come."""
+        cli = mock.Mock(read=mock.Mock(return_value={"MetricDataResults": []}))
+        with mock.patch("zoorik.cloud.aws.CloudCli", return_value=cli):
+            AwsCli(self.host([])[0], StartedCommands()).maxima("eu-west-1", series, self.WINDOW)
+        return [call.args[0] for call in cli.read.call_args_list]
+
+    def test_series_are_read_100_a_call(self) -> None:
+        """201 series are calls of 100, 100 and 1, each with ids of its own."""
+        volumes = [CloudWatchSeries("AWS/EBS", "VolumeWriteBytes", (("VolumeId", f"vol-{n:017}"),)) for n in range(201)]
+        commands = [json.loads(argv[argv.index("--metric-data-queries") + 1]) for argv in self.split(volumes)]
+        self.assertEqual([len(queries) for queries in commands], [100, 100, 1])
+        self.assertEqual([queries[0]["Id"] for queries in commands], ["m0", "m0", "m0"])
+        asked = [query["MetricStat"]["Metric"]["Dimensions"][0]["Value"] for call in commands for query in call]
+        self.assertEqual(asked, [f"vol-{n:017}" for n in range(201)])
+
+    def test_a_calls_command_line_fits_on_windows(self) -> None:
+        """Series with long dimensions are fewer a call, so the line stays below Windows's 32,767 characters."""
+        dimensions = tuple((f"DimensionNumber{n}", "a-value-of-some-length") for n in range(8))
+        agents = [CloudWatchSeries("CWAgent", "mem_used_percent", dimensions) for _ in range(100)]
+        commands = self.split(agents)
+        self.assertGreater(len(commands), 1)
+        # A quote of the JSON takes a backslash of its own on the line.
+        lengths = [sum(len(arg) + arg.count('"') + 3 for arg in argv) for argv in commands]
+        self.assertLess(max(lengths), 32_767)
+
+    def test_a_metrics_series_are_listed_with_their_dimensions(self) -> None:
+        """A series that isn't as the API documents it leaves out only itself."""
+        argv = aws(
+            *("cloudwatch", "list-metrics", "--namespace", "CWAgent", "--metric-name", "mem_used_percent"),
+            *("--region", "eu-west-1"),
+        )
+        dimensions = [{"Name": "InstanceId", "Value": "i-01"}, {"Name": "ImageId", "Value": "ami-01"}]
+        metrics = [
+            {"Namespace": "CWAgent", "MetricName": "mem_used_percent", "Dimensions": dimensions},
+            {"Namespace": "CWAgent", "MetricName": "mem_used_percent"},
         ]
-        host, _ = self.host([answer(argv, {"Datapoints": points})])
-        window = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
+        host, _ = self.host([answer(argv, {"Metrics": metrics})])
         self.assertEqual(
-            AwsCli(host, StartedCommands()).volume_maxima("eu-west-1", "vol-one", "VolumeReadOps", window),
-            [Datapoint("2026-01-04T09:00:00Z", 600.0), Datapoint("2026-01-04T10:00:00Z", None)],
+            AwsCli(host, StartedCommands()).metric_series("eu-west-1", "CWAgent", "mem_used_percent"),
+            (CloudWatchSeries("CWAgent", "mem_used_percent", (("InstanceId", "i-01"), ("ImageId", "ami-01"))),),
         )
 
     def test_price_products_are_parsed_with_their_on_demand_prices(self) -> None:
@@ -639,9 +971,66 @@ class MetricsAndPricesTest(CloudTestCase):
         host, _ = self.host([answer(argv, {"SpotPriceHistory": [entry, nameless]})])
         at = datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc)
         self.assertEqual(
-            AwsCli(host, StartedCommands()).spot_prices("eu-west-1", at),
+            AwsCli(host, StartedCommands()).spot_prices("eu-west-1", "Linux/UNIX", at),
             [SpotPrice("m5.large", "eu-west-1a", 0.035, "t1")],
         )
+
+    def test_a_bill_is_read_in_its_months_and_pages(self) -> None:
+        """30 days touch two months, each with its own groups. An empty token, like none, ends the pages."""
+        lines = (COMPUTE, ["Usage"], ["USAGE_TYPE", "OPERATION"])
+        box, other = ("EU-BoxUsage:m6i.xlarge", "RunInstances"), ("EU-BoxUsage:m6i.large", "RunInstances:0002")
+        first = {
+            "ResultsByTime": [
+                cost_month([(box, "432.0000000000", "Hrs", "86.4000000000")]),
+                cost_month([(box, "288", "Hrs", "57.6"), (other, "1.5", "N/A", "0.15")]),
+            ],
+            "NextPageToken": "page-two",
+        }
+        second = {"ResultsByTime": [cost_month([]), cost_month([(other, "2", "Hrs", "0.2")])], "NextPageToken": ""}
+        calls = [answer(cost_and_usage(*lines), first), answer(cost_and_usage(*lines, "page-two"), second)]
+        host, _ = self.host(calls)
+        kinds = {"SERVICE": (COMPUTE,), "RECORD_TYPE": ("Usage",)}
+        self.assertEqual(
+            AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE", "OPERATION"), DAYS),
+            [
+                AwsCost(box, 432.0, "Hrs", 86.4),
+                AwsCost(box, 288.0, "Hrs", 57.6),
+                AwsCost(other, 1.5, "N/A", 0.15),
+                AwsCost(other, 2.0, "Hrs", 0.2),
+            ],
+        )
+
+    def test_a_bill_of_another_shape_is_unexpected(self) -> None:
+        """A metric that isn't there fails the bill, and is named by its place."""
+        group = {"Keys": ["EU-EBS:VolumeUsage.gp3"], "Metrics": {"UsageQuantity": {"Amount": "1", "Unit": "GB-Mo"}}}
+        argv = cost_and_usage("EC2 - Other", ["Usage"], ["USAGE_TYPE"])
+        host, _ = self.host([answer(argv, {"ResultsByTime": [{"Groups": [group]}]})])
+        place = r"aws ce get-cost-and-usage\.ResultsByTime\[0\]\.Groups\[0\]\.Metrics\.NetAmortizedCost"
+        with self.assertRaisesRegex(UnexpectedResponse, rf"^unexpected answer: {place} is missing$"):
+            kinds = {"SERVICE": ("EC2 - Other",), "RECORD_TYPE": ("Usage",)}
+            AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS)
+
+    def test_a_group_without_a_value_for_each_dimension_is_unexpected(self) -> None:
+        """A usage type alone, where its operation was asked for too, or no name at all."""
+        dimensions = ("USAGE_TYPE", "OPERATION")
+        argv = cost_and_usage(COMPUTE, ["Usage"], dimensions)
+        kinds = {"SERVICE": (COMPUTE,), "RECORD_TYPE": ("Usage",)}
+        place = r"aws ce get-cost-and-usage\.ResultsByTime\[0\]\.Groups\[0\]\.Keys"
+        for keys in (["EU-BoxUsage:m6i.xlarge"], [], ["EU-BoxUsage:m6i.xlarge", "RunInstances", "EU"]):
+            with self.subTest(keys=keys):
+                host, _ = self.host([answer(argv, {"ResultsByTime": [cost_month([(keys, "720", "Hrs", "144")])]})])
+                message = rf"^unexpected answer: {place} is not one value for each dimension$"
+                with self.assertRaisesRegex(UnexpectedResponse, message):
+                    AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, dimensions, DAYS)
+
+    def test_cost_explorers_own_limit_is_a_throttle(self) -> None:
+        """Its LimitExceededException is tried again, as every throttled call is."""
+        argv = cost_and_usage("EC2 - Other", ["Usage"], ["USAGE_TYPE"])
+        limited = "An error occurred (LimitExceededException) when calling the GetCostAndUsage operation: ..."
+        host, runner = self.host([failing(argv, limited), answer(argv, {"ResultsByTime": []})])
+        kinds = {"SERVICE": ("EC2 - Other",), "RECORD_TYPE": ("Usage",)}
+        self.assertEqual(AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS), [])
+        self.assertEqual(len(runner.argvs), 2)
 
     def test_every_call_names_its_region(self) -> None:
         """No aws call takes its region from the environment or a profile."""

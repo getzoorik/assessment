@@ -8,6 +8,9 @@ from zoorik.errors import UnexpectedResponse
 
 Value = TypeVar("Value")
 
+# No API gives a number past 64 bits.
+MOST = 2**63
+
 
 def parse_json(text: str, source: str) -> object:
     """Parse a whole answer from source; an empty or malformed answer is unexpected."""
@@ -29,6 +32,15 @@ def texts_of(value: object, path: str) -> List[str]:
     if not all(isinstance(item, str) for item in items):
         raise UnexpectedResponse(f"unexpected answer: {path} is not a list of texts")
     return [str(item) for item in items]
+
+
+def numbers_of(value: object, path: str) -> List[float]:
+    """Read an answer that is a list of numbers."""
+    items = _list(value, path)
+    numbers = [float(item) for item in items if isinstance(item, (int, float)) and _is_number(item)]
+    if len(numbers) != len(items):
+        raise UnexpectedResponse(f"unexpected answer: {path} is not a list of numbers")
+    return numbers
 
 
 @dataclass(frozen=True)
@@ -62,6 +74,11 @@ def listed(records: Iterable["Record"], read: Callable[["Record"], Value]) -> Li
     return Listed(tuple(values), tuple(unreadable))
 
 
+def _is_number(value: float) -> bool:
+    """Tell whether a value is a number; true and false are whole numbers to Python, and NaN is within no limits."""
+    return not isinstance(value, bool) and -MOST <= value <= MOST
+
+
 def _list(value: object, path: str) -> List[object]:
     """Give value as a list, or raise UnexpectedResponse naming path."""
     if not isinstance(value, list):
@@ -73,6 +90,7 @@ class Record:
     """One JSON object of an answer, read field by field.
 
     A required field that is missing or null, or any field of another type, raises UnexpectedResponse naming its path.
+    A number past 64 bits is of another type.
     An optional field, one the API documents as left out or sent as null when it doesn't apply, reads as None.
     """
 
@@ -106,7 +124,7 @@ class Record:
     def optional_integer(self, key: str) -> Optional[int]:
         """Read an optional whole number."""
         value = self._fields.get(key)
-        if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+        if value is None or (isinstance(value, int) and _is_number(value)):
             return value
         raise self._wrong(key, "a whole number")
 
@@ -119,7 +137,7 @@ class Record:
         value = self._fields.get(key)
         if value is None:
             return None
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float)) and _is_number(value):
             return float(value)
         raise self._wrong(key, "a number")
 
@@ -161,6 +179,10 @@ class Record:
         value = self._fields.get(key)
         return None if value is None else texts_of(value, f"{self.path}.{key}")
 
+    def numbers(self, key: str) -> List[float]:
+        """Read a required list of numbers."""
+        return numbers_of(self._present(key, self._fields.get(key)), f"{self.path}.{key}")
+
     def keyed_records(self, key: str) -> List["Record"]:
         """Read a required object whose values are objects under ids, as the AWS Price List's terms are."""
         return self._present(key, self.optional_keyed_records(key))
@@ -186,6 +208,21 @@ class Record:
         if isinstance(value, dict) and all(isinstance(item, str) for item in value.values()):
             return {str(name): str(item) for name, item in value.items()}
         raise self._wrong(key, "an object of texts")
+
+    def known_texts(self, key: str) -> Dict[str, str]:
+        """Read the texts an object holds under names, such as tags, leaving out anything else; none when it's unset."""
+        value = self._fields.get(key)
+        items = value.items() if isinstance(value, dict) else ()
+        return {str(name): item for name, item in items if isinstance(item, str)}
+
+    def table(self, columns: str, rows: str) -> List["Record"]:
+        """Read a required list of rows, each a list of values in the order of the columns, as objects by column."""
+        names = [column.text("name") for column in self.records(columns)]
+        path = f"{self.path}.{rows}"
+        return [
+            Record(dict(zip(names, _list(row, f"{path}[{index}]"))), f"{path}[{index}]")
+            for index, row in enumerate(_list(self._fields.get(rows), path))
+        ]
 
     def _present(self, key: str, value: Optional[Value]) -> Value:
         """Give a required field's value; a missing or null one is unexpected."""

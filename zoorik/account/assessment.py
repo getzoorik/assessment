@@ -1,0 +1,137 @@
+"""The account part of the run: each cloud's disks and VMs, read beside the other parts, and what they can save."""
+
+from dataclasses import dataclass, replace
+from typing import AbstractSet, Iterable, Sequence, Tuple
+
+from zoorik.account.aws_disk_types import AwsDiskTypes
+from zoorik.account.aws_inventory import AwsAccount
+from zoorik.account.aws_machines import AwsVmTypes
+from zoorik.account.azure_disk_types import AzureDiskTypes
+from zoorik.account.azure_inventory import AzureAccount
+from zoorik.account.azure_machines import AzureVmTypes
+from zoorik.account.billing import Bills
+from zoorik.account.cheaper_disks import CheaperDisks, CloudDisks
+from zoorik.account.cheaper_machines import CheaperMachines
+from zoorik.account.commitment import always_on, one_year
+from zoorik.account.disk_loads import DiskLoads
+from zoorik.account.free_disks import free_disks
+from zoorik.account.machines import CloudMachines
+from zoorik.account.model import AccountEstate, AccountInventory
+from zoorik.account.reading import lowercase
+from zoorik.account.running import read_fleet
+from zoorik.account.scheduled_machines import scheduled_machines
+from zoorik.account.stopped_machines import stopped_machines
+from zoorik.cloud.aws import AwsCli, AwsScope
+from zoorik.cloud.azure import AzureCli, AzureScope
+from zoorik.cloud.cli import Window
+from zoorik.cloud.keys import AWS, AZURE
+from zoorik.console import ConsolePart
+from zoorik.metrics.model import UseMetrics, metric_window
+from zoorik.pricing.azure_disks import AzureDiskPrices
+from zoorik.pricing.disks import DiskPrices
+from zoorik.pricing.machines import AllDay, MachinePrices
+from zoorik.savings import Saving
+from zoorik.system.clock import Clock
+
+
+@dataclass(frozen=True)
+class AccountCloud:
+    """One cloud as the account part reads it: its disks and VMs, and what each of them are counted by."""
+
+    key: str
+    inventory: AccountInventory
+    # What the inventory reads a few at a time, for the status line.
+    reads: str
+    disks: CloudDisks
+    machines: CloudMachines
+
+
+def azure_account(
+    cli: AzureCli, scope: AzureScope, disk_prices: AzureDiskPrices, machine_prices: MachinePrices, metrics: UseMetrics
+) -> AccountCloud:
+    """Read the disks and VMs of scope's subscriptions through cli, and count them by their prices and metrics."""
+    disks = CloudDisks(disk_prices, AzureDiskTypes(disk_prices, metrics), metrics)
+    machines = CloudMachines(machine_prices, AzureVmTypes(cli), metrics)
+    return AccountCloud(AZURE, AzureAccount(cli, scope), "VM size lists", disks, machines)
+
+
+def aws_account(
+    cli: AwsCli, scope: AwsScope, disk_prices: DiskPrices, machine_prices: MachinePrices, metrics: UseMetrics
+) -> AccountCloud:
+    """Read the disks and VMs of scope's regions through cli, and count them by their prices and metrics."""
+    disks = CloudDisks(disk_prices, AwsDiskTypes(), metrics)
+    machines = CloudMachines(machine_prices, AwsVmTypes(cli), metrics)
+    return AccountCloud(AWS, AwsAccount(cli, scope), "regions", disks, machines)
+
+
+@dataclass(frozen=True)
+class AccountRead:
+    """What each cloud's account holds, and the metric window it was read for."""
+
+    window: Window
+    estates: Tuple[AccountEstate, ...]
+
+
+class AccountAssessment:
+    """The account part: reads each cloud's disks and VMs, and works out what the customer can save on them."""
+
+    def __init__(self, clouds: Sequence[AccountCloud], clock: Clock, console: ConsolePart) -> None:
+        """Assess the accounts of clouds, in their order, writing to console."""
+        self._clouds = tuple(clouds)
+        self._clock = clock
+        self._console = console
+
+    def read(self) -> AccountRead:
+        """Read every cloud's disks and VMs."""
+        window = metric_window(self._clock)
+        found = [cloud.inventory.read(window, self._console.progress(cloud.reads)) for cloud in self._clouds]
+        return AccountRead(window, tuple(found))
+
+    def count(
+        self,
+        account: AccountRead,
+        taken: AbstractSet[str],
+        pooled_vms: AbstractSet[str],
+        all_day: Sequence[AllDay],
+        bills: Bills,
+    ) -> Tuple[Saving, ...]:
+        """Give what the customer can save on what was read, row by row.
+
+        The disks in taken are saved on elsewhere, in pools of the VMs in pooled_vms, both by their ids. The machines
+        of all_day are the clusters' that run all day, and bills say what today's commitments pay for.
+        """
+        return (*self._on_disks(account, taken), *self._on_machines(account, pooled_vms, all_day, bills))
+
+    def _on_disks(self, account: AccountRead, taken: AbstractSet[str]) -> Iterable[Saving]:
+        """Give what can be saved on the disks."""
+        elsewhere = lowercase(taken)
+        disks = [disk for estate in account.estates for disk in estate.disks if disk.id.lower() not in elsewhere]
+        clouds = {cloud.key: cloud.disks for cloud in self._clouds}
+        prices = {key: cloud.prices for key, cloud in clouds.items()}
+        unread = [text for estate in account.estates for text in estate.disks_unread]
+        yield lacking(unread, free_disks(disks, prices, self._console.progress("unattached disk prices")))
+        for row in CheaperDisks(clouds, account.window, self._console).savings(disks):
+            yield lacking(unread, row)
+
+    def _on_machines(
+        self, account: AccountRead, pooled: AbstractSet[str], all_day: Sequence[AllDay], bills: Bills
+    ) -> Iterable[Saving]:
+        """Give what can be saved on the VMs, and on the clusters' machines that run all day."""
+        machines = [machine for estate in account.estates for machine in estate.machines]
+        clouds = {cloud.key: cloud.machines for cloud in self._clouds}
+        unread = [text for estate in account.estates for text in estate.machines_unread]
+        yield lacking(unread, stopped_machines(machines, clouds, self._console))
+        fleet = read_fleet(machines, clouds, account.window, self._console)
+        disks = {cloud.key: cloud.disks for cloud in self._clouds}
+        every = [disk for estate in account.estates for disk in estate.disks]
+        loads = DiskLoads(disks, every, account.window)
+        cheaper, on_arm, after = CheaperMachines(clouds, loads, pooled, self._console).savings(machines, fleet)
+        yield lacking(unread, cheaper)
+        yield lacking(unread, on_arm)
+        yield lacking(unread, scheduled_machines(after))
+        yield lacking(unread, one_year([*all_day, *always_on(after)], clouds, bills, self._console))
+
+
+def lacking(unread: Iterable[str], saving: Saving) -> Saving:
+    """Say first what couldn't be read of the account, in what a saving lacks."""
+    return replace(saving, unread=(*unread, *saving.unread))

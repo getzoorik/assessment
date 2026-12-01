@@ -16,6 +16,7 @@ from zoorik.cloud.cli import Host
 from zoorik.cloud.started import StartedCommands
 from zoorik.disks.assessment import SHARED, DiskCloud, DisksAssessment, aws_disks, azure_disks
 from zoorik.disks.model import DisksResult, Saving, VmResult
+from zoorik.disks.pools import TOO_BUSY
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 
@@ -160,6 +161,19 @@ class DisksFiguresTest(unittest.TestCase):
         """The pool is sized on the other hour alone, on Premium SSD v2: 200 GB at 14.59 against the P30's 130."""
         saving = saving_of(result_of("hour-without-maximum"), "vm-one")
         self.assertEqual((saving.pool_gb, saving.pool_cost, saving.monthly), (200, 14.59, 115.41))
+
+    def test_the_pool_is_sized_for_the_busiest_minute_and_not_for_the_hours_average(self) -> None:
+        """2,561 IOPS x 1.3 = 3,329.3 is more than the three P10s' 1,500, which 917 x 1.3 = 1,192.1 is not."""
+        result = result_of("busiest-minute")
+        self.assertEqual((result.today, result.saving), (130, 0))
+        self.assertEqual(vm_named(result, "vm-one").reasons, (TOO_BUSY,))
+
+    def test_only_a_disk_that_came_from_another_vm_is_not_measured(self) -> None:
+        """/data's disk, attached to nothing before, goes on the pool: 115.41; /logs's, let go by vm-two, stays."""
+        result = result_of("moved-disks")
+        self.assertEqual(saving_of(result, "vm-one").monthly, 115.41)
+        left = "/logs stays on its disks: its disk was detached in the last 14 days, so its activity is not known"
+        self.assertEqual(vm_named(result, "vm-one").left, (left,))
 
     def test_an_instance_saves_on_gp3(self) -> None:
         """Two 58 GiB gp3 volumes at 9.28 against a 500 GiB gp2 at 50: 40.72."""
