@@ -17,6 +17,7 @@ Or with pip: `pip install zoorik`, then `zoorik assess`. Either way it needs Pyt
 - [Where to run it](#where-to-run-it)
 - [What it counts](#what-it-counts)
 - [What it reads](#what-it-reads)
+- [What it costs to run](#what-it-costs-to-run)
 - [What it changes](#what-it-changes)
 - [What it sends](#what-it-sends)
 - [What it writes](#what-it-writes)
@@ -140,7 +141,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **The load balancers of EKS clusters,** in each region with an EKS cluster:
 - the Application Load Balancers (state, scheme, network, zones, kind of addresses, security groups and when each was made) and their tags, from `aws elbv2`;
-- only where two or more of a cluster could share one: each one's target groups, number of targets, listeners, certificates (their ARNs) and rules, and your account's quotas, from `aws elbv2`; its web ACL's ARN, from `aws wafv2`; the region's security groups (tags and inbound rules), from `aws ec2`; its requests over 14 days, from CloudWatch (RequestCount, HTTP_Fixed_Response_Count and HTTPCode_ELB_3XX_Count, 4XX and 5XX, each day's Sum); and the list prices of an hour and of a capacity unit, from the AWS Price List API. CloudWatch charges $0.01 for each 1,000 metrics read, so 200 load balancers cost 1 cent.
+- only where two or more of a cluster could share one: each one's target groups, number of targets, listeners, certificates (their ARNs) and rules, and your account's quotas, from `aws elbv2`; its web ACL's ARN, from `aws wafv2`; the region's security groups (tags and inbound rules), from `aws ec2`; its requests over 14 days, from CloudWatch (RequestCount, HTTP_Fixed_Response_Count and HTTPCode_ELB_3XX_Count, 4XX and 5XX, each day's Sum); and the list prices of an hour and of a capacity unit, from the AWS Price List API.
 
 ### VMs and disks
 
@@ -159,7 +160,7 @@ Your VMs, and every managed disk and EBS volume, those of Kubernetes volume clai
 **AWS, in each enabled region:**
 - **EC2:** your instances and EBS volumes, and the EBS limits of each instance type with data volumes (volume slots, baseline IOPS and throughput, whether its volumes are NVMe devices). For the types of your VMs, also each type's vCPUs, memory, processor, speeds and features, and which zones offer it (`describe-instance-type-offerings`). An instance tagged `eks:cluster-name`, `eks:eks-cluster-name` or `aws:eks:cluster-name`, or tagged `kubernetes.io/cluster/<name>` for an EKS cluster of its region, is an EKS node, and so is one that a node the run read says it is on.
 - **Systems Manager:** which instances its agent manages.
-- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, and for every other attached volume that a cheaper type may replace, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. For each instance that runs, also CPUUtilization, NetworkIn and NetworkOut, and the CloudWatch agent's mem_used_percent where the agent reports it. CloudWatch charges $0.01 for each 1,000 metrics read, so 250 volumes or instances cost 1 cent.
+- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, and for every other attached volume that a cheaper type may replace, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. For each instance that runs, also CPUUtilization, NetworkIn and NetworkOut, and the CloudWatch agent's mem_used_percent where the agent reports it.
 - **EC2 Auto Scaling:** the groups of your instances.
 - **The AWS Price List API:** EBS and EC2 list prices, through `aws pricing get-products`.
 
@@ -175,7 +176,7 @@ What may be charged for though nothing uses it.
 **AWS, in each enabled region:**
 - **EC2:** your Elastic IP addresses, NAT gateways, route tables, Site-to-Site VPN connections and capacity reservations. Of a VPN connection it reads only the id, the state, the concentrator and how large its tunnels are, so the keys of its tunnels never reach the run.
 - **Elastic Load Balancing:** your load balancers, of every kind.
-- **CloudWatch:** for each one that may be unused, 14 days of a metric or two, by the hour: ConsumedLCUs and NewConnectionCount or NewFlowCount of a load balancer, HealthyHostCount and UnHealthyHostCount of a Classic Load Balancer, TunnelState of a VPN connection, and AvailableInstanceCount of a capacity reservation. AWS charges $0.01 for each 1,000 metrics asked for.
+- **CloudWatch:** for each one that may be unused, 14 days of a metric or two, by the hour: ConsumedLCUs and NewConnectionCount or NewFlowCount of a load balancer, HealthyHostCount and UnHealthyHostCount of a Classic Load Balancer, TunnelState of a VPN connection, and AvailableInstanceCount of a capacity reservation.
 - **The AWS Price List API:** the list price of each, through `aws pricing get-products`.
 
 ### What you pay today
@@ -183,7 +184,22 @@ What may be charged for though nothing uses it.
 For each subscription and account with a cluster, a VM or a disk, what its machines and disks used and cost over the 30 whole days that end 3 days before the run, since the last days aren't all on a bill yet. It is read for the line **With your current discounts**, and to leave out of the 1-year commitment what your commitments pay for already.
 
 - **Azure:** Cost Management gives, for each meter of your virtual machines and storage, the quantity, the cost in USD and whether a reservation or a savings plan pays for it.
-- **AWS:** Cost Explorer gives, for each usage type and operation of your EC2 instances and for each usage type of their disks and network, the quantity, the cost, and whether a Reserved Instance or a Savings Plan pays for it. AWS charges $0.01 for each request: three for an account, so $0.03, and one more for each further page.
+- **AWS:** Cost Explorer gives, for each usage type and operation of your EC2 instances and for each usage type of their disks and network, the quantity, the cost, and whether a Reserved Instance or a Savings Plan pays for it.
+
+## What it costs to run
+
+The assessment is free. Of what it reads, your cloud charges only for these:
+
+| Read | List price | What a run asks for |
+|---|---|---|
+| CloudWatch's metrics | $0.01 for each 1,000 | 4 for each attached volume, 3 for each instance that runs and 1 more where the CloudWatch agent reports its memory, 5 for each load balancer that could be shared, 1 or 2 for each other resource that may be unused, and 1 for each provisioned control plane |
+| CloudWatch's list of metrics | $0.01 for each 1,000 requests, after the account's first million of a month | which instances the CloudWatch agent reports the memory of |
+| Cost Explorer | $0.01 for each request | 3 for the account, and 1 for each further page of an answer |
+| Azure Monitor's metrics | $0.01 for each 1,000 calls, after the subscription's first million of a month | a call for every 20 VMs, or fewer, of a subscription's region |
+
+So a run costs about 9 cents in an AWS account with 1,000 attached volumes and 500 instances: 6 for up to 6,000 metrics, and 3 for Cost Explorer.
+
+With 20 clusters, 300 VMs and 17 AWS regions, a run makes about 500 calls of `az`, `aws` and `kubectl`, and 10 more in each cluster while it samples its usage for 5 minutes. The read inside VMs makes about 450 more.
 
 ## What it changes
 
