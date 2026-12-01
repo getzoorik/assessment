@@ -321,6 +321,8 @@ class NotAssessed:
     region: str
     name: str
     reason: str
+    # Not so for one that is stopped, being made or being deleted: its cloud takes no change of it.
+    runs: bool = True
 
 
 @dataclass(frozen=True)
@@ -379,9 +381,9 @@ class KubernetesResult:
 
     @property
     def with_apps(self) -> Tuple[Place, ...]:
-        """Give where each cluster is, without those with no apps."""
+        """Give where each cluster is that may run apps: those read that have some, and those not read that run."""
         read = (each.cluster for each in self.clusters if each.cluster not in self.idle)
-        return places_of((*read, *self.not_assessed))
+        return places_of((*read, *(each for each in self.not_assessed if each.runs)))
 
 
 def places_of(clusters: Sequence[Union[ClusterId, NotAssessed]]) -> Tuple[Place, ...]:

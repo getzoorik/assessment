@@ -101,7 +101,7 @@ class AksSourceTest(CloudTestCase):
             ["cluster-running", "cluster-silent", "cluster-starting"],
         )
         self.assertEqual(
-            found.not_assessed, (NotAssessed(AZURE, SUB, "westeurope", "cluster-stopped", STOPPED_REASON),)
+            found.not_assessed, (NotAssessed(AZURE, SUB, "westeurope", "cluster-stopped", STOPPED_REASON, runs=False),)
         )
 
     def test_each_vcpu_of_a_cluster_of_aks_automatic_has_a_fee(self) -> None:
@@ -217,7 +217,7 @@ class EksSourceTest(unittest.TestCase):
         self.assertEqual(
             found.not_assessed,
             tuple(
-                NotAssessed(AWS, ACCOUNT, EU, status, f"the cluster's status is {status}")
+                NotAssessed(AWS, ACCOUNT, EU, status, f"the cluster's status is {status}", runs=False)
                 for status in ("CREATING", "DELETING", "FAILED", "PENDING")
             ),
         )

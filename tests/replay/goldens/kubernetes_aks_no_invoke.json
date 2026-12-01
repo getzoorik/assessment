@@ -31,14 +31,16 @@
     "cloud": "azure",
     "name": "cluster-private",
     "reason": "its API server is private (or limited to authorized IP ranges); run without --no-invoke to read it through az aks command invoke",
-    "region": "westeurope"
+    "region": "westeurope",
+    "runs": true
    },
    {
     "account": "sub-one",
     "cloud": "azure",
     "name": "cluster-ranges",
     "reason": "its API server is private (or limited to authorized IP ranges); run without --no-invoke to read it through az aks command invoke",
-    "region": "westeurope"
+    "region": "westeurope",
+    "runs": true
    }
   ],
   "saving": 0,

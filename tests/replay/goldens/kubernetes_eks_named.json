@@ -47,21 +47,24 @@
     "cloud": "aws",
     "name": "cluster-creating",
     "reason": "the cluster's status is CREATING",
-    "region": "eu-west-1"
+    "region": "eu-west-1",
+    "runs": false
    },
    {
     "account": "123456789012",
     "cloud": "aws",
     "name": "cluster-private",
     "reason": "API server not reachable from here: its endpoint is private, so run this from inside its VPC",
-    "region": "eu-west-1"
+    "region": "eu-west-1",
+    "runs": true
    },
    {
     "account": "123456789012",
     "cloud": "aws",
     "name": "cluster-public",
     "reason": "API server not reachable from here",
-    "region": "eu-west-1"
+    "region": "eu-west-1",
+    "runs": true
    }
   ],
   "saving": 0,

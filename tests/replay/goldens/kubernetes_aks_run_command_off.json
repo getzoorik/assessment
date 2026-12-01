@@ -44,7 +44,8 @@
     "cloud": "azure",
     "name": "cluster-private",
     "reason": "command invoke is turned off for this cluster",
-    "region": "westeurope"
+    "region": "westeurope",
+    "runs": true
    }
   ],
   "saving": 0,

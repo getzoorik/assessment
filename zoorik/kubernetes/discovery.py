@@ -170,7 +170,8 @@ class AksSource:
                 known.append(Known(aks_id(record), partial(self._facts.facts, record), machines))
                 way = self._way(record)
                 if isinstance(way, str):
-                    named.append(NotAssessed(AZURE, record.subscription, record.location, record.name, way))
+                    where, runs = aks_id(record), record.power != STOPPED
+                    named.append(NotAssessed(AZURE, where.account, where.region, where.name, way, runs))
                 else:
                     targets.append(way)
             named.extend(unreadable_aks(sub.id, each) for each in result.unreadable)
@@ -232,7 +233,7 @@ class EksDirect:
 def not_running(target: EksDirect) -> NotAssessed:
     """Name an EKS cluster that doesn't run, by its status."""
     where, reason = target.cluster, f"the cluster's status is {target.record.status}"
-    return NotAssessed(where.cloud, where.account, where.region, where.name, reason)
+    return NotAssessed(where.cloud, where.account, where.region, where.name, reason, runs=False)
 
 
 class EksSource:

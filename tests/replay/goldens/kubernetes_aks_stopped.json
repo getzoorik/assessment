@@ -30,7 +30,8 @@
     "cloud": "azure",
     "name": "cluster-stopped",
     "reason": "the cluster is stopped",
-    "region": "westeurope"
+    "region": "westeurope",
+    "runs": false
    }
   ],
   "saving": 0,

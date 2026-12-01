@@ -31,14 +31,16 @@
     "cloud": "azure",
     "name": "cluster-odd",
     "reason": "its record can't be read: location is missing",
-    "region": ""
+    "region": "",
+    "runs": true
    },
    {
     "account": "sub-one",
     "cloud": "azure",
     "name": "a cluster with no name",
     "reason": "its record can't be read: name is missing",
-    "region": "westeurope"
+    "region": "westeurope",
+    "runs": true
    }
   ],
   "saving": 0,

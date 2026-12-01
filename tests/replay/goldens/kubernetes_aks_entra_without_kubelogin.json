@@ -30,7 +30,8 @@
     "cloud": "azure",
     "name": "cluster-entra",
     "reason": "kubelogin is not installed; install it with az aks install-cli",
-    "region": "westeurope"
+    "region": "westeurope",
+    "runs": true
    }
   ],
   "saving": 0,
