@@ -1,6 +1,6 @@
 # zoorik
 
-Zoorik's free cloud cost assessment. One command reads your AKS and EKS clusters and the data disks of your VMs on Azure and AWS, estimates how much you could reduce your cloud cost, and writes one PDF report for you to email to founders@zoorik.com. It sends nothing anywhere.
+Zoorik's free cloud cost assessment. One command reads your AKS and EKS clusters and the VMs, disks, load balancers and other resources of your Azure and AWS accounts, estimates how much you could reduce your cloud cost, and writes one PDF report for you to email to founders@zoorik.com. It sends nothing anywhere.
 
 ```bash
 npx zoorik assess

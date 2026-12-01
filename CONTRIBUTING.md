@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping. This repo holds the `zoorik` Python package. Its one command, `zoorik assess`, reads the AKS and EKS clusters and the VM data disks of every Azure and AWS account the `az` and `aws` CLIs are signed in to, estimates a saving and writes one PDF report. The [README](README.md) says exactly what it reads, changes and writes. Read it first: it is our promise to the people who run it.
+Thanks for helping. This repo holds the `zoorik` Python package. Its one command, `zoorik assess`, reads the AKS and EKS clusters, VMs, disks, load balancers and other resources of every Azure and AWS account the `az` and `aws` CLIs are signed in to, estimates a saving and writes one PDF report. The [README](README.md) says exactly what it reads, changes and writes. Read it first: it is our promise to the people who run it.
 
 ## Before you start
 
@@ -52,8 +52,9 @@ zoorik/
                    HttpClient protocol), clock.py, prompt.py, workers.py, memo.py, env.py (the environment's facts)
                    and runtime.py
   cloud/           az and aws: cli.py (one CLI call, its JSON, the retry when throttled, the reasons), azure.py,
-                   aws.py, keys.py (each cloud's key and names), fields.py, premium_v2.py (where Azure takes Premium
-                   SSD v2), shell.py (which Cloud Shell) and started.py (what the run started in the cloud)
+                   aws.py, keys.py (each cloud's key and names), fields.py, gpus.py (a machine type's GPUs),
+                   premium_v2.py (where Azure takes Premium SSD v2), shell.py (which Cloud Shell) and started.py (what
+                   the run started in the cloud)
   kubectl/         the cluster reads: objects.py (the allowlist), api.py (KubeApi, Snapshot), direct.py (kubectl),
                    invoke.py (az aks command invoke), usage.py (kubectl top) and quantity.py
   pricing/         http.py (the one HTTP policy, the only user of urllib.request), retail.py (the Azure Retail
