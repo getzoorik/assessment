@@ -3,7 +3,7 @@
 import dataclasses
 import tempfile
 import unittest
-from typing import Dict, List
+from typing import Dict, List, Sequence, Tuple
 
 from tests.replay import golden
 from tests.replay.clusters import claim, container, owner, pod
@@ -12,8 +12,10 @@ from tests.replay.fake_cloud import FakeRun
 from tests.replay.kubernetes import (
     D4S_PRICES,
     MACHINE_PRICES,
+    REFUSED_AUTOSCALERS,
     REFUSED_AWS,
     REFUSED_AZURE,
+    REFUSED_CRON_JOBS,
     REFUSED_VOLUMES,
     SCENARIOS,
     VM_TYPES,
@@ -22,6 +24,7 @@ from tests.replay.kubernetes import (
     aks_node,
     azure_scenario,
     d4s_reads,
+    own_steps,
     quiet_hours,
     with_disks,
 )
@@ -34,7 +37,7 @@ from zoorik.cloud.cli import Host
 from zoorik.cloud.started import StartedCommands
 from zoorik.kubectl.direct import DOCS, KUBELOGIN_MISSING, UNREACHABLE, DirectKubeApi
 from zoorik.kubectl.invoke import InvokeKubeApi
-from zoorik.kubectl.objects import VOLUMES
+from zoorik.kubectl.objects import AUTOSCALERS, CRON_JOBS, VOLUMES
 from zoorik.kubernetes.assessment import (
     ClusterCloud,
     KubernetesAssessment,
@@ -49,7 +52,7 @@ from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.azure_disks import AzureDiskPrices
 from zoorik.pricing.fees import AwsFees, AzureFees
 from zoorik.pricing.machines import AwsMachinePrices, AzureMachinePrices
-from zoorik.savings import DIRECT, INDIRECT
+from zoorik.savings import DIRECT, INDIRECT, Kind
 from zoorik.system.process import Completed
 
 PART = "Kubernetes"
@@ -57,6 +60,7 @@ BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 FEWER = "Fewer copies at quiet times"
 GP3 = "Machine disks on gp3"
 ACCESS_DENIED = f"access denied (it needs cluster-wide read access; {DOCS})"
+NO_CRON_JOBS = f"cannot list cronjobs.batch: {ACCESS_DENIED}"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,9 +93,19 @@ def run(scenario: KubernetesScenario) -> Outcome:
     document: Dict[str, object] = {
         "console": fake.console.lines.get(PART, []),
         "started": started.note(),
-        "result": {**dataclasses.asdict(result), "today": result.today, "after": result.after, "saving": result.saving},
+        "result": {
+            **dataclasses.asdict(result, dict_factory=plain),
+            "today": result.today,
+            "after": result.after,
+            "saving": result.saving,
+        },
     }
     return Outcome(result, document, [*runner.unused(), *http.unused()])
+
+
+def plain(fields: Sequence[Tuple[str, object]]) -> Dict[str, object]:
+    """Give a value's fields as JSON takes them: a kind of name by the prefix its hash takes."""
+    return {name: value.value if isinstance(value, Kind) else value for name, value in fields}
 
 
 def result_of(name: str) -> KubernetesResult:
@@ -264,6 +278,42 @@ class QuietHoursTest(unittest.TestCase):
         )
         self.assertEqual(cluster.cost_notes, named)
         self.assertEqual([(line.capacity, line.quiet) for line in cluster.lines], [("regular", 3), ("regular", 1)])
+
+
+class OwnStepsTest(unittest.TestCase):
+    """What the customer saves with steps of their own, on a cluster read with kubectl."""
+
+    def test_the_customers_steps_take_the_cluster_from_1260_to_928_to_776_to_527(self) -> None:
+        """Without old's two pods: 98 for two machines on spot, and 5 x 166 for the others. Then report's is $14.
+
+        And then three of the other six machines go for half the week: 3 x 83 = $249.
+        """
+        cluster = only_cluster("aks-own-steps")
+        self.assertEqual((cluster.today, cluster.after), (1660, 1260))
+        rows = [(row.row, [(item.name, item.change, item.dollars) for item in row.items]) for row in cluster.manual]
+        old, report = ("old", "2 pods in CrashLoopBackOff", 332), ("report", "14 of 168 hours a week", 152)
+        api = ("api", "minimum 5 to 2 at quiet times", 249)
+        self.assertEqual(
+            rows,
+            [
+                ("Broken pods, and jobs for the hours they run", [old, report]),
+                ("Autoscalers in Git, Helm or KEDA", [api]),
+            ],
+        )
+
+    def test_unread_autoscalers_leave_no_row_of_the_managed_ones(self) -> None:
+        """Step 7's reason says why, and nothing is counted: old's 332 and report's 152 stay."""
+        calls = d4s_reads("cluster-one", own_steps(), (AUTOSCALERS, REFUSED_AUTOSCALERS))
+        rows = run(azure_scenario("own", calls, D4S_PRICES)).result.manual
+        self.assertEqual([(row.month, row.unread) for row in rows], [(484, ()), (0, ())])
+
+    def test_unread_cron_jobs_leave_the_scheduled_jobs_as_they_are_and_say_why(self) -> None:
+        """Old's 332 stays, and the row has the reason. A cluster with no scheduled job's pods has none."""
+        for cluster, reasons in ((own_steps(), (f"scheduled jobs: {NO_CRON_JOBS}",)), (quiet_hours(), ())):
+            with self.subTest(reasons):
+                calls = d4s_reads("cluster-one", cluster, (CRON_JOBS, REFUSED_CRON_JOBS))
+                row = run(azure_scenario("own", calls, D4S_PRICES)).result.manual[0]
+                self.assertEqual((row.month, row.unread), (332 if reasons else 0, reasons))
 
 
 class PartOneTest(unittest.TestCase):

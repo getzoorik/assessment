@@ -1,6 +1,7 @@
 """The command-invoke script, run on this computer against a made-up cluster.
 
-A stub kubectl serves the cluster's objects as kubectl get -o json gives them, and the cluster's top samples in turn.
+A stub kubectl serves the cluster's objects as kubectl get -o json gives them, and the cluster's top samples in turn,
+and a stub date gives the time they were listed at.
 The system's own sh, jq, awk, sort, gzip and base64 do the rest, so a test reads what the script itself prints. The
 script's PATH holds the stubs and links to those tools only, so no real kubectl is reachable from it.
 """
@@ -12,7 +13,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import List, Mapping, Optional, Sequence
 
-from tests.replay.clusters import Cluster, TopFailure
+from tests.replay.clusters import NOW, Cluster, TopFailure
 from zoorik.kubectl.invoke import script
 from zoorik.kubectl.objects import KINDS, OPTIONAL_KINDS, Json, Kind
 from zoorik.kubectl.usage import SampleWindow
@@ -40,6 +41,11 @@ top)
 *)
   echo "unexpected kubectl command: $*" >&2; exit 2 ;;
 esac
+"""
+# Writes one time, and what it was asked for to calls.
+STUB_DATE = f"""#!/bin/sh
+echo "date $*" >>"$STUB_DIR/calls"
+echo {NOW}
 """
 # Waits no time, and writes the wait to calls.
 STUB_SLEEP = """#!/bin/sh
@@ -89,6 +95,7 @@ def run_script(
             raise AssertionError(f"{tool} is not installed")
         os.symlink(found, os.path.join(tools, tool))
     write(os.path.join(tools, "kubectl"), STUB_KUBECTL, 0o755)
+    write(os.path.join(tools, "date"), STUB_DATE, 0o755)
     write(os.path.join(tools, "sleep"), STUB_SLEEP, 0o755)
     for kind in (*KINDS, *OPTIONAL_KINDS):
         if kind.name in failed:

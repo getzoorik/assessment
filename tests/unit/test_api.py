@@ -5,6 +5,7 @@ from dataclasses import replace
 from typing import Dict, List, Mapping, Sequence, Tuple, Union
 
 from tests.replay.clusters import (
+    READ_AT,
     SAMPLES,
     SMALL,
     claim,
@@ -22,7 +23,17 @@ from tests.replay.clusters import (
 from tests.replay.kubernetes import with_disks
 from zoorik.cloud.keys import AZURE
 from zoorik.kubectl.api import Snapshot, snapshot
-from zoorik.kubectl.objects import AUTOSCALERS, CLAIMS, CSI_NODES, KINDS, LIMIT_RANGES, OPTIONAL_KINDS, VOLUMES, Json
+from zoorik.kubectl.objects import (
+    AUTOSCALERS,
+    CLAIMS,
+    CRON_JOBS,
+    CSI_NODES,
+    KINDS,
+    LIMIT_RANGES,
+    OPTIONAL_KINDS,
+    VOLUMES,
+    Json,
+)
 from zoorik.kubectl.usage import top_table, usage_of
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.model import ClusterId, ClusterRead, Rate, StepResult
@@ -41,7 +52,7 @@ def read(objects: Mapping[str, Sequence[Json]], samples: Sequence[str], changes:
         kind.name: kept(kind, objects[kind.name]) for kind in OPTIONAL_KINDS
     }
     optional.update(changes)
-    return snapshot(items, optional, usage_of([top_table(sample) for sample in samples], None))
+    return snapshot(items, optional, usage_of([top_table(sample) for sample in samples], None), READ_AT)
 
 
 def steps(cluster: Snapshot) -> List[StepResult]:
@@ -78,6 +89,10 @@ class OptionalKindsTest(unittest.TestCase):
             AUTOSCALERS.name: (
                 {"metadata": {"namespace": "shop"}},
                 "horizontalpodautoscalers.autoscaling[0].spec is missing",
+            ),
+            CRON_JOBS.name: (
+                {"metadata": {"name": "nightly"}, "spec": {}},
+                "cronjobs.batch[0].metadata.namespace is missing",
             ),
         }
         for kind in OPTIONAL_KINDS:

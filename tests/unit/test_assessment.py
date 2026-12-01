@@ -2,16 +2,28 @@
 
 import unittest
 from dataclasses import replace
+from datetime import timedelta
 from fractions import Fraction
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
-from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, pool, state
+from tests.replay.clusters import READ_AT
+from tests.unit.fleet import TYPE, Costs, api_pod, disk, machine, placed, pool, state
+from tests.unit.test_broken_apps import searched_twice
 from tests.unit.test_cheaper_types import kind
 from tests.unit.test_collect import TYPE_LABEL, aks_read, node
 from zoorik.cloud.keys import AWS, AZURE
 from zoorik.errors import AssessmentError
 from zoorik.kubectl.api import Storage
-from zoorik.kubectl.objects import ADDON_MODE, CsiNode, InitContainer, LimitItem, LimitRange, PersistentVolumeClaim
+from zoorik.kubectl.objects import (
+    ADDON_MODE,
+    CsiNode,
+    InitContainer,
+    LimitItem,
+    LimitRange,
+    OwnerRef,
+    PersistentVolumeClaim,
+    Waiting,
+)
 from zoorik.kubectl.objects import Pod as ApiPod
 from zoorik.kubectl.usage import ContainerKey, Peak, Usage
 from zoorik.kubernetes.allocatable import TypeRoom
@@ -32,6 +44,7 @@ from zoorik.kubernetes.catalogue import AZURE_DISK, PREMIUM, SPOT_NODE, ULTRA
 from zoorik.kubernetes.collect import collect
 from zoorik.kubernetes.extras import Extra
 from zoorik.kubernetes.model import ClusterId, ClusterResult, KubernetesResult, Rate, StepResult
+from zoorik.kubernetes.steps.broken_apps import CRASHING
 from zoorik.kubernetes.steps.cheaper_types import Candidate, Planned
 from zoorik.kubernetes.steps.part_search import Part
 from zoorik.pricing.machines import Capacity
@@ -307,6 +320,54 @@ class AssessTest(unittest.TestCase):
         self.assertEqual(self.regular_and_spot(1000, ("S", 1200, 0.036), controller=None), [(bare, 219, 53)])
         self.assertEqual(self.regular_and_spot(3900, ("L", 7800, 0.06), controller=None), [(bare, 219, 44)])
 
+    def test_what_another_search_would_save_is_no_saving_of_a_broken_app(self) -> None:
+        """Web's four pods are on three T4s after the steps, $350, and a second search moves them to two and a T2: $307.
+
+        The broken app asks for nothing, so without it nothing more goes.
+        """
+        pods = [pod.source for pod in searched_twice(placed(api_pod("old", 0, 0), "m1")).pods]
+        result = self.with_a_broken_app(pods, NO_SPOT_PRICE, {"T4": (4000, 0.16), "T2": (2000, 0.1)})
+        self.assertEqual((result.after, result.manual[0].items), (350, ()))
+
+    def test_a_search_for_the_customers_steps_is_kept_by_what_the_cluster_costs_after_it(self) -> None:
+        """Two machines of 4 cores at $0.20, $0.05 on spot, hold 8 cores, 5 of them old's: 146 and 36.50, so $183.
+
+        Without old one of them holds the rest, on spot for $37, so old's going saves 146. A T3 of 3 cores at $0.15 with
+        no spot price costs less than the $146 of a regular one, but $110 after spot.
+        """
+        pods = [
+            api_pod("a", 1000, node="m1"),
+            api_pod("b", 2000, node="m2"),
+            api_pod("old-1", 3000, node="m1"),
+            api_pod("old-2", 2000, node="m2"),
+        ]
+        result = self.with_a_broken_app(pods, 0.05, {"T3": (3000, 0.15)})
+        self.assertEqual((result.after, [item.dollars for item in result.manual[0].items]), (183, [146]))
+
+    def with_a_broken_app(
+        self, pods: Sequence[ApiPod], spot: Price, candidates: Mapping[str, Tuple[int, float]]
+    ) -> ClusterResult:
+        """Assess a cluster of m1, m2 and m3 where the pods whose names start with old crash.
+
+        The machines may move to candidates of 8 GiB, each given by its name, its CPU and its price, with none on spot.
+        """
+        old = OwnerRef("StatefulSet", "old")
+        ago, crashing = READ_AT - timedelta(hours=3), (Waiting(CRASHING, 40),)
+        pods = [
+            replace(pod, controller=old, started=ago, waiting=crashing) if pod.name.startswith("old") else pod
+            for pod in pods
+        ]
+        agent_pool = {TYPE_LABEL: TYPE, "kubernetes.azure.com/agentpool": "apps"}
+        source = aks_read([node(name, agent_pool) for name in ("m1", "m2", "m3")], pods)
+        listed, planned = dict(prices(0.2, spot)), []
+        for name, (cpu, price) in candidates.items():
+            listed[(AZURE, REGION, name, Capacity.REGULAR)] = price
+            listed[(AZURE, REGION, name, Capacity.SPOT)] = f"no spot price for {name} in westeurope"
+            room = TypeRoom({"cpu": cpu, "memory": 8 * 2**30, "pods": 110}, {})
+            planned.append(Candidate(kind(name), room, {"zone-1": frozenset()}))
+        regular = Planned({Part(Capacity.REGULAR, "amd64"): tuple(planned)}, ())
+        return assess(Reading(CLUSTER, source, collect(CLUSTER, source)), {}, listed, regular, Costs())
+
     def regular_and_spot(
         self,
         cpu: int,
@@ -385,9 +446,26 @@ class PartOneTest(unittest.TestCase):
         self.assertEqual(part_one(KubernetesResult((), (), (), {})), ())
 
 
+class ManualTest(unittest.TestCase):
+    """What the customer can save with steps of their own, over every cluster."""
+
+    def test_a_row_is_one_over_every_cluster(self) -> None:
+        """$146 and $73 of broken pods are one row of $219, and what both clusters lack is named once."""
+        place = Place(AZURE, "sub-one", REGION, "cluster-one", "shop")
+        rows = [
+            Saving("broken pods", "", "Delete them.", (Item(Kind.WORKLOAD, name, place, "", dollars),), ("not read",))
+            for name, dollars in (("a", 73), ("b", 146))
+        ]
+        result = KubernetesResult(tuple(replace(cluster_result(CLUSTER), manual=(row,)) for row in rows), (), (), {})
+        self.assertEqual(
+            result.manual,
+            (Saving("broken pods", "", "Delete them.", (*rows[1].items, *rows[0].items), ("not read",)),),
+        )
+
+
 def cluster_result(where: ClusterId, *steps: StepResult) -> ClusterResult:
     """Give what the part found on a cluster that went through steps, and nothing else of it."""
-    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None, ())
+    return ClusterResult(where, (), steps, (), (), 0, 0, None, None, (), None, (), ())
 
 
 class LineResultsTest(unittest.TestCase):

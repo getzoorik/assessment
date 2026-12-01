@@ -47,6 +47,22 @@
       "today": 0
      }
     ],
+    "manual": [
+     {
+      "assumption": "the broken apps aren't needed, and each scheduled job takes as long as its longest kept run and an hour",
+      "items": [],
+      "row": "Broken pods, and jobs for the hours they run",
+      "todo": "Delete each broken app or scale it to 0, and run each scheduled job in a pool that scales to 0 between runs.",
+      "unread": []
+     },
+     {
+      "assumption": "2 copies hold each app for 12 hours a day",
+      "items": [],
+      "row": "Autoscalers in Git, Helm or KEDA",
+      "todo": "Set each minimum to 2 in its own file. Let an autoscaler that is told never to scale down do so, and leave an app that two of them hold only one.",
+      "unread": []
+     }
+    ],
     "not_machines": 0,
     "steps": [
      {

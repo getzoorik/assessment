@@ -12,7 +12,7 @@ each step is settled, which is to run the tail on it, so a step is measured by w
 
 from dataclasses import replace
 from math import fsum
-from typing import Callable, Dict, Iterable, Protocol, Sequence, Tuple
+from typing import AbstractSet, Callable, Dict, Iterable, Iterator, Protocol, Sequence, Tuple
 
 from zoorik.format import half_up
 from zoorik.kubernetes.model import WEEK, ClusterState, LineKey, Machine, Rate, StepResult, line_of
@@ -72,6 +72,25 @@ def everywhere(state: ClusterState, change: Callable[[Machine], Machine]) -> Clu
     return replace(state, machines=tuple(map(change, state.machines)), phases=phases)
 
 
+def without(state: ClusterState, keys: AbstractSet[str]) -> ClusterState:
+    """Give the state without some pods, and without the priced closed machines that these leave with no app.
+
+    A closed machine takes no other pods, so it goes with its own, but for one of an AKS cluster's System pools.
+    """
+    freed = {pod.node for pod in state.pods if pod.key in keys and not pod.overhead}
+    busy = {pod.node for pod in state.pods if pod.key not in keys and not pod.overhead}
+    gone = {
+        machine.name
+        for machine in state.machines
+        if machine.name in freed - busy and not (machine.open or machine.system or machine.rate is None)
+    }
+    return replace(
+        state,
+        machines=tuple(machine for machine in state.machines if machine.name not in gone),
+        pods=tuple(pod for pod in state.pods if pod.key not in keys and pod.node not in gone),
+    )
+
+
 def line_months(state: ClusterState) -> Dict[LineKey, int]:
     """Give each priced line's cost a month in whole dollars, over every hour of the week."""
     hours: Dict[LineKey, Dict[Rate, int]] = {}
@@ -109,12 +128,25 @@ class Pipeline:
     def run(self, state: ClusterState) -> Tuple[ClusterState, Tuple[StepResult, ...]]:
         """Run every step on state, and give the state the last one leaves, before its tail, and each step's costs."""
         results = []
+        for result, left in self.stages(state):
+            results.append(result)
+            state = left
+        return state, tuple(results)
+
+    def repeated(self, state: ClusterState) -> ClusterState:
+        """Run every step on state, and again for as long as that costs less, and give the state this leaves."""
+        left, _ = self.run(state)
+        while fleet_month(left.machines) < fleet_month(state.machines):
+            state, (left, _) = left, self.run(left)
+        return left
+
+    def stages(self, state: ClusterState) -> Iterator[Tuple[StepResult, ClusterState]]:
+        """Run every step on state, and give each one's costs and the state it leaves, before its tail."""
         before = month(self.settled(state))
         for step in self._steps:
             changed = step.apply(state)
-            after = month(self.settled(changed))
+            after = before if changed is state else month(self.settled(changed))
             if after > before:
                 changed, after = state, before
-            results.append(StepResult(step.name, step.row, step.assumption, step.todo, before, after))
+            yield StepResult(step.name, step.row, step.assumption, step.todo, before, after), changed
             state, before = changed, after
-        return state, tuple(results)

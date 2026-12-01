@@ -2,7 +2,7 @@
 
 import unittest
 
-from zoorik.savings import Item, Kind, Place, Saving, counted
+from zoorik.savings import Item, Kind, Place, Saving, counted, joined
 
 PLACE = Place("azure", "sub-1", "westeurope")
 
@@ -51,6 +51,29 @@ class CountedTest(unittest.TestCase):
         """$0.004 is $0.00, $0.006 is $0.01, and a cost isn't a saving."""
         found = counted([item("less", 0.004), item("cent", 0.006), item("cost", -1.0), item("none", 0.0)])
         self.assertEqual([each.name for each in found], ["cent"])
+
+
+class JoinedTest(unittest.TestCase):
+    """Savings of the same row as one."""
+
+    def test_a_row_has_the_items_of_all_its_savings_and_each_reason_once(self) -> None:
+        """Unused comes first, as it does in the list, with $5 before $2, and what both lack is named once."""
+        savings = [
+            Saving("Unused", "", "Delete them.", (item("a", 2.0),), ("access denied",)),
+            Saving("Stopped", "they stay off", "Deallocate them.", ()),
+            Saving("Unused", "", "Delete them.", (item("b", 5.0),), ("access denied", "timed out")),
+        ]
+        self.assertEqual(
+            joined(savings),
+            (
+                Saving("Unused", "", "Delete them.", (item("b", 5.0), item("a", 2.0)), ("access denied", "timed out")),
+                Saving("Stopped", "they stay off", "Deallocate them.", ()),
+            ),
+        )
+
+    def test_no_saving_is_no_row(self) -> None:
+        """Nothing was read, so nothing is said."""
+        self.assertEqual(joined([]), ())
 
 
 if __name__ == "__main__":

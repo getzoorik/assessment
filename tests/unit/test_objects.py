@@ -1,7 +1,9 @@
 """The allowlist: what is kept of each kind, the jq filter generated from it, and the typed objects read from it."""
 
+import json
 import unittest
 from dataclasses import replace
+from datetime import datetime
 from fractions import Fraction
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -10,16 +12,21 @@ from tests.replay.clusters import (
     CONTROLLER,
     DEFAULT_TOLERATIONS,
     LINUX_ONLY,
+    READ_AT,
     SMALL,
     SPREAD,
     SPREAD_PREFERRED,
+    STARTED,
     WEB_LABELS,
     autoscaler,
     container,
+    cron_job,
+    job,
     kept_autoscaler,
     node,
     owner,
     pod,
+    status,
     volume,
     writer,
 )
@@ -29,6 +36,8 @@ from zoorik.kubectl.api import Scaling, Snapshot, snapshot
 from zoorik.kubectl.objects import (
     ADDON_MODE,
     AUTOSCALER,
+    CRON_JOB,
+    JOB,
     JQ_HELPERS,
     KINDS,
     LIMIT_RANGE,
@@ -43,6 +52,7 @@ from zoorik.kubectl.objects import (
     AffinityTerm,
     Autoscaler,
     Container,
+    CronJob,
     CsiNode,
     Each,
     Fields,
@@ -62,16 +72,20 @@ from zoorik.kubectl.objects import (
     PersistentVolumeClaim,
     Pod,
     Requirement,
+    Run,
     SpreadConstraint,
     Taint,
     Toleration,
+    Waiting,
     Writer,
     jq,
     jq_filter,
     label_keys,
+    read_cron_job,
     read_limit_range,
     read_node,
     read_pod,
+    read_run,
     read_volume,
     slim,
     slim_page,
@@ -101,7 +115,7 @@ def read_small() -> Snapshot:
         kind.name: slim_page(page(kind.list_kind, list(SMALL.objects[kind.name])), kind).items
         for kind in (*KINDS, *OPTIONAL_KINDS)
     }
-    return snapshot({kind.name: kept[kind.name] for kind in KINDS}, kept, NO_USAGE)
+    return snapshot({kind.name: kept[kind.name] for kind in KINDS}, kept, NO_USAGE, READ_AT)
 
 
 def pods_by_name(read: Snapshot) -> Dict[str, Pod]:
@@ -109,16 +123,25 @@ def pods_by_name(read: Snapshot) -> Dict[str, Pod]:
     return {item.name: item for item in read.pods}
 
 
+def kept_run(raw: Json) -> Optional[Run]:
+    """Read a Job as the direct read keeps it, as a CronJob's run."""
+    return read_run(Record(slim(raw, JOB, "job"), "job"))
+
+
 class SlimTest(unittest.TestCase):
     """slim: only the allowed fields."""
 
     def test_a_node_keeps_only_its_allowed_fields(self) -> None:
-        """A node keeps its name, labels, taints, provider id, capacity, allocatable and kubelet version."""
+        """A node keeps its name, labels, taints, provider id, capacity, allocatable, version and when it was made."""
         raw = node("node-one", "westeurope-1")
         self.assertEqual(
             slim(raw, NODE, "nodes[0]"),
             {
-                "metadata": {"name": "node-one", "labels": raw["metadata"]["labels"]},
+                "metadata": {
+                    "name": "node-one",
+                    "labels": raw["metadata"]["labels"],
+                    "creationTimestamp": "2025-12-01T00:00:00Z",
+                },
                 "spec": {"providerID": raw["spec"]["providerID"]},
                 "status": {
                     "capacity": raw["status"]["capacity"],
@@ -161,7 +184,11 @@ class SlimTest(unittest.TestCase):
                     "topologySpreadConstraints": [SPREAD, SPREAD_PREFERRED],
                     "volumes": [],
                 },
-                "status": {"phase": "Running"},
+                "status": {
+                    "phase": "Running",
+                    "startTime": STARTED,
+                    "containerStatuses": [{"restartCount": 0, "state": {}}, {"restartCount": 0, "state": {}}],
+                },
             },
         )
 
@@ -205,6 +232,30 @@ class SlimTest(unittest.TestCase):
                     "behavior": {"scaleDown": {"selectPolicy": "Disabled"}},
                 },
             },
+        )
+
+    def test_a_job_and_a_cron_job_keep_only_their_allowed_fields(self) -> None:
+        """Of a Job its controller, its start and how its conditions stand; of a CronJob when it runs."""
+        self.assertEqual(
+            slim(job("shop", "report-1", "report", STARTED, "2026-01-01T01:00:00Z"), JOB, "jobs[0]"),
+            {
+                "metadata": {
+                    "name": "report-1",
+                    "namespace": "shop",
+                    "ownerReferences": [{"kind": "CronJob", "name": "report", "controller": True}],
+                },
+                "status": {
+                    "startTime": "2026-01-01T00:00:00Z",
+                    "conditions": [
+                        {"type": "Suspended", "status": "False", "lastTransitionTime": "2026-01-01T00:00:00Z"},
+                        {"type": "Complete", "status": "True", "lastTransitionTime": "2026-01-01T01:00:00Z"},
+                    ],
+                },
+            },
+        )
+        self.assertEqual(
+            slim(cron_job("shop", "report", "0 9 * * *"), CRON_JOB, "cronjobs[0]"),
+            {"metadata": {"name": "report", "namespace": "shop"}, "spec": {"schedule": "0 9 * * *", "suspend": False}},
         )
 
     def test_a_list_keeps_only_the_items_with_a_where_field_set(self) -> None:
@@ -260,12 +311,13 @@ class SlimPageTest(unittest.TestCase):
                 "nodes": 2,
                 "pods": 8,
                 "replicasets": 1,
-                "jobs": 1,
+                "jobs": 2,
                 "persistentvolumeclaims": 2,
                 "persistentvolumes": 4,
                 "csinodes": 2,
                 "limitranges": 1,
                 "horizontalpodautoscalers": 1,
+                "cronjobs": 1,
             },
         )
 
@@ -328,6 +380,7 @@ class ReadTest(unittest.TestCase):
                 capacity={"cpu": 4000, "memory": 16393364 * 1024, "pods": 110, "ephemeral-storage": 129886128 * 1024},
                 allocatable={"cpu": 3860, "memory": 12880532 * 1024, "pods": 110, "ephemeral-storage": 119703055367},
                 kubelet_version="v1.30.4",
+                created=datetime(2025, 12, 1),
             ),
         )
 
@@ -344,9 +397,9 @@ class ReadTest(unittest.TestCase):
             {"status": {"nodeInfo": {}}},
             {"status": {"capacity": None}},
         ]
-        for status in cases:
-            with self.subTest(status=status):
-                self.assertEqual(without(status), Node("node-one", {}, (), None, {}, {}, None))
+        for given in cases:
+            with self.subTest(status=given):
+                self.assertEqual(without(given), Node("node-one", {}, (), None, {}, {}, None))
         version = without({"status": {"nodeInfo": {"kubeletVersion": "v1.30.4"}}})
         self.assertEqual(version, Node("node-one", {}, (), None, {}, {}, "v1.30.4"))
 
@@ -379,12 +432,39 @@ class ReadTest(unittest.TestCase):
         )
         kept = slim_page(page("PodList", [two_owners]), PODS).items
         read = snapshot(
-            {**{kind.name: [] for kind in KINDS}, "pods": kept}, {kind.name: [] for kind in OPTIONAL_KINDS}, NO_USAGE
+            {**{kind.name: [] for kind in KINDS}, "pods": kept},
+            {kind.name: [] for kind in OPTIONAL_KINDS},
+            NO_USAGE,
+            READ_AT,
         )
         self.assertEqual(read.pods[0].controller, OwnerRef("ReplicaSet", "batch-7c9d8b"))
         self.assertEqual(self.pods["web-6d4b75cb6d-abcde"].controller, OwnerRef("ReplicaSet", "web-6d4b75cb6d"))
         self.assertIsNone(self.pods["step-one"].controller)
         self.assertIsNone(self.pods["debug"].controller)
+
+    def test_how_a_pod_does_is_read(self) -> None:
+        """When its node took it on, and which of its containers wait to run, why, and after how many restarts."""
+        statuses = [status("app", "CrashLoopBackOff", 16), status("proxy", "ImagePullBackOff"), status("agent")]
+        inits = [status("setup", "PodInitializing")]
+        raw = pod("shop", "web-0", "node-one", [container("app")], statuses=statuses)
+        raw["status"]["initContainerStatuses"] = inits
+        kept = slim(raw, POD, "pod")
+        self.assertNotIn("private", json.dumps(kept["status"]))
+        read = read_pod(Record(kept, "pod"))
+        self.assertEqual(read.started, datetime(2026, 1, 1))
+        self.assertEqual(
+            read.waiting,
+            (Waiting("PodInitializing", 0), Waiting("CrashLoopBackOff", 16), Waiting("ImagePullBackOff", 0)),
+        )
+
+    def test_a_pod_no_node_has_says_nothing_of_how_it_does(self) -> None:
+        """No time and no container's status; nor does one whose time, state or reason the API server left out."""
+        waiting = self.pods["web-6d4b75cb6d-fghij"]
+        self.assertEqual((waiting.started, waiting.waiting), (None, ()))
+        raw = pod("shop", "web-0", "node-one", [container("app")], started="5 Jan 2026")
+        raw["status"]["containerStatuses"] = [{"restartCount": 1}, {"restartCount": 2, "state": {"waiting": {}}}]
+        read = read_pod(Record(slim(raw, POD, "pod"), "pod"))
+        self.assertEqual((read.started, read.waiting), (None, (Waiting("", 2),)))
 
     def test_a_pod_owned_by_a_node_is_static(self) -> None:
         """Only the pod whose controller is a Node is static."""
@@ -472,6 +552,7 @@ class ReadTest(unittest.TestCase):
             (
                 Owned("ReplicaSet", "shop", "web-6d4b75cb6d", OwnerRef("Deployment", "web")),
                 Owned("Job", "batch", "report-28100000", OwnerRef("CronJob", "report")),
+                Owned("Job", "batch", "report-28099000", OwnerRef("CronJob", "report")),
             ),
         )
         self.assertEqual(
@@ -561,6 +642,59 @@ class ReadTest(unittest.TestCase):
                 InitContainer("proxy", {}, {}, (HostPort(8080, "TCP"),), sidecar=True),
             ),
         )
+
+    def test_a_node_whose_time_cant_be_read_is_read_with_none(self) -> None:
+        """Nothing is known of when it was made."""
+        raw = {"metadata": {"name": "node-one", "creationTimestamp": "5 Jan 2026"}}
+        self.assertIsNone(read_node(Record(slim(raw, NODE, "node"), "node")).created)
+
+    def test_a_run_is_read_from_a_job_that_a_cron_job_made(self) -> None:
+        """It runs from when it started to when it completed or failed, or goes on."""
+        started, at = datetime(2026, 1, 1), "2026-01-01T01:30:00Z"
+        self.assertEqual(
+            self.read.schedules.runs,
+            (
+                Run("batch", "report", started, None),
+                Run("batch", "report", datetime(2025, 12, 31), datetime(2025, 12, 31, 1)),
+            ),
+        )
+        conditions: Dict[str, Tuple[Json, Optional[datetime]]] = {
+            "completed": (
+                {"type": "Complete", "status": "True", "lastTransitionTime": at},
+                datetime(2026, 1, 1, 1, 30),
+            ),
+            "failed": ({"type": "Failed", "status": "True", "lastTransitionTime": at}, datetime(2026, 1, 1, 1, 30)),
+            "about to": ({"type": "SuccessCriteriaMet", "status": "True", "lastTransitionTime": at}, None),
+            "not": ({"type": "Complete", "status": "False", "lastTransitionTime": at}, None),
+            "no time": ({"type": "Complete", "status": "True"}, None),
+        }
+        for case, (condition, ended) in conditions.items():
+            with self.subTest(case):
+                raw = job("shop", "report-1", "report", STARTED)
+                raw["status"]["conditions"] = [condition]
+                self.assertEqual(kept_run(raw), Run("shop", "report", started, ended))
+
+    def test_a_job_that_no_cron_job_made_or_that_hasnt_started_is_no_run(self) -> None:
+        """Another controller's Job, one with no start yet, and one with no status."""
+        other = job("shop", "report-1", "report", STARTED)
+        other["metadata"]["ownerReferences"] = [owner("Workflow", "report")]
+        waiting = job("shop", "report-1", "report", STARTED)
+        del waiting["status"]["startTime"]
+        bare = job("shop", "report-1", "report", STARTED)
+        del bare["status"]
+        for raw in (other, waiting, bare):
+            with self.subTest(raw):
+                self.assertIsNone(kept_run(raw))
+
+    def test_a_cron_job_is_read(self) -> None:
+        """When it runs, and whether it is suspended: not where its object doesn't say so."""
+        self.assertEqual(self.read.schedules.cron_jobs, (CronJob("batch", "report", "0 0 * * *", suspended=False),))
+        for suspend, suspended in ((True, True), (False, False), (None, False)):
+            with self.subTest(suspend):
+                raw = cron_job("shop", "report", "@hourly")
+                raw["spec"]["suspend"] = suspend
+                read = read_cron_job(Record(slim(raw, CRON_JOB, "cronjob"), "cronjob"))
+                self.assertEqual(read, CronJob("shop", "report", "@hourly", suspended))
 
     def test_an_autoscaler_is_read(self) -> None:
         """An autoscaler names its target, its minimum, who wrote it and its metrics' types."""

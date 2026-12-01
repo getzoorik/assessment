@@ -4,11 +4,12 @@ import unittest
 from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
+from tests.replay.clusters import READ_AT
 from tests.unit.ec2 import NO_FACTS
 from tests.unit.fleet import api_pod
 from zoorik.cloud.aws import Ec2Instance
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.kubectl.api import Scaling, Snapshot, Storage
+from zoorik.kubectl.api import Scaling, Schedules, Snapshot, Storage
 from zoorik.kubectl.objects import (
     AffinityTerm,
     CsiNode,
@@ -49,6 +50,9 @@ TYPE_LABEL = "node.kubernetes.io/instance-type"
 DISK = "disk.csi.azure.com"
 FILES = {"file.csi.azure.com": UNBOUNDED}
 NO_VOLUMES = Storage((), (), (), None)
+NO_SCALING = Scaling((), None)
+NO_SCHEDULES = Schedules((), None, ())
+NO_USAGE = Usage({}, None)
 
 
 def node(name: str, labels: Mapping[str, str], provider_id: Optional[str] = None) -> Node:
@@ -66,7 +70,7 @@ def figures(state: ClusterState, *steps: Step) -> List[Tuple[int, int]]:
 
 def snapshot(nodes: Sequence[Node], pods: Sequence[ApiPod] = (), **kinds: Any) -> Snapshot:
     """Make a snapshot of nodes and pods, with any other kind given by name."""
-    made = Snapshot(tuple(nodes), tuple(pods), (), NO_VOLUMES, (), Scaling((), None), Usage({}, None))
+    made = Snapshot(tuple(nodes), tuple(pods), (), NO_VOLUMES, (), NO_SCALING, NO_USAGE, READ_AT, NO_SCHEDULES)
     return replace(made, **kinds)
 
 

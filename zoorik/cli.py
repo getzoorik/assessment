@@ -72,7 +72,12 @@ STEPS = (
     "  8. autoscalers at quiet times: those that nothing else sets go to a minimum\n"
     "     of 2 for 12 hours a day\n"
     "  9. machine disks on gp3 (EKS): where that costs less than gp2\n"
-    " 10. spot: 20% of the machines, rounded up, all month"
+    " 10. spot: 20% of the machines, rounded up, all month\n"
+    "\n"
+    "What you can change on your clusters yourself, on what those steps leave:\n"
+    "  - broken pods: delete the apps whose every pod crashes or can't start\n"
+    "  - scheduled jobs: run each in a pool that scales to 0 between its runs\n"
+    "  - autoscalers in Git, Helm or KEDA: set each minimum to 2 where it is kept"
 )
 # argparse's own width on an 80-column terminal, which the description is wrapped to by hand beside the steps.
 HELP_WIDTH = 78

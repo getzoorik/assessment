@@ -10,19 +10,22 @@ import gzip
 import hashlib
 import json
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Dict, List, Mapping, Optional, Sequence, Union
 
 from tests.replay.recording import Call
 from tests.replay.redact import narrow_pod_items
-from tests.replay.scenarios import az_call, call
+from tests.replay.scenarios import FACTS, az_call, call
 from zoorik.cloud.azure import AZURE, AccessProfile, AksCluster, AksSku
+from zoorik.cloud.cli import utc_text
 from zoorik.cloud.fields import Record
 from zoorik.format import MEBIBYTE
-from zoorik.kubectl.api import PAGE_SIZE, Scaling, Snapshot, Storage, snapshot
+from zoorik.kubectl.api import PAGE_SIZE, Scaling, Schedules, Snapshot, Storage, snapshot
 from zoorik.kubectl.invoke import script
 from zoorik.kubectl.objects import (
     AUTOSCALER,
     AUTOSCALERS,
+    CRON_JOBS,
     KINDS,
     LIMIT_RANGES,
     OPTIONAL_KINDS,
@@ -35,6 +38,12 @@ from zoorik.kubectl.objects import (
 )
 from zoorik.kubectl.usage import DEFAULT_SAMPLE_MINUTES, SampleWindow, Usage, peaks, top_table
 
+# When the kinds of a made-up cluster had been listed: no list takes any time of the run's clock.
+READ_AT = FACTS.started.replace(tzinfo=None)
+NOW = utc_text(READ_AT)
+# When the nodes were made, and since when the pods run.
+MADE = "2025-12-01T00:00:00Z"
+STARTED = "2026-01-01T00:00:00Z"
 KUBECONFIG = "<temp>/kube/one.yaml"
 TOP = ("top", "pods", "-A", "--containers", "--no-headers")
 # The cluster a command invoke reads: private, so the run reads it through command invoke.
@@ -105,6 +114,7 @@ def node(name: str, zone: str, **changes: Json) -> Json:
                 "kubernetes.azure.com/mode": "system",
             },
             "annotations": {"node.alpha.kubernetes.io/ttl": "0"},
+            "creationTimestamp": MADE,
         },
         "spec": {
             "providerID": f"azure:///subscriptions/sub-one/resourceGroups/group-one-nodes/providers/"
@@ -137,8 +147,24 @@ def container(name: str, requests: Optional[Json] = None, limits: Optional[Json]
     return record
 
 
+def status(name: str, waits: str = "", restarts: int = 0) -> Json:
+    """Make a container's status: it runs, or waits to for a reason, with fields the run never reads."""
+    waiting = {"waiting": {"reason": waits, "message": "private-message"}}
+    return {
+        "name": name,
+        "image": f"registry.example.test/private/{name}:1",
+        "ready": not waits,
+        "restartCount": restarts,
+        "state": waiting if waits else {"running": {"startedAt": STARTED}},
+        "lastState": {"terminated": {"exitCode": 1, "message": "private-message"}} if restarts else {},
+    }
+
+
 def pod(namespace: str, name: str, nodename: Optional[str], containers: Sequence[Json], **changes: Json) -> Json:
-    """Make a pod as the API server gives it, with changes to its metadata, spec and status given by key."""
+    """Make a pod as the API server gives it, with changes to its metadata, spec and status given by key.
+
+    Its containers run since STARTED, unless it is on no node.
+    """
     metadata: Dict[str, Json] = {
         "name": name,
         "namespace": namespace,
@@ -159,8 +185,13 @@ def pod(namespace: str, name: str, nodename: Optional[str], containers: Sequence
     if nodename is not None:
         spec["nodeName"] = nodename
     spec.update(changes.pop("spec", {}))
-    status = {"phase": changes.pop("phase", "Running"), "podIP": "10.244.0.12", "hostIP": "10.224.0.4"}
-    return {"metadata": metadata, "spec": spec, "status": status, **changes}
+    found: Dict[str, Json] = {"phase": changes.pop("phase", "Running")}
+    if nodename is not None:
+        found.update(podIP="10.244.0.12", hostIP="10.224.0.4", startTime=changes.pop("started", STARTED))
+        found["containerStatuses"] = changes.pop("statuses", [status(each["name"]) for each in containers])
+        if "initContainers" in spec:
+            found["initContainerStatuses"] = [status(each["name"]) for each in spec["initContainers"]]
+    return {"metadata": metadata, "spec": spec, "status": found, **changes}
 
 
 def owned(namespace: str, name: str, owners: Optional[List[Json]]) -> Json:
@@ -170,6 +201,23 @@ def owned(namespace: str, name: str, owners: Optional[List[Json]]) -> Json:
         metadata["ownerReferences"] = owners
     template = {"spec": {"containers": [container("app")]}}
     return {"metadata": metadata, "spec": {"replicas": 1, "template": template}, "status": {"replicas": 1}}
+
+
+def job(namespace: str, name: str, cron_job: str, started: str, ended: str = "") -> Json:
+    """Make a Job of a CronJob, which has completed or still runs, with fields the run never reads."""
+    record = owned(namespace, name, [owner("CronJob", cron_job)])
+    suspended = {"type": "Suspended", "status": "False", "lastTransitionTime": STARTED, "reason": "JobResumed"}
+    complete = {"type": "Complete", "status": "True", "lastTransitionTime": ended, "message": "private-message"}
+    conditions = [suspended, complete] if ended else [suspended]
+    return {**record, "status": {"startTime": started, "conditions": conditions, "active": 1}}
+
+
+def cron_job(namespace: str, name: str, schedule: str, *, suspend: bool = False) -> Json:
+    """Make a CronJob with its job template, which the run never reads."""
+    template = {"spec": {"template": {"spec": {"containers": [container("app")]}}}}
+    spec = {"schedule": schedule, "suspend": suspend, "timeZone": "Etc/UTC", "jobTemplate": template}
+    metadata = {"name": name, "namespace": namespace, "uid": f"uid-{name}"}
+    return {"metadata": metadata, "spec": spec, "status": {"lastScheduleTime": STARTED}}
 
 
 def claim(namespace: str, name: str, volume: Optional[str]) -> Json:
@@ -395,7 +443,11 @@ def small_objects() -> Dict[str, List[Json]]:
             owned("shop", "old-5c4b3a2190", None),
             owned("shop", "manual-7f6e5d4c3b", [owner("Deployment", "manual", controller=False)]),
         ],
-        "jobs": [owned("batch", "report-28100000", [owner("CronJob", "report")]), owned("batch", "once", None)],
+        "jobs": [
+            job("batch", "report-28100000", "report", STARTED),
+            job("batch", "report-28099000", "report", "2025-12-31T00:00:00Z", "2025-12-31T01:00:00Z"),
+            owned("batch", "once", None),
+        ],
         "persistentvolumeclaims": [claim("shop", "data-db-0", "pv-data-db-0"), claim("shop", "waiting", None)],
         "persistentvolumes": [
             volume(
@@ -462,6 +514,7 @@ def small_objects() -> Dict[str, List[Json]]:
             )
         ],
         "horizontalpodautoscalers": [autoscaler("shop", "web")],
+        "cronjobs": [cron_job("batch", "report", "0 0 * * *")],
     }
 
 
@@ -588,7 +641,7 @@ def kept_snapshot(cluster: Cluster, usage: Usage) -> Snapshot:
     """Give the snapshot both read methods make of cluster's kept items, with usage."""
     items = {kind.name: kept(kind, cluster.objects[kind.name]) for kind in KINDS}
     optional = {kind.name: kept(kind, cluster.objects[kind.name]) for kind in OPTIONAL_KINDS}
-    return snapshot(items, optional, usage)
+    return snapshot(items, optional, usage, READ_AT)
 
 
 def without(read: Snapshot, kind: Kind, reason: str) -> Snapshot:
@@ -597,6 +650,8 @@ def without(read: Snapshot, kind: Kind, reason: str) -> Snapshot:
         return replace(read, limit_ranges=(), usage=Usage({}, reason))
     if kind is AUTOSCALERS:
         return replace(read, scaling=Scaling((), reason))
+    if kind is CRON_JOBS:
+        return replace(read, schedules=Schedules((), reason, read.schedules.runs))
     return replace(read, storage=Storage((), (), (), reason))
 
 
@@ -614,13 +669,13 @@ def peak_table(samples: Sequence[Sample]) -> str:
 
 
 def invoke_text(cluster: Cluster, failures: Optional[Mapping[str, str]] = None) -> str:
-    """Give the sections the script prints before gzip: each kind's kept items, or ! and its error, then the usage."""
+    """Give the sections the script prints before gzip: each kind's kept items or its error, the time and the usage."""
     failed = failures or {}
     lines: List[str] = []
     for kind in (*KINDS, *OPTIONAL_KINDS):
         items = json.dumps(kept(kind, cluster.objects[kind.name]), separators=(",", ":"))
         lines += [f"@@{kind.name}", "!" + failed[kind.name] if kind.name in failed else items]
-    return "\n".join([*lines, "@@usage", peak_table(cluster.samples)]) + "\n"
+    return "\n".join([*lines, "@@now", NOW, "@@usage", peak_table(cluster.samples)]) + "\n"
 
 
 def invoke_logs(text: str) -> str:
@@ -815,6 +870,8 @@ def large_cluster() -> Cluster:
         for index, (namespace, app, stateful) in enumerate(apps)
         for replica in range(REPLICAS)
     ]
+    for index, item in enumerate(pods):
+        item["status"]["startTime"] = utc_text(READ_AT - timedelta(seconds=1013 * index))
     deployments = [(namespace, app) for namespace, app, stateful in apps if not stateful]
     stateful_sets = [(namespace, app) for namespace, app, stateful in apps if stateful]
     tier = {"csi": {"driver": "disk.csi.azure.com", "volumeAttributes": {"skuName": "Premium_LRS"}}}
@@ -842,5 +899,6 @@ def large_cluster() -> Cluster:
         "csinodes": [csi_node(name, drivers) for name in names],
         "limitranges": [limit_range(f"team-{index:02d}", container_max) for index in range(TEAMS)],
         "horizontalpodautoscalers": [autoscaler(namespace, app) for namespace, app in deployments[::2]],
+        "cronjobs": [],
     }
     return Cluster(objects, [top_rows(pods, sample) for sample in range(SampleWindow(DEFAULT_SAMPLE_MINUTES).samples)])
