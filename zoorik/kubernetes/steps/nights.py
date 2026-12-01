@@ -4,9 +4,10 @@ An app is production or not as its namespace's labels and name say, and then as 
 off when a schedule can set its copies to 0 and no volume of it is on its machine, where it would be lost. The pods left
 are then packed onto as few of the machines as hold them.
 
-A whole cluster goes off when it isn't production and neither is any app or CronJob on it, and a controller makes each
-pod again. What is charged for while it doesn't run stays: the own disks of stopped machines, reserved capacity,
-dedicated hosts, and the machines that a scheduled job has for hours of its own. The cluster's own fees aren't counted.
+A whole cluster goes off when it isn't production and neither is any app or CronJob on it, all its apps were on last
+night, and a controller makes each pod again. What is charged for while it doesn't run stays: the own disks of stopped
+machines, reserved capacity, dedicated hosts, and the machines that a scheduled job has for hours of its own. The
+cluster's own fees aren't counted.
 
 What no pod shows to have run for a day may be off at nights already, so it isn't counted.
 """
@@ -144,7 +145,7 @@ def plan(snapshot: Snapshot, facts: Facts, machines: Sequence[Machine]) -> Plan:
     # The platform's own pods show that a cluster ran on which no app does.
     pods = [pod for each in found.apps.values() for pod in each] or [pod for pod in snapshot.pods if not pod.static]
     stoppable = found.jobs <= off and may_stop(snapshot, facts, found, off)
-    whole = stoppable and ran(pods, snapshot.read_at)
+    whole = stoppable and len(apps) == len(scaled) and ran(pods, snapshot.read_at)
     reasons = [*unread(snapshot, facts, found, off)]
     if (stoppable and not whole) or len(apps) < len(scaled):
         reasons.append(TOO_NEW)

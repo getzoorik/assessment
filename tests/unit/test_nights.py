@@ -229,14 +229,23 @@ class WholeTest(unittest.TestCase):
         self.assertFalse(whole(facts=facts("dev")))
 
     def test_a_cluster_that_hasnt_run_for_a_day_stays_and_is_named(self) -> None:
-        """One app's pod shows it for all, a job's too. The platform's and the agents' show nothing of the apps."""
+        """A job's pod shows it too. The platform's and the agents' show nothing of the apps."""
         old = [running("kube-system", "dns"), running("dev", "agent", controller=("DaemonSet", "agent"))]
         new = running("dev", "new", days=0.5)
         found = plan(cluster(*old, new), facts("one"), ())
         self.assertEqual(found, Plan(False, frozenset(), (TOO_NEW,)))
         job = running("dev", "job", days=0.5, controller=("Job", "a"))
         self.assertEqual(plan(cluster(*old, job), facts("one"), ()), Plan(False, frozenset(), (TOO_NEW,)))
-        self.assertTrue(whole(*old, new, running("qa"), facts=facts("one")))
+        job = running("dev", "job", controller=("Job", "a"))
+        self.assertTrue(whole(*old, job, facts=facts("one")))
+
+    def test_a_namespace_where_nothing_has_run_for_a_day_keeps_it_on(self) -> None:
+        """What turns the dev apps off at night runs in qa: these go off alone. A job of today says nothing of dev."""
+        new, job = running("dev", days=0.5), running("dev", "job", days=0.5, controller=("Job", "a"))
+        found = plan(cluster(running("qa"), new), facts("one"), ())
+        self.assertEqual(found, Plan(False, frozenset({QA}), (TOO_NEW,)))
+        self.assertTrue(whole(running("qa"), job, facts=facts("one")))
+        self.assertTrue(whole(running("qa"), new, running("dev", "old"), facts=facts("one")))
 
     def test_only_a_cluster_that_its_cloud_can_turn_off(self) -> None:
         """Of another the apps go off."""

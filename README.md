@@ -523,8 +523,8 @@ No step above changes these. Each is its own row, at list prices over 730 hours 
 - A whole cluster goes off when neither it nor any app or CronJob on it is production, no volume would be lost, and each of your pods has a controller that makes it again. One on which no app runs goes off when it says itself that it isn't production.
   - **AKS:** it is stopped, and its machines' own disks are still charged for. Azure stops a cluster only when all its pools are scale sets and it has no node auto-provisioning. On any other, the apps go off.
   - **EKS:** its pools are scaled to no machines. A machine in no pool is stopped, and keeps its volumes; one on spot in no pool stays on.
-- A machine on reserved capacity or a dedicated host stays charged for, so it stays, and so does one that the run can't tell that of. A scheduled job's machine keeps the hours it has in the row above, and what the cluster pays for itself isn't counted.
-- What has run for less than a day may be off at nights already, so it isn't counted, and the report says so. That is a cluster when no pod of its apps has run longer, and a namespace's apps when none of theirs has.
+- A machine on reserved capacity or a dedicated host stays charged for, and so does one that the run can't tell that of. A scheduled job's machine keeps the hours it has in the row above, and what the cluster pays for itself isn't counted.
+- What has run for less than a day may be off at nights already, so it isn't counted, and the report says so. That is a namespace's apps when no pod of theirs has run longer, and then the cluster doesn't go off whole, only its other apps do. It is a cluster when no pod of any app has.
 - The saving is what the cluster costs after step 10 as the row above leaves it, less what it costs after step 10 with these hours off. So what it already saves at quiet times or on spot isn't counted again.
 
 **Cluster fees.** The report states the assumption beside the figure: the standard or Free control plane is enough.
