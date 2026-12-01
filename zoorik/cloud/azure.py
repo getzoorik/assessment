@@ -5,7 +5,6 @@ Optional only where Azure documents that it may leave it out or send null.
 """
 
 import json
-import math
 import re
 import urllib.parse
 from dataclasses import dataclass
@@ -13,7 +12,7 @@ from datetime import timedelta
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from zoorik.cloud.cli import DEFAULT_TIMEOUT, CloudCli, Host, Reason, Tool, Window, kubeconfig_file, parts, utc_text
-from zoorik.cloud.fields import Listed, Record, listed, records_of
+from zoorik.cloud.fields import Listed, Record, decimal, listed, records_of
 from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
     AccessDenied,
@@ -655,11 +654,7 @@ class ComputeSku:
     @property
     def memory_gb(self) -> Optional[float]:
         """Give the size's memory, in GB as Azure lists it; None when the SKU lists no such number."""
-        try:
-            memory = float(self.capabilities.get("MemoryGB", ""))
-        except ValueError:
-            return None
-        return memory if math.isfinite(memory) else None
+        return decimal(self.capabilities.get("MemoryGB", ""))
 
     @property
     def architecture(self) -> Optional[str]:

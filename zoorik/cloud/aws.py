@@ -6,7 +6,6 @@ documents that it may leave it out. A machine, disk or price of a list that can'
 """
 
 import json
-import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Union
@@ -832,7 +831,7 @@ class AwsCli:
     def balancer_limits(self, region: str) -> Dict[str, int]:
         """Read the account's Elastic Load Balancing quotas in a region, by name."""
         limits = self._region_records(region, "Limits", "elbv2", "describe-account-limits")
-        return dict(listed(limits, lambda limit: (limit.text("Name"), int(_decimal(limit, "Max")))).read)
+        return dict(listed(limits, lambda limit: (limit.text("Name"), int(limit.decimal("Max")))).read)
 
     def balancer_firewall(self, region: str, balancer: str) -> Optional[str]:
         """Name the web ACL that guards a load balancer; None when none does."""
@@ -863,7 +862,7 @@ class AwsCli:
         """Read a listener's rules in the order they are tried, without its default one."""
         records = self._region_records(region, "Rules", "elbv2", "describe-rules", "--listener-arn", listener)
         rules = [record for record in records if not record.flag("IsDefault")]
-        return tuple(_listener_rule(record) for record in sorted(rules, key=lambda each: _decimal(each, "Priority")))
+        return tuple(_listener_rule(record) for record in sorted(rules, key=lambda each: each.decimal("Priority")))
 
     def listener_certificates(self, region: str, listener: str) -> FrozenSet[str]:
         """Read the certificates of an HTTPS listener, its default one with them."""
@@ -957,18 +956,6 @@ def _member(record: Record) -> Tuple[str, str]:
 def _cluster_version(record: Record) -> Tuple[str, str]:
     """Read one version of aws eks describe-cluster-versions: its number and its support."""
     return record.text("clusterVersion"), record.text("versionStatus")
-
-
-def _decimal(record: Record, key: str) -> float:
-    """Read a number that AWS gives as text, such as a price."""
-    text = record.text(key)
-    try:
-        number = float(text)
-    except ValueError:
-        number = math.nan
-    if not math.isfinite(number):
-        raise UnexpectedResponse(f"unexpected answer: {record.path}.{key} is not a number")
-    return number
 
 
 def _query_parts(series: Sequence[CloudWatchSeries]) -> List[List[str]]:
@@ -1221,9 +1208,9 @@ def _cost(group: Record, dimensions: int) -> AwsCost:
     paid, used = (metrics.record(metric) for metric in COST_METRICS)
     return AwsCost(
         keys=keys,
-        quantity=_decimal(used, "Amount"),
+        quantity=used.decimal("Amount"),
         unit=used.text("Unit"),
-        paid=_decimal(paid, "Amount"),
+        paid=paid.decimal("Amount"),
     )
 
 
@@ -1232,7 +1219,7 @@ def _spot_price(record: Record) -> SpotPrice:
     return SpotPrice(
         machine_type=record.text("InstanceType"),
         zone=record.text("AvailabilityZone"),
-        price=_decimal(record, "SpotPrice"),
+        price=record.decimal("SpotPrice"),
         stamp=record.text("Timestamp"),
     )
 
@@ -1272,7 +1259,7 @@ def _dimensions(term: Record) -> Tuple[PriceDimension, ...]:
 
 def _dimension(record: Record) -> PriceDimension:
     """Read one price of a Price List term."""
-    return PriceDimension(usd=_decimal(record.record("pricePerUnit"), "USD"), unit=record.text("unit"))
+    return PriceDimension(usd=record.record("pricePerUnit").decimal("USD"), unit=record.text("unit"))
 
 
 def _app_balancer(record: Record) -> AppBalancer:

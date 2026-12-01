@@ -74,6 +74,15 @@ def listed(records: Iterable["Record"], read: Callable[["Record"], Value]) -> Li
     return Listed(tuple(values), tuple(unreadable))
 
 
+def decimal(text: str) -> Optional[float]:
+    """Read a number written as a text; None for NaN, infinity, a number past 64 bits and any other text."""
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if _is_number(number) else None
+
+
 def _is_number(value: float) -> bool:
     """Tell whether a value is a number; true and false are whole numbers to Python, and NaN is within no limits."""
     return not isinstance(value, bool) and -MOST <= value <= MOST
@@ -141,6 +150,13 @@ class Record:
         if isinstance(value, (int, float)) and _is_number(value):
             return float(value)
         raise self._wrong(key, "a number")
+
+    def decimal(self, key: str) -> float:
+        """Read a required number that is given as a text, such as a price."""
+        number = decimal(self.text(key))
+        if number is None:
+            raise self._wrong(key, "a number")
+        return number
 
     def flag(self, key: str) -> bool:
         """Read a required true or false."""

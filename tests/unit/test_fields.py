@@ -3,7 +3,7 @@
 import unittest
 from typing import Callable, List, Tuple
 
-from zoorik.cloud.fields import Listed, Record, listed, numbers_of, parse_json, records_of, texts_of
+from zoorik.cloud.fields import Listed, Record, decimal, listed, numbers_of, parse_json, records_of, texts_of
 from zoorik.errors import AccessDenied, UnexpectedResponse
 
 ANSWER = {
@@ -20,6 +20,7 @@ ANSWER = {
     "terms": {"term-one": {"unit": "Hrs"}},
     "flags": [1, True],
     "nothing": None,
+    "most": "1.5",
 }
 
 
@@ -127,6 +128,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(record.integer("count"), 3)
         self.assertEqual(record.number("price"), 0.5)
         self.assertEqual(record.number("count"), 3.0)
+        self.assertEqual(record.decimal("most"), 1.5)
         self.assertIs(record.flag("private"), True)
         self.assertEqual(record.texts("zones"), ["1", "2"])
         self.assertEqual(record.text_map("labels"), {"team": "one"})
@@ -163,6 +165,9 @@ class RecordTest(unittest.TestCase):
             (lambda: record.integer("private"), r"answer\.private is not a whole number"),
             (lambda: record.integer("price"), r"answer\.price is not a whole number"),
             (lambda: record.number("private"), r"answer\.private is not a number"),
+            (lambda: record.decimal("name"), r"answer\.name is not a number"),
+            (lambda: record.decimal("price"), r"answer\.price is not a text"),
+            (lambda: record.decimal("nothing"), r"answer\.nothing is missing"),
             (lambda: record.flag("name"), r"answer\.name is not true or false"),
             (lambda: record.record("name"), r"answer\.name is not an object"),
             (lambda: record.records("profile"), r"answer\.profile is not a list"),
@@ -194,6 +199,17 @@ class RecordTest(unittest.TestCase):
             with self.subTest(count):
                 self.assertEqual((record.integer("count"), record.number("count")), (count, float(count)))
                 self.assertEqual(record.numbers("counts"), [float(count)])
+
+    def test_a_text_that_is_no_number_or_one_past_64_bits_is_none(self) -> None:
+        """Python reads "nan", "inf" and 1e400 as numbers, and a figure worked out of them would be none."""
+        unread = ("nan", "inf", "-Infinity", "1e400", "1e19", "-" + "9" * 400, "9" * 5000, "", " ", "many", "1,5")
+        for text in unread:
+            with self.subTest(text[:20]):
+                self.assertIsNone(decimal(text))
+        read = (("0.0880000000", 0.088), ("-1.5", -1.5), ("100", 100.0), ("9E-7", 0.0000009), ("1e18", 10.0**18))
+        for text, number in read:
+            with self.subTest(text):
+                self.assertEqual(decimal(text), number)
 
     def test_a_record_that_cant_be_read_is_named_by_the_texts_it_gives(self) -> None:
         """A text names the record; a field that is missing, null or of another type gives an empty name."""

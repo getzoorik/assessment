@@ -1037,7 +1037,10 @@ class MetricsAndPricesTest(CloudTestCase):
         self.assertEqual(AwsCli(host, StartedCommands()).price_products("AmazonEKS", terms), [])
 
     def test_a_price_list_entry_that_cannot_be_read_leaves_out_only_itself(self) -> None:
-        """One is not JSON, and one has a price in no US dollars beside its price in them: it is read whole, or not."""
+        """One isn't JSON, and others have a price beside theirs that isn't in US dollars, or isn't a finite number.
+
+        An entry is read whole, or not.
+        """
         filters = json.dumps([{"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-1"}])
         argv = aws(
             "pricing",
@@ -1053,8 +1056,12 @@ class MetricsAndPricesTest(CloudTestCase):
         )
         usd: Dict[str, object] = {"unit": "GB-Mo", "pricePerUnit": {"USD": "0.08"}}
         cny: Dict[str, object] = {"unit": "GB-Mo", "pricePerUnit": {"CNY": "0.53"}}
+        endless: List[Dict[str, object]] = [
+            {"unit": "GB-Mo", "pricePerUnit": {"USD": price}} for price in ("NaN", "Infinity", "1e400")
+        ]
         gp3, gp2 = (price_item({"volumeApiName": kind}, [usd]) for kind in ("gp3", "gp2"))
-        items = [gp3, "{not json", price_item({"volumeApiName": "io1"}, [usd, cny]), gp2]
+        unread = [price_item({"volumeApiName": "io1"}, [usd, price]) for price in (cny, *endless)]
+        items = [gp3, "{not json", *unread, gp2]
         host, _ = self.host([answer(argv, {"PriceList": items})])
         products = AwsCli(host, StartedCommands()).price_products(EC2_PRICES, (("regionCode", "eu-west-1"),))
         self.assertEqual([product.attributes["volumeApiName"] for product in products], ["gp3", "gp2"])
@@ -1062,7 +1069,7 @@ class MetricsAndPricesTest(CloudTestCase):
     def test_spot_prices_are_read_for_each_zone(self) -> None:
         """One read gives the region's history: each entry's machine type, zone, price and when it took effect.
 
-        An entry that names no type leaves out only itself.
+        An entry that names no type leaves out only itself, and one whose price isn't a number only its type.
         """
         argv = aws(
             "ec2",
@@ -1076,7 +1083,9 @@ class MetricsAndPricesTest(CloudTestCase):
         )
         entry = {"InstanceType": "m5.large", "AvailabilityZone": "eu-west-1a", "SpotPrice": "0.035", "Timestamp": "t1"}
         nameless = {key: value for key, value in entry.items() if key != "InstanceType"}
-        host, _ = self.host([answer(argv, {"SpotPriceHistory": [entry, nameless]})])
+        others = {"m5.xlarge": "nan", "c5.large": "inf", "r5.large": "1e400"}
+        endless = [{**entry, "InstanceType": kind, "SpotPrice": price} for kind, price in others.items()]
+        host, _ = self.host([answer(argv, {"SpotPriceHistory": [entry, nameless, *endless]})])
         at = datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc)
         self.assertEqual(
             AwsCli(host, StartedCommands()).spot_prices("eu-west-1", "Linux/UNIX", at),
