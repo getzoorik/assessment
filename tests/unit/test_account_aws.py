@@ -22,7 +22,6 @@ from zoorik.account.model import (
 )
 from zoorik.cloud.aws import AwsCli, AwsScope
 from zoorik.cloud.keys import AWS
-from zoorik.cloud.started import StartedCommands
 from zoorik.metrics.model import OS_DISK, MetricKey, metric_window
 from zoorik.pricing.disks import DiskSpec
 from zoorik.pricing.machines import Capacity
@@ -121,7 +120,7 @@ class AccountCase(CloudTestCase):
         """Read the disks and VMs of regions from made-up calls."""
         host, self.runner = self.host(calls)
         scope = AwsScope(ACCOUNT, regions)
-        return AwsAccount(AwsCli(host, StartedCommands()), scope).read(metric_window(self.clock), ignore)
+        return AwsAccount(AwsCli(host), scope).read(metric_window(self.clock), ignore)
 
     def disk(
         self, row: Json, *instances: Json, failing: Sequence[str] = (), clusters: Sequence[str] = ()

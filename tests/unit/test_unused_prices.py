@@ -8,7 +8,6 @@ from typing import Dict, List, Sequence, Tuple
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, failing, hourly_item
 from zoorik.cloud.aws import AwsCli
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
 from zoorik.pricing.price_list import ELB_PRICES, PriceList
 from zoorik.pricing.retail import RETAIL_PRICES_URL
@@ -198,7 +197,7 @@ class AwsUnusedPricesTest(CloudTestCase):
     def prices(self, call: Call) -> AwsUnusedPrices:
         """Give the prices that call answers with."""
         host, _ = self.host([call])
-        return AwsUnusedPrices(PriceList(AwsCli(host, StartedCommands())))
+        return AwsUnusedPrices(PriceList(AwsCli(host)))
 
     def of(self, products: Sequence[str]) -> float:
         """Give a load balancer's price where its list has products."""

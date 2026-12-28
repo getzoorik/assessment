@@ -1,4 +1,4 @@
-"""Recordings: the calls, fetches and answers of a real run, redacted, so the run can be replayed offline."""
+"""Recordings: the calls and fetches of a real run, redacted, so the run can be replayed offline."""
 
 import dataclasses
 import gzip
@@ -15,10 +15,9 @@ from zoorik.system.clock import Clock
 from zoorik.system.env import EnvFacts
 from zoorik.system.http import HttpClient
 from zoorik.system.process import CommandRunner, Completed
-from zoorik.system.prompt import Prompt
 from zoorik.system.runtime import Runtime
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 # Stands for the run's temporary folder, which has a new name on every run.
 TEMP = "<temp>"
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -72,13 +71,12 @@ class Fetch:
 
 @dataclass(frozen=True)
 class Recording:
-    """A whole run: its command line and facts, then its calls, fetches and y/N answers in the order they ended."""
+    """A whole run: its command line and facts, then its calls and fetches in the order they ended."""
 
     argv: List[str]
     facts: RunFacts
     calls: List[Call]
     fetches: List[Fetch]
-    answers: List[Optional[bool]]
 
 
 class RecordingRefused(Exception):
@@ -124,13 +122,11 @@ def read_text(path: str) -> Optional[str]:
 
 
 class Recorder:
-    """Records a real run: its Runtime runs, fetches and asks for real, and each answer is kept, redacted."""
+    """Records a real run: its Runtime runs and fetches for real, and each answer is kept, redacted."""
 
     def __init__(self, argv: Sequence[str], real: Runtime, redactor: Redactor) -> None:
         """Start the recording of the run that argv starts, on the real Runtime."""
-        self.recording = Recording(
-            list(argv), RunFacts(real.clock.now(), real.salt, real.windows, real.env), [], [], []
-        )
+        self.recording = Recording(list(argv), RunFacts(real.clock.now(), real.salt, real.windows, real.env), [], [])
         self._redactor = redactor
         self._temp_root = real.temp_root
         self._lock = threading.Lock()
@@ -138,7 +134,6 @@ class Recorder:
             real,
             runner=RecordingRunner(real.runner, self, real.temp_root, real.clock),
             http=RecordingHttp(real.http, self),
-            prompt=RecordingPrompt(real.prompt, self),
         )
 
     def keep_call(
@@ -163,11 +158,6 @@ class Recorder:
         """Keep one fetch."""
         with self._lock:
             self.recording.fetches.append(fetch)
-
-    def keep_answer(self, answer: Optional[bool]) -> None:
-        """Keep one y/N answer."""
-        with self._lock:
-            self.recording.answers.append(answer)
 
     def finished(self) -> Recording:
         """Give the recording with each cluster's pod pages narrowed together to the labels the readers keep.
@@ -248,21 +238,6 @@ class RecordingHttp:
         return value
 
 
-class RecordingPrompt:
-    """Asks for real, and gives each answer to the recorder."""
-
-    def __init__(self, real: Prompt, recorder: Recorder) -> None:
-        """Ask with real."""
-        self._real = real
-        self._recorder = recorder
-
-    def ask(self, question: str) -> Optional[bool]:
-        """Ask question for real, keep the answer, and give it back."""
-        answer = self._real.ask(question)
-        self._recorder.keep_answer(answer)
-        return answer
-
-
 def refuse_inside(path: str, repo: str = REPO) -> None:
     """Refuse path if it is inside repo, however it is spelt: other case, symlinks and .. included."""
     repo_id = os.stat(repo)
@@ -322,7 +297,6 @@ def to_json(recording: Recording) -> Dict[str, object]:
             for call in recording.calls
         ],
         "fetches": [{"url": fetch.url, "outcome": _outcome_json(fetch.outcome)} for fetch in recording.fetches],
-        "answers": recording.answers,
     }
 
 
@@ -364,5 +338,4 @@ def from_json(data: Mapping[str, Any]) -> Recording:
             )
             for fetch in data["fetches"]
         ],
-        answers=data["answers"],
     )

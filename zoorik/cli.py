@@ -1,9 +1,9 @@
 """The zoorik command: zoorik assess reads every signed-in cloud and writes one report.
 
 run() is the whole command on a Runtime, which tests replace, and main() runs it on this computer. It reads what each
-cloud's CLI covers, runs the Kubernetes, Disks and Account parts side by side, counts what can be saved on what they
-leave, writes the report and says what it found. A stop signal ends the run at once, with a note of what had started in
-the user's cloud. Nothing imports this module.
+cloud's CLI covers, runs the Kubernetes and Account parts side by side, counts what can be saved on what they leave,
+writes the report and says what it found. A stop signal ends the run at once, with a note of what had started in the
+user's cloud. Nothing imports this module.
 """
 
 import argparse
@@ -37,8 +37,6 @@ from zoorik.cloud.cli import Host, Window
 from zoorik.cloud.shell import CloudShell, cloud_shell
 from zoorik.cloud.started import StartedCommands
 from zoorik.console import Console, ConsolePart
-from zoorik.disks.assessment import SCOPE_WORDS, DiskCloud, DisksAssessment, aws_disks, azure_disks
-from zoorik.disks.model import DisksResult
 from zoorik.errors import AssessmentError, ReportNotWritable, ToolNotInstalled
 from zoorik.format import count, usd
 from zoorik.kubectl.direct import DirectKubeApi
@@ -72,14 +70,13 @@ from zoorik.report.closing import CloudUnread
 from zoorik.report.document import Run, report
 from zoorik.report.figures import titled
 from zoorik.report.names import Names
-from zoorik.report.parts import Discount, Parts, disks_saving, gather
+from zoorik.report.parts import Discount, Parts, gather
 from zoorik.savings import DIRECT, Place, Saving
 from zoorik.system.clock import SystemClock
 from zoorik.system.runtime import Runtime, real_runtime
 from zoorik.system.workers import side_by_side
 
 KUBERNETES = "Kubernetes"
-DISKS = "Disks"
 ACCOUNT = "Account"
 # What the account's part reads, on the status line.
 BALANCERS, UNUSED = "load balancers", "resource lists"
@@ -108,9 +105,6 @@ STEPS = (
     "  9. machine disks on gp3 (EKS): where that costs less than gp2\n"
     " 10. spot: 20% of the machines, rounded up, all month\n"
     "\n"
-    "The disk saving: a VM's data disks become one pool of the size that what they\n"
-    "hold needs. The run asks before it reads inside VMs for it.\n"
-    "\n"
     "What you can save yourself, counted apart from that:\n"
     "  - broken pods: delete the apps whose every pod crashes or can't start\n"
     "  - scheduled jobs: run each in a pool that scales to 0 between its runs\n"
@@ -135,7 +129,7 @@ HELP_WIDTH = 78
 START = "Zoorik cloud cost assessment {version}. It sends nothing to Zoorik; you send the report yourself."
 IDLE = (
     "Cloud Shell closes a session after 20 minutes without a key press, so press Enter now and then until the "
-    "report's path appears. If the run asks about disks first, answer it y or N: Enter alone answers N."
+    "report's path appears."
 )
 NO_CLI = (
     "This needs the Azure CLI (az) or the AWS CLI (aws), signed in. Open Azure Cloud Shell (shell.azure.com) or AWS "
@@ -143,7 +137,7 @@ NO_CLI = (
 )
 # How the report names what isn't known of the bills.
 DISCOUNTS = "Your current discounts"
-NOTHING = "Nothing to report: the run found no cluster machine or VM data disk with a list price, and no other saving."
+NOTHING = "Nothing to report: the run found no cluster machine with a list price, and no other saving."
 STOPPED = "Stopped."
 DOWNLOAD: Dict[Optional[CloudShell], Tuple[str, ...]] = {
     None: (),
@@ -232,7 +226,6 @@ class CloudParts:
     """One cloud as each part of the run reads it, and what reads its bills and its other resources."""
 
     clusters: ClusterCloud
-    disks: DiskCloud
     account: AccountCloud
     bills: BillReader
     resources: ResourceReader
@@ -240,25 +233,23 @@ class CloudParts:
 
 @dataclass(frozen=True)
 class Results:
-    """What the parts found: the clusters, the VMs' disks, what the customer can save, row by row, and the bills."""
+    """What the parts found: the clusters, what the customer can save, row by row, and the bills."""
 
     kubernetes: KubernetesResult
-    disks: DisksResult
     manual: Tuple[Saving, ...]
     bills: Bills
 
     @property
     def parts(self) -> Parts:
         """Give the report's two parts, with what the first is worth at the prices the customer pays."""
-        rows, pools = part_one(self.kubernetes), disks_saving(self.disks)
+        rows = part_one(self.kubernetes)
         machines = [row for row in rows if row.row != GP3_ROW]
-        found = with_discounts(machines, [*(row for row in rows if row.row == GP3_ROW), pools], self.bills)
+        found = with_discounts(machines, [row for row in rows if row.row == GP3_ROW], self.bills)
         discount = None
         if found.month is not None:
             discount = Discount(found.month, self.bills.days.start.date(), self.bills.last.date())
         unread = Saving(DISCOUNTS, "", DIRECT, (), found.unread)
-        today = (self.kubernetes.today, self.disks.today)
-        return gather(today, rows, [pools], [*self.manual, unread], discount)
+        return gather(self.kubernetes.today, rows, [*self.manual, unread], discount)
 
 
 def main() -> None:
@@ -329,7 +320,7 @@ def minutes(text: str) -> int:
 
 
 def assess(chosen: Options, runtime: Runtime, started: StartedCommands) -> int:
-    """Read every signed-in cloud, run both parts and write the report; give the exit code."""
+    """Read every signed-in cloud, run the parts and write the report; give the exit code."""
     console = runtime.console
     try:
         folder = report_folder(chosen.out)
@@ -351,13 +342,13 @@ def assess(chosen: Options, runtime: Runtime, started: StartedCommands) -> int:
         console.line(line)
     found = cloud_parts(clouds, chosen, runtime, host)
     results = run_parts(found, SampleWindow(chosen.sample_minutes), runtime)
-    kubernetes, disks = results.kubernetes, results.disks
+    kubernetes = results.kubernetes
     console.clear_status()
     parts = results.parts
     if parts.today == 0 and not parts.manual:
-        return nothing_found(console, clouds, kubernetes, disks, parts)
+        return nothing_found(console, clouds, kubernetes, parts)
     facts = Run(begun, chosen.sample_minutes, clouds.read, clouds.unread, clouds.elsewhere)
-    data = report(kubernetes, disks, parts, facts, Names(runtime.salt, anonymize=chosen.anonymize))
+    data = report(kubernetes, parts, facts, Names(runtime.salt, anonymize=chosen.anonymize))
     try:
         path = write_report(folder, data, runtime.clock.now())
     except ReportNotWritable as error:
@@ -370,7 +361,7 @@ def assess(chosen: Options, runtime: Runtime, started: StartedCommands) -> int:
 
 def read_clouds(host: Host, started: StartedCommands) -> Clouds:
     """Read what both cloud CLIs cover, side by side."""
-    azure, aws = AzureCli(host, started), AwsCli(host, started)
+    azure, aws = AzureCli(host, started), AwsCli(host)
     azure_scope, aws_scope = side_by_side(lambda: attempt(azure.scope), lambda: attempt(aws.scope))
     return Clouds(azure, aws, azure_scope, aws_scope)
 
@@ -398,7 +389,6 @@ def azure_parts(cli: AzureCli, scope: AzureScope, readers: Readers, runtime: Run
     unused = AzureUnused(cli, AzureUnusedPrices(runtime.http, hourly), subscriptions)
     return CloudParts(
         clusters=azure_clusters(cli, scope, prices, readers, runtime.clock),
-        disks=azure_disks(cli, scope, disks, use),
         account=azure_account(cli, scope, disks, machines, use),
         bills=AzureBills(cli, machines, disks),
         # An AKS cluster's Ingresses share a load balancer by themselves.
@@ -420,7 +410,6 @@ def aws_parts(cli: AwsCli, scope: AwsScope, readers: Readers, runtime: Runtime) 
 
     return CloudParts(
         clusters=aws_clusters(cli, scope, prices, readers, clock),
-        disks=aws_disks(cli, scope, disks, use, clock),
         account=aws_account(cli, scope, disks, machines, use),
         bills=AwsBills(cli, machines, disks),
         resources=resources,
@@ -440,12 +429,11 @@ def cloud_parts(clouds: Clouds, chosen: Options, runtime: Runtime, host: Host) -
 
 
 def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runtime) -> Results:
-    """Read every part side by side, then count what the customer can save on what the first two leave."""
+    """Read both parts side by side, then count what the customer can save on what the clusters leave."""
     console, clock = runtime.console, runtime.clock
     # One window for every metric, however long the run takes.
     measured = metric_window(clock)
     kubernetes = KubernetesAssessment([cloud.clusters for cloud in clouds], window, console.part(KUBERNETES))
-    disks = DisksAssessment([cloud.disks for cloud in clouds], measured, runtime.prompt, console.part(DISKS))
     part = console.part(ACCOUNT)
     account = AccountAssessment([cloud.account for cloud in clouds], measured, part)
 
@@ -454,30 +442,28 @@ def run_parts(clouds: Sequence[CloudParts], window: SampleWindow, runtime: Runti
         found = kubernetes.run()
         return found, read_resources(clouds, found, measured, part)
 
-    (clusters, resources), pools, estate = side_by_side(clusters_and_resources, disks.run, account.read)
-    nodes = cluster_machines(clusters, pools, estate)
-    pools, estate = pools.without(nodes), estate.without(nodes)
+    (clusters, resources), estate = side_by_side(clusters_and_resources, account.read)
+    estate = estate.without(cluster_machines(clusters, estate))
     readers = {cloud.account.key: cloud.bills for cloud in clouds}
     rows, bills = side_by_side(
-        lambda: account.count(estate, pools.taken, pools.pooled_vms),
-        lambda: read_bills(readers, *billed(clusters, pools, estate), bill_days(clock.now())),
+        lambda: account.count(estate),
+        lambda: read_bills(readers, *billed(clusters, estate), bill_days(clock.now())),
     )
     commitment = account.commitment(estate, (*clusters.all_day, *rows.all_day), bills)
-    return Results(clusters, pools, manual_rows(clusters, rows, commitment, resources), bills)
+    return Results(clusters, manual_rows(clusters, rows, commitment, resources), bills)
 
 
-def cluster_machines(clusters: KubernetesResult, pools: DisksResult, estate: AccountRead) -> FrozenSet[str]:
+def cluster_machines(clusters: KubernetesResult, estate: AccountRead) -> FrozenSet[str]:
     """Name the VMs that are clusters' machines by their nodes alone: nothing in their cloud's records says so."""
     machines = (machine.id for each in estate.estates for machine in each.machines)
-    return frozenset(each for each in (*(result.vm.id for result in pools.vms), *machines) if clusters.runs_on(each))
+    return frozenset(each for each in machines if clusters.runs_on(each))
 
 
-def billed(clusters: KubernetesResult, pools: DisksResult, estate: AccountRead) -> Tuple[List[Place], List[Place]]:
+def billed(clusters: KubernetesResult, estate: AccountRead) -> Tuple[List[Place], List[Place]]:
     """Give where every machine and every disk is whose bill says what is paid for it."""
-    vms = [Place(result.vm.cloud, result.vm.account, result.vm.region) for result in pools.vms]
     machines = [machine.place for each in estate.estates for machine in each.machines]
     disks = [disk.place for each in estate.estates for disk in each.disks]
-    return [*clusters.places, *vms, *machines], [*clusters.places, *vms, *disks]
+    return [*clusters.places, *machines], [*clusters.places, *disks]
 
 
 def read_resources(
@@ -506,33 +492,22 @@ def manual_rows(
     )
 
 
-def nothing_found(
-    console: Console, clouds: Clouds, kubernetes: KubernetesResult, disks: DisksResult, parts: Parts
-) -> int:
+def nothing_found(console: Console, clouds: Clouds, kubernetes: KubernetesResult, parts: Parts) -> int:
     """Say why there is nothing to report; give 1 when something couldn't be read or priced, else 0."""
     for cluster in kubernetes.clusters:
         notes = "; ".join(sorted({line.note for line in unpriced(cluster)}))
         where = cluster.cluster
         console.line(f"Cluster {where.name} ({where.region}): {f'not priced, {notes}' if notes else 'no machines'}")
-    vms: Dict[Tuple[str, str], int] = {}
-    for result in disks.vms:
-        if result.current is None:
-            key = (result.vm.cloud, result.price_note)
-            vms[key] = vms.get(key, 0) + 1
-    for (cloud, note), number in vms.items():
-        console.line(f"{count(number, SCOPE_WORDS[cloud][1])} not priced, {note}")
     for lacking in parts.unread:
         console.line(f"{'; '.join(map(titled, lacking.rows))}: {lacking.why}")
     console.line(NOTHING)
-    return 1 if parts.unread or something_left_out(clouds, kubernetes, disks) else 0
+    return 1 if parts.unread or something_left_out(clouds, kubernetes) else 0
 
 
-def something_left_out(clouds: Clouds, kubernetes: KubernetesResult, disks: DisksResult) -> bool:
-    """Tell whether anything couldn't be read or priced: a cloud, a scope, a cluster, a machine or a VM."""
-    unread = clouds.unread or kubernetes.unread or kubernetes.not_assessed or disks.unread or disks.not_assessed
-    machines = any(unpriced(cluster) for cluster in kubernetes.clusters)
-    vms = any(result.current is None for result in disks.vms)
-    return bool(unread) or machines or vms
+def something_left_out(clouds: Clouds, kubernetes: KubernetesResult) -> bool:
+    """Tell whether anything couldn't be read or priced: a cloud, a scope, a cluster or a machine."""
+    unread = clouds.unread or kubernetes.unread or kubernetes.not_assessed
+    return bool(unread) or any(unpriced(cluster) for cluster in kubernetes.clusters)
 
 
 def unpriced(cluster: ClusterResult) -> List[LineResult]:

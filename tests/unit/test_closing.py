@@ -26,7 +26,7 @@ class UnreadRowsTest(unittest.TestCase):
             ]
         )
         name = "Autoscalers in Git, Helm or KEDA; Broken pods, and jobs for the hours they run"
-        self.assertEqual(unread_rows(parts.unread, PLAIN), [LeftOut(name, "", why, None)])
+        self.assertEqual(unread_rows(parts.unread, PLAIN), [LeftOut(name, "", why)])
 
     def test_each_thing_a_saving_lacks_has_its_row(self) -> None:
         """One saving, two reasons: two rows, in the order the saving gives them."""

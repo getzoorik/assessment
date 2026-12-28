@@ -24,7 +24,7 @@ from tests.replay.recording import (
     save,
 )
 from tests.replay.redact import Redactor
-from tests.replay.replay import ReplayHttp, ReplayPrompt, ReplayRunner
+from tests.replay.replay import ReplayHttp, ReplayRunner
 from tests.replay.scenarios import FACTS
 from zoorik.errors import NotSignedIn
 from zoorik.kubectl.objects import Json
@@ -76,14 +76,6 @@ class ScriptedHttp:
         return {"Items": [{"retailPrice": 0.096}]}
 
 
-class ScriptedPrompt:
-    """Stands in for the person at the terminal, who answers yes."""
-
-    def ask(self, question: str) -> bool:
-        """Answer yes."""
-        return True
-
-
 def run_sample(runtime: Runtime) -> List[object]:
     """Make a short run's calls through runtime, as the assessment would, and give what came back."""
     kube = os.path.join(runtime.temp_root, "kube", "one.yaml")
@@ -98,7 +90,6 @@ def run_sample(runtime: Runtime) -> List[object]:
     except NotSignedIn as error:
         seen.append(str(error))
     seen.append(runtime.http.get_json(PRICES))
-    seen.append(runtime.prompt.ask("Read disk use inside the VMs? [y/N] "))
     return seen
 
 
@@ -110,11 +101,7 @@ class RecordingTest(unittest.TestCase):
         self.recorded_root = self.folder()
         real = FakeRun(FACTS, self.recorded_root)
         self.real_runner = ScriptedRunner(real.clock)
-        self.recorder = Recorder(
-            ["assess"],
-            real.runtime(self.real_runner, ScriptedHttp(), ScriptedPrompt()),
-            Redactor(),
-        )
+        self.recorder = Recorder(["assess"], real.runtime(self.real_runner, ScriptedHttp()), Redactor())
         self.real_answers = run_sample(self.recorder.runtime)
 
     def folder(self) -> str:
@@ -141,11 +128,7 @@ class RecordingTest(unittest.TestCase):
         recording = load(path)
         root = self.folder()
         run = FakeRun(recording.facts, root)
-        runtime = run.runtime(
-            ReplayRunner(recording.calls, root, run.clock),
-            ReplayHttp(recording.fetches),
-            ReplayPrompt(recording.answers),
-        )
+        runtime = run.runtime(ReplayRunner(recording.calls, root, run.clock), ReplayHttp(recording.fetches))
         kube = os.path.join(root, "kube", "one.yaml")
         self.assertEqual(
             run_sample(runtime),
@@ -157,7 +140,6 @@ class RecordingTest(unittest.TestCase):
                 Completed(0, "NAME CPU\nnode-one 180m\n", ""),
                 "no AWS credentials; run aws configure or aws sso login",
                 {"Items": [{"retailPrice": 0.096}]},
-                True,
             ],
         )
         self.assertEqual(run.clock.monotonic(), 12.5)
@@ -250,9 +232,7 @@ class FinishedTest(unittest.TestCase):
             "two.yaml": [pod_page_text([pod("shop", "web-three", "node-two", [container("app")], labels=labels)])],
         }
         run = FakeRun(FACTS, folder.name)
-        recorder = Recorder(
-            ["assess"], run.runtime(PodPagesRunner(pages), ScriptedHttp(), ScriptedPrompt()), Redactor()
-        )
+        recorder = Recorder(["assess"], run.runtime(PodPagesRunner(pages), ScriptedHttp()), Redactor())
         token: Optional[str]
         for name, token in (("one.yaml", None), ("one.yaml", "page1="), ("two.yaml", None)):
             query = "limit=500" if token is None else f"limit=500&continue={token}"

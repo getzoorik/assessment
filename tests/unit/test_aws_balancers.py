@@ -19,7 +19,6 @@ from zoorik.cloud.aws import (
     RuleCondition,
     SecurityGroup,
 )
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import UnexpectedResponse
 from zoorik.kubernetes.aws_balancers import AwsBalancers, hosts_of, let_in, limits_of, redirect_of, takes_all
 from zoorik.kubernetes.balancers import Limits, Shared
@@ -217,7 +216,7 @@ class AwsBalancersTest(CloudTestCase):
     def shared(self, calls: Sequence[Call], *places: Place) -> Tuple[Shared, WatchingRunner]:
         """Count the shared load balancers of some clusters, cluster-one when none is given."""
         host, runner = self.host(calls)
-        aws_cli = AwsCli(host, StartedCommands())
+        aws_cli = AwsCli(host)
         balancers = AwsBalancers(aws_cli, BalancerPrices(PriceList(aws_cli)), NOW)
         return balancers.shared(places or (PLACE,), lambda done, total: None), runner
 
@@ -625,7 +624,7 @@ class AwsBalancersTest(CloudTestCase):
     def test_only_regions_with_a_cluster_are_read(self) -> None:
         """With no cluster nothing is asked for."""
         host, runner = self.host([])
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         shared = AwsBalancers(cli, BalancerPrices(PriceList(cli)), NOW).shared((), lambda done, total: None)
         self.assertEqual((shared, runner.runs), (Shared((), frozenset()), []))
 

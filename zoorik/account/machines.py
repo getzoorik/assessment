@@ -156,19 +156,16 @@ def wanted(peak: Optional[float], most: float, burst: float) -> Tuple[float, flo
     return min(peak * DEMAND_FACTOR, most), max(peak, min(peak * DEMAND_FACTOR, burst))
 
 
-def need_of(
-    machine: Machine, today: VmType, use: Optional[MachineUse], disks: Optional[DiskLoad], pooled: bool
-) -> VmNeed:
+def need_of(machine: Machine, today: VmType, use: Optional[MachineUse], disks: Optional[DiskLoad]) -> VmNeed:
     """Work out what a VM needs by what it and its disks did; None for what isn't known.
 
     A VM that is new says nothing yet. One whose size an autoscaler or a scheduler goes by would do other things at
-    another size, so it keeps all of today's figures but its network's. One whose disks are saved on in a pool keeps
-    those of its disks.
+    another size, so it keeps all of today's figures but its network's.
     """
     gives = today.gives
     known = None if machine.new else use
     own = known if machine.fixed else None
-    load = disks if machine.fixed and not machine.new and not pooled else None
+    load = disks if machine.fixed and not machine.new else None
     cpu = None if own is None or own.cpu is None else own.cpu / 100 * today.vcpus
     memory = None if own is None or own.memory_left is None else gives.memory - own.memory_left / GIB
     sent = None if known is None or known.sent is None else known.sent * BITS / MEGA
@@ -189,7 +186,7 @@ def need_of(
         cached_iops=cached_iops,
         cached_mbps=cached_mbps,
         temp_disk=temp_disk,
-        slots=gives.slots if pooled else machine.slots,
+        slots=machine.slots,
         nics=gives.nics if machine.nics is None else machine.nics,
         addresses=machine.addresses,
         core=gives.core,

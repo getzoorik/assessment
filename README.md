@@ -43,15 +43,15 @@ It reads every cloud whose CLI is signed in:
 
 A cloud whose CLI isn't installed is skipped. A CLI that is installed but can't read, for example because it isn't signed in, is named with the reason. With neither CLI installed, the run says so and stops.
 
-Where it finds clusters, a run takes a little over 5 minutes, because it samples their usage for 5 minutes. Many clusters, VMs or regions take longer, and so does the read inside VMs if you answer y to it. It runs at most 16 programs (`az`, `aws` and `kubectl`) at once.
+Where it finds clusters, a run takes a little over 5 minutes, because it samples their usage for 5 minutes. Many clusters, VMs or regions take longer. It runs at most 16 programs (`az`, `aws` and `kubectl`) at once.
 
-Both Cloud Shells close a session after about 20 minutes without a key press, even while the run goes on. In a Cloud Shell, the run reminds you at the start: press Enter now and then until the report's path appears, and if the run asks about disks first, answer it y or N, since Enter alone answers N.
+Both Cloud Shells close a session after about 20 minutes without a key press, even while the run goes on. In a Cloud Shell, the run reminds you at the start: press Enter now and then until the report's path appears.
 
 ## What it counts
 
 The report has two parts, both in US dollars a month at public list prices. The second is worked out on what the first leaves and has a total of its own: the two are never added together. An assumption that a figure rests on stands beside it. [How the estimate works](#how-the-estimate-works) has the rules.
 
-**What Zoorik's products save.** *Direct* means that the product makes the change, and *indirect* that the cost goes with a change the product makes.
+**What Zoorik saves.** *Direct* means that the product makes the change, and *indirect* that the cost goes with a change the product makes.
 
 | Saving | What changes | How |
 |---|---|---|
@@ -63,7 +63,6 @@ The report has two parts, both in US dollars a month at public list prices. The 
 | Autoscalers at quiet times | Those that nothing else sets go to a minimum of 2 for 12 hours a day (step 8) | direct |
 | Machine disks on gp3 | An EKS machine's own gp2 volumes become gp3 ones, where that costs less (step 9) | indirect |
 | Spot | 20% of the machines, rounded up, run on spot (step 10) | direct |
-| VM data disks into one pool | A VM's data disks become [a pool](#vm-data-disks-into-one-pool) of the size that what they hold needs | direct |
 
 **What you can save with a few manual steps.** The report lists every thing that a row counts, with its dollars.
 
@@ -146,7 +145,7 @@ It never reads Secrets or ConfigMaps, and it never keeps env values, images, com
 
 **Whether an AKS cluster takes ARM machines:** its record gives its Kubernetes version, and whether Defender for Containers's sensor is on.
 
-**Machine prices,** each region's list, for today's machines and the types that step 4 and the rows of GPU and ARM machines compare, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the lists the disk part uses, and their fees from the same two price lists. Fargate's prices of a vCPU and of a GB of memory come from the AWS Price List API, for each region where a pod on Fargate would be smaller.
+**Machine prices,** each region's list, for today's machines and the types that step 4 and the rows of GPU and ARM machines compare, at the regular price and at spot: for AKS, the public Azure Retail Prices API (prices.azure.com); for EKS, the AWS Price List API and the region's EC2 spot price history, through `aws`. The machines' own disks are priced from the [disk price lists](#disk-prices), and their fees from the same two price lists. Fargate's prices of a vCPU and of a GB of memory come from the AWS Price List API, for each region where a pod on Fargate would be smaller.
 
 **What each cluster pays for itself:**
 - **AKS:** the cluster's tags, pricing tier, support plan, the number of machines of its pools and whether each is a scale set, whether node auto-provisioning makes its machines, and whether a change is running on it, from the same `az aks list`; the tags of its resource group and its subscription, and the subscription's offer, from Azure Resource Graph;
@@ -172,13 +171,12 @@ Your VMs, and every managed disk and EBS volume, those of Kubernetes volume clai
   - each VM size's uncached disk IOPS and throughput limits;
   - which zones offer Premium SSD v2 to your subscription;
   - each VM size's vCPUs, memory, processor, speeds and features, whether it retires, and which zones offer it to your subscription.
-- **Azure Monitor:** 14 days of IOPS and throughput for the data disks the pool would replace, on each VM whose disk usage was read, and for every other attached disk that a cheaper type may replace, as each hour's busiest minute and its average. The metrics are the VM's Data Disk Read/Write Operations/Sec and Bytes/sec at each disk's LUN, and its OS Disk ones, with the Maximum and Average aggregations, 20 VMs at a time, through Azure Monitor's batch read. The disks' own metrics are not used, since they are averages of whole hours. For each VM that runs, also Percentage CPU, Available Memory Bytes, Network Out Total and the temporary disk's operations a second.
+- **Azure Monitor:** 14 days of IOPS and throughput for every attached disk that a cheaper type may replace, as each hour's busiest minute and its average. The metrics are the VM's Data Disk Read/Write Operations/Sec and Bytes/sec at each disk's LUN, and its OS Disk ones, with the Maximum and Average aggregations, 20 VMs at a time, through Azure Monitor's batch read. The disks' own metrics are not used, since they are averages of whole hours. For each VM that runs, also Percentage CPU, Available Memory Bytes, Network Out Total and the temporary disk's operations a second.
 - **prices.azure.com:** the public list prices of managed disks and VMs.
 
 **AWS, in each enabled region:**
-- **EC2:** your instances and EBS volumes, and the EBS limits of each instance type with data volumes (volume slots, baseline IOPS and throughput, whether its volumes are NVMe devices). For the types of your VMs, also each type's vCPUs, memory, processor, speeds and features, and which zones offer it (`describe-instance-type-offerings`). An instance tagged `eks:cluster-name`, `eks:eks-cluster-name` or `aws:eks:cluster-name`, or tagged `kubernetes.io/cluster/<name>` for an EKS cluster of its region, is an EKS node, and so is one that a node the run read says it is on.
-- **Systems Manager:** which instances its agent manages.
-- **CloudWatch:** 14 days of IOPS and throughput for the data volumes the pool would replace, on each instance whose disk usage was read, and for every other attached volume that a cheaper type may replace, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. For each instance that runs, also CPUUtilization, NetworkIn and NetworkOut, and the CloudWatch agent's mem_used_percent where the agent reports it.
+- **EC2:** your instances and EBS volumes, and the EBS limits of each type of your instances (volume slots, baseline IOPS and throughput, whether its volumes are NVMe devices). For the types of your VMs, also each type's vCPUs, memory, processor, speeds and features, and which zones offer it (`describe-instance-type-offerings`). An instance tagged `eks:cluster-name`, `eks:eks-cluster-name` or `aws:eks:cluster-name`, or tagged `kubernetes.io/cluster/<name>` for an EKS cluster of its region, is an EKS node, and so is one that a node the run read says it is on.
+- **CloudWatch:** 14 days of IOPS and throughput for every attached volume that a cheaper type may replace, as each hour's busiest minute. The metrics are VolumeReadOps, VolumeWriteOps, VolumeReadBytes and VolumeWriteBytes, with the Maximum statistic over AWS's 1-minute data points, 25 volumes at a time. For each instance that runs, also CPUUtilization, NetworkIn and NetworkOut, and the CloudWatch agent's mem_used_percent where the agent reports it.
 - **EC2 Auto Scaling:** the groups of your instances.
 - **The AWS Price List API:** EBS and EC2 list prices, through `aws pricing get-products`.
 - **Savings Plans:** the 1-year EC2 Instance Savings Plan price of each type that runs all day and that the Price List has no Reserved Instance of, through `aws savingsplans describe-savings-plans-offering-rates`.
@@ -218,11 +216,11 @@ The assessment is free. Of what it reads, your cloud charges only for these:
 
 So a run costs about 9 cents in an AWS account with 1,000 attached volumes and 500 instances: 6 for up to 6,000 metrics, and 3 for Cost Explorer.
 
-With 20 clusters, 300 VMs and 17 AWS regions, a run makes about 500 calls of `az`, `aws` and `kubectl`, and 10 more in each cluster while it samples its usage for 5 minutes. The read inside VMs makes about 450 more.
+With 20 clusters, 300 VMs and 17 AWS regions, a run makes about 500 calls of `az`, `aws` and `kubectl`, and 10 more in each cluster while it samples its usage for 5 minutes.
 
 ## What it changes
 
-Apart from the two steps below, the assessment only reads, and it writes only the files under [What it writes](#what-it-writes).
+Apart from the step below, the assessment only reads, and it writes only the files under [What it writes](#what-it-writes).
 
 ### One short-lived pod, only in AKS clusters read through command invoke
 
@@ -236,55 +234,9 @@ An AKS cluster whose API server is private, or limited to authorized IP ranges, 
 
 `--no-invoke` turns this off: those clusters are named as not assessed, with the reason.
 
-### One command inside each VM, only if you answer y
-
-The disk saving needs the used space on each data disk, and only the VM itself can report that.
-
-The run first finds the Linux VMs that are running, or whose state Azure doesn't report, that have data disks and pass its first checks. If there are any, it lists them, prints the command below, says how long it will take, and asks once for each cloud, before it reads inside any VM:
-
-```
-Read disk usage inside 3 VMs with Azure Run Command? [y/N]
-Read disk usage inside 2 instances with Systems Manager Run Command? [y/N]
-```
-
-**If you answer y**, the command runs in each of those VMs, 8 at a time in each cloud. It reads:
-- the kernel version;
-- whether btrfs is available;
-- which mounts sit on each data disk;
-- used space, from `df`.
-
-**On Azure,** it runs through Azure Run Command (`RunShellScript`). On its side, Azure:
-- adds its Run Command extension (RunCommandLinux) to any VM that doesn't have it yet;
-- keeps a copy of the command and its output under `/var/lib/waagent` on the VM;
-- records each run in the activity log.
-
-**On AWS,** it runs through AWS Systems Manager Run Command (`AWS-RunShellScript`), only in instances Systems Manager manages. On its side:
-- Systems Manager keeps the command and its output in its Run Command history;
-- its agent keeps a copy under `/var/lib/amazon/ssm` on the instance;
-- CloudTrail records each call.
-
-**If you answer anything else, or there is no terminal to ask on:** nothing runs inside any VM. The report lists those VMs under Not in the saving yet, with the reason.
-
-This is the command. The two clouds differ only in the fourth line, which finds the data disks:
-
-```sh
-echo S
-echo "K $(uname -r)"
-if grep -qw btrfs /proc/filesystems; then echo "B loaded"; elif modinfo -n btrfs >/dev/null 2>&1; then echo "B module"; else echo "B absent"; fi
-for l in /dev/disk/azure/scsi1/lun* /dev/disk/azure/data/by-lun/*; do n=${l##*/}; n=${n#lun}; case $n in ''|*[!0-9]*) continue;; esac; echo "L $n $(lsblk -nro MOUNTPOINT "$l" | tr '\n' ' ')"; done | sort -u
-timeout 30 df -P -B1 -l | awk '$1 ~ /^\/dev\// && $1 !~ /^\/dev\/loop/ {m=$6; for (i=7; i<=NF; i++) m=m" "$i; print "D", $3, m}'
-echo E
-```
-
-On AWS the fourth line is:
-
-```sh
-for l in /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol*; do case $l in *-part*) continue;; esac; [ -e "$l" ] || continue; v=${l##*_vol}; echo "V vol-${v%%[-_]*} $(lsblk -nro MOUNTPOINT "$l" | tr '\n' ' ')"; done
-```
-
 ### Stopping a run
 
-**Ctrl-C** stops the run at once, and nothing new starts after it. A command invoke or Run Command call already started finishes in the cloud. The run's last line says in how many clusters and VMs they had started, and where they show (the activity log, or the Run Command history).
+**Ctrl-C** stops the run at once, and nothing new starts after it. A command invoke call already started finishes in the cloud. The run's last line says in how many clusters it had started, and where that shows (the activity log).
 
 ## What it sends
 
@@ -303,11 +255,11 @@ Cost Management and Cost Explorer, which are among your cloud's APIs, receive th
 
 - It goes in the current folder, or in the folder `--out` names, made if it is missing. The run checks that it can write there before it reads anything.
 - It never overwrites an earlier report: a second report in the same minute gets `-2`, `-3` and so on.
-- Page 1 shows the saving, what it is worth with your current discounts where you have any, the monthly cost today, the cost after and the saving's share of the Kubernetes and disk cost, and one table with a line for each saving: which product makes it, whether it makes the change itself (direct) or the cost goes with a change it makes (indirect), and the assumption the figure rests on.
-- A second table has a line for each thing you can save yourself with a few manual steps: what to do for it, the assumption it rests on, and its dollars a month. It has a total of its own, which is not added to the saving. After the Kubernetes and Disks pages, every cluster and other thing it counts is listed, with its dollars.
-- The Kubernetes pages show each cluster's steps that save something, its node pools, its workloads and the apps that run fewer copies at quiet times; the Disks pages show each account's VMs. Then Not in the saving yet lists everything the run couldn't read or count, with the reason. What couldn't be read for a saving is listed there once, with each saving that lacks it.
-- It names your subscriptions, AWS account ids, clusters, node pools, namespaces, workloads, VMs, disks and other resources, and in some reasons a mount point. `--anonymize` hides them.
-- When the run finds no cluster machine or VM data disk with a list price, and nothing you could save yourself, it writes no report, and it prints why.
+- Page 1 shows the saving, what it is worth with your current discounts where you have any, the monthly cost today, the cost after and the saving's share of the Kubernetes cost, and one table with a line for each saving: whether Zoorik makes the change itself (direct) or the cost goes with a change it makes (indirect), and the assumption the figure rests on.
+- A second table has a line for each thing you can save yourself with a few manual steps: what to do for it, the assumption it rests on, and its dollars a month. It has a total of its own, which is not added to the saving. After the Kubernetes pages, every cluster and other thing it counts is listed, with its dollars.
+- The Kubernetes pages show each cluster's steps that save something, its node pools, its workloads and the apps that run fewer copies at quiet times. Then Not in the saving yet lists everything the run couldn't read or count, with the reason. What couldn't be read for a saving is listed there once, with each saving that lacks it.
+- It names your subscriptions, AWS account ids, clusters, node pools, namespaces, workloads, VMs, disks and other resources. `--anonymize` hides them.
+- When the run finds no cluster machine with a list price, and nothing you could save yourself, it writes no report, and it prints why.
 
 **Working files:** the temporary kubeconfigs, kubectl's cache, and on Windows any `az` argument that `cmd.exe` would change (`az` is a batch file there). They go in a temporary folder that is removed when the run ends, also when you stop it. Your own kubeconfig is left as it is.
 
@@ -322,7 +274,7 @@ npx zoorik assess --anonymize
 | `--out PATH` | Write the report in this folder, made if it is missing (default: the current folder). |
 | `--sample-minutes N` | Sample the clusters' usage for N minutes (default 5; 0 takes one sample). |
 | `--no-invoke` | Never use `az aks command invoke`. The AKS clusters only it can read are named as not assessed. |
-| `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs, disks, other resources such as load balancers and IP addresses, and mount points) behind short hashes, salted for this run; in a reason, also what a failing command printed. Machine types, disk types and regions stay. The terminal still shows the real names. |
+| `--anonymize` | Hide every name the report shows (subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs, disks and other resources such as load balancers and IP addresses) behind short hashes, salted for this run; in a reason, also what a failing command printed. Machine types, disk types and regions stay. The terminal still shows the real names. |
 
 `zoorik assess --help` lists them, with what the run counts, and `zoorik --version` prints the version.
 
@@ -334,7 +286,6 @@ Without a permission the run goes on without what rests on it, and so it does wh
 - Reader on the subscriptions. It also covers Azure Monitor's batch read, the plan of Microsoft Defender for Containers (`Microsoft.Security/pricings/read`) and the bill (Cost Management Reader covers that too). On an Enterprise Agreement the bill is read only where *view charges* is on.
 - The *Azure Kubernetes Service Cluster User Role* on each cluster read with kubectl.
 - For `command invoke`, also `Microsoft.ContainerService/managedClusters/runcommand/action` and `Microsoft.ContainerService/managedClusters/commandResults/read`.
-- For the read inside VMs, `Microsoft.Compute/virtualMachines/runCommand/action`. Virtual Machine Contributor has it.
 
 **AWS:**
 
@@ -351,10 +302,6 @@ Without a permission the run goes on without what rests on it, and so it does wh
 | unused resources | `ec2:DescribeAddresses`, `ec2:DescribeNatGateways`, `ec2:DescribeRouteTables`, `ec2:DescribeVpnConnections`, `ec2:DescribeCapacityReservations` |
 | the bill (ReadOnlyAccess has it, ViewOnlyAccess doesn't) | `ce:GetCostAndUsage` |
 | the Savings Plan price of a type that is sold as no Reserved Instance, as the newest are (ReadOnlyAccess has it, ViewOnlyAccess doesn't) | `savingsplans:DescribeSavingsPlansOfferingRates` |
-| which instances can be read inside | `ssm:DescribeInstanceInformation` |
-| the read inside instances, only if you answer y | `ssm:SendCommand` (on the instances and the `AWS-RunShellScript` document), `ssm:GetCommandInvocation` |
-
-An instance that is read inside also needs the Systems Manager agent, registered with Systems Manager.
 
 **EKS clusters:** an access entry on each cluster. The identity that created an EKS cluster usually has one already. For any other identity, choose one of these:
 - Associate `AmazonEKSAdminViewPolicy` at cluster scope. This policy can also read Secrets, but the run never asks for them.
@@ -373,7 +320,6 @@ kubectl create clusterrolebinding zoorik-assess-read --clusterrole=zoorik-assess
 
 Every figure is a month's, at list prices, and each dollar counts once. The first part comes first, and what it leaves is what the second part goes by:
 - a cluster's machines count with their cluster, and are in no row of VMs;
-- a data disk that a pool takes is in no row of disks, and a VM with such a pool keeps the speed of its disks;
 - a machine that never joined its cluster, and a cluster with no apps, are in no other row;
 - a load balancer that is to be shared isn't an unused one;
 - a VM counts for a cheaper type first, then for an ARM type, then for the schedule and then for the commitment, each on what the one before leaves. One that gets a schedule is in no commitment.
@@ -556,40 +502,9 @@ A cluster pays these fees whether or not the run could read what is in it, so ea
 - An app keeps its number of copies. An autoscaler that follows its CPU or memory would add some once it asks for less, so its target is raised too.
 - A pod counts when a ReplicaSet, a StatefulSet or a ReplicationController keeps it running. Left out, and the report says why: a Job's pod, one with no controller and one that an operator runs, because their hours a month aren't known, and a pod whose requests today lead to no size, or to one with less CPU or memory than it has, because its size after isn't known.
 
-### VM data disks into one pool
+### Disk prices
 
-The run estimates a saving for each Linux VM whose disk usage was read: the data disks it can move to a pool of new disks that costs less.
-
-1. **Used space** is the space used on the data-disk mounts the pool takes. A shared disk (an Azure disk attached to several VMs, or an AWS Multi-Attach volume) is never pooled; it stays as it is.
-   - Mounts that share a data disk, directly or through others (several file systems on one disk, or one over several disks), move together, as one group.
-   - A group stays on its disks when one of its mounts is `/` or a Kubernetes volume, or has no used space reported, or when one of its disks is shared, another AWS service's, or has no details, list price or metrics. An Azure disk that was detached from a VM in the last 14 days counts as one without metrics: they don't follow it to its new place. The pool takes the other groups. If no group is left, the VM is not estimated.
-2. **Pool size:**
-   - **Azure:** used + 20% of used (at least 50 GB), rounded up. Each mount is first rounded up to a whole GB.
-   - **AWS:** used × 1.03 (btrfs's own space), held at most 90% full and with at least 10 GB free, rounded up to whole GB. One reading has no growth or burst to add.
-3. **Disk type:**
-   - **Azure:** the pool goes on Premium SSD v2 where the VM's region and zone offer it, as Azure lists it for your subscription. A VM without a zone also needs a region where Microsoft supports nonzonal Premium SSD v2, and can't be in an availability set. Otherwise the pool goes on Premium SSD. Pool disks are locally redundant (LRS).
-   - **AWS:** the pool goes on gp3.
-4. **Layout:**
-   - **Azure:**
-     - The pool has 3 to 6 equal elastic disks. Pools of 512 GB and over also have 2 anchor disks.
-     - On a VM with few free data-disk slots, the pool has 1 anchor and up to 3 elastics.
-     - The pool is built beside today's disks, so it must fit the free slots, with one slot kept spare.
-     - A Premium SSD v2 pool adds one 8 GB disk.
-     - In a Premium SSD pool, each disk is a Premium SSD size, and elastics are at least 128 GB.
-   - **AWS:**
-     - The pool is 2 or more equal gp3 volumes, built beside today's volumes in the free volume slots, with one slot kept spare.
-     - It has as few volumes as the slots allow, each no larger than the instance can empty in 2 hours when it is 80% full, reading and writing that data at 30% of the instance's EBS throughput, unless the slots need larger ones.
-     - An instance's volume slots are its type's EBS attachment limit, less the root volume and, where the limit is shared, its network interfaces after the first, within the device names `/dev/sdf` to `/dev/sdz`. A type that lists no limit has 28, less its first network interface and its NVMe instance-store disks too.
-5. **Performance:**
-   - The measured peak is the highest hourly figure of the last 14 days. Each hour's figure is its busiest minute (the Maximum), with reads and writes added and summed over the disks the pool replaces.
-   - Each Premium SSD v2 disk and each gp3 volume includes 3,000 IOPS and 125 MB/s.
-   - **Azure:** more is priced in only when the measured peak × 1.3, shared across the pool's disks, needs it. Even then it is never more than the VM itself can drive. A Premium SSD pool has the fixed IOPS and MB/s of its disk sizes, without bursting. If those together can't carry the measured peak × 1.3 (or what the VM can drive, if less), the next rule applies.
-   - **AWS:** each gp3 volume gets the measured peak × 1.3 shared across the pool's volumes, and at least the write peak × 1.3. It stays within what a gp3 volume of its size takes (500 IOPS per GB, up to 80,000; 0.25 MB/s per IOPS, up to 2,000) and within its share of what the instance can drive. If the volumes can't carry that, the next rule applies.
-   - **Where the pool can't carry the load,** the group of mounts with the highest peak IOPS (then MB/s) stays on its disks, and the pool is sized again for the other groups. Its disks count on neither side of the saving. If no group is left, the VM is not estimated.
-6. **Saving per month** = today's list price of the disks the pool replaces − the pool's list price. Where the pool costs no less, the VM is not in the saving.
-   - The disks' cost today covers every priced data disk of the VMs read, each disk counted once. A disk that stays as it is costs the same today and after.
-
-**Prices:**
+Every disk row prices a disk at its list price:
 - **Azure:** the public Azure Retail Prices API, using pay-as-you-go USD list prices for each disk's region, read at run time. An old price that the list still holds beside the new one prices nothing.
   - **Premium SSD, Standard SSD and Standard HDD:** priced by size tier. A Premium SSD set to a higher performance tier is priced at that tier.
   - **Premium SSD v2 and Ultra Disk:** priced by provisioned GB, IOPS and MB/s, over a 730-hour month.
@@ -597,12 +512,6 @@ The run estimates a saving for each Linux VM whose disk usage was read: the data
   - **gp3:** its GB, the IOPS above 3,000 and the MB/s above 125;
   - **io1 and io2:** their GB and every provisioned IOPS (io2 in bands);
   - **gp2, st1, sc1 and magnetic (standard):** their GB.
-
-btrfs is read from each VM's running kernel, not from its distribution. The stock kernels of Ubuntu, Amazon Linux 2023, Fedora and Oracle Linux's UEK carry it; those of RHEL, Rocky Linux and AlmaLinux 9, and Oracle Linux's Red Hat compatible kernel, do not.
-
-Data disks without a mounted file system stay as they are.
-
-A VM that needs a fix first, such as a kernel below 5.14 or Azure Disk Encryption, stays in the saving.
 
 **Units:** GB means GiB (2^30 bytes), the unit both clouds size disks in. On Azure, MB/s means 10^6 bytes per second. On AWS, MB/s means MiB/s (2^20 bytes per second), the unit gp3 throughput is set in.
 
@@ -616,11 +525,11 @@ A disk that nothing holds saves its whole list price, with the tier, IOPS and MB
 
 ### Cheaper disk types
 
-Every attached disk that no pool replaces, OS disks, root volumes and the volumes of clusters too, is compared with what its cloud lets it become in its own size and redundancy. It saves its list price less the cheapest one's. The report states the assumption beside the figure: the next 14 days are like the last 14. A cluster machine's own disk, and a disk that another service of the cloud manages, are not yours to change.
+Every attached disk, OS disks, root volumes and the volumes of clusters too, is compared with what its cloud lets it become in its own size and redundancy. It saves its list price less the cheapest one's. The report states the assumption beside the figure: the next 14 days are like the last 14. A cluster machine's own disk, and a disk that another service of the cloud manages, are not yours to change.
 
 1. **What a disk must go on doing** is its busiest minute of the last 14 days × 1.3, in IOPS and in MB/s, with reads and writes added, and no more than its type can do today.
    - A disk without those metrics must go on doing all that its type can do, its bursts too. That is a disk made, attached or moved in the last 14 days, one that several VMs share, one with no activity, or on AWS one that isn't on a Nitro instance.
-   - The metrics of an Azure disk with host caching hold what the cache answered too, which the new disk must do itself. Premium SSD v2 has no such cache, so what all the VM's disks need together, a pool's and a cluster machine's own too, must be within its size's uncached limits too. Without metrics such a disk stays, and is named.
+   - The metrics of an Azure disk with host caching hold what the cache answered too, which the new disk must do itself. Premium SSD v2 has no such cache, so what all the VM's disks need together, a cluster machine's own too, must be within its size's uncached limits too. Without metrics such a disk stays, and is named.
 2. **What it may become** answers as soon as today's type and keeps its speed as much of the time, as the cloud publishes both, and has the fewest IOPS and MB/s that do the work.
 
 | Today | May become | When the cloud allows it | What it takes |
@@ -653,7 +562,7 @@ Every VM that runs and isn't a cluster's machine is compared with the types its 
 
 1. **What a VM must go on having** is its busiest minute of the last 14 days × 1.3, and no more than its type gives today: CPU, memory, what it sends, and the IOPS and MB/s of all its disks together; on Azure, also those of the host's cache and the temporary disk. It keeps room for its disks and network interfaces.
    - What isn't known of a VM stays as it is today. Memory on AWS is known where the CloudWatch agent reports it for every hour the VM ran. A VM made, resized or (on AWS) started in the last 14 days keeps everything.
-   - A VM whose size an autoscaler or a scheduler goes by (one in a group that grows and shrinks, a Kubernetes or Amazon ECS machine) keeps all but what it sends. One whose disks a pool replaces keeps its disks' speed.
+   - A VM whose size an autoscaler or a scheduler goes by (one in a group that grows and shrinks, a Kubernetes or Amazon ECS machine) keeps all but what it sends.
 2. **What it may become** has today's architecture, no more vCPUs, and a processor as new, whose vCPU is as fast as the cloud publishes today's. It has all that the VM has or uses, such as premium disks, trusted launch, its disk controller, boot mode, hypervisor and accelerated networking, and on Windows a temporary disk or none. Its zone offers it to you, and it has a list price and no retirement date.
    - A type that may run above what it runs all day (Azure's B series, AWS's T family and flex types) must hold the busiest minute × 1.3 without that, unless today's type can't either.
    - The VMs of a scale set or an Auto Scaling group take one type together, which holds what each of them needs.
@@ -711,10 +620,10 @@ A resource that is charged for by the hour though nothing uses it saves its list
 
 ### With your current discounts
 
-Every figure is at list prices. Where your bill is below them, a line under the headline says what the saving is worth with the discounts you have: the dollars each cluster and each VM saves × what its bill pays for a dollar of list price. The percentage stays the same, and what you can save with manual steps has no such line.
+Every figure is at list prices. Where your bill is below them, a line under the headline says what the saving is worth with the discounts you have: the dollars each cluster saves × what its bill pays for a dollar of list price. The percentage stays the same, and what you can save with manual steps has no such line.
 
 - Each subscription and account has a figure for its machines and one for its disks: what the bill of the 7 days says was paid, over what the same would cost at list prices. It is never above 1.
-- Its machines are Linux ones at their regular price, or that a reservation or a savings plan pays for. Spot machines aren't among them. The machine disks on gp3 and the VMs' data disks are worth the disks' figure, and the rest the machines'.
+- Its machines are Linux ones at their regular price, or that a reservation or a savings plan pays for. Spot machines aren't among them. The machine disks on gp3 are worth the disks' figure, and the rest the machines'.
 - The line rests on an assumption, which the report states under it: the discount stays the same on what is left.
 - A bill that can't be read, or that has nothing with a list price on it, counts with no discount, and the report says so.
 
@@ -729,20 +638,12 @@ Every figure is at list prices. Where your bill is below them, a line under the 
 - for unused resources: what they cost for traffic, data and requests.
 
 **Named in the report, under Not in the saving yet, with the reason:**
-- a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters or VMs couldn't be listed;
+- a cloud whose CLI can't read, the subscriptions of other Azure directories, and each subscription or region whose clusters couldn't be listed;
 - each cluster not assessed, such as a stopped cluster, one whose API server the run can't reach, one it has no access to, or one whose record can't be read;
 - in an assessed cluster: machines with no list price, machines left as they are because they have a GPU or run Windows, machines' own disks that couldn't be read or have no list price, fees of machines that couldn't be read or aren't counted, machine disks on gp3 where it has no list price, usage or LimitRanges that couldn't be read, volumes that couldn't be read, workloads kept at today's requests because their machines have no room to raise them, nodes that are not machines, why cheaper machine types couldn't be counted (machine types the run couldn't read, or machines whose type the region doesn't list or that don't give their capacity), why fewer copies and autoscalers at quiet times couldn't be counted (HorizontalPodAutoscalers the run couldn't read), why scheduled jobs couldn't be counted for the hours they run (CronJobs the run couldn't read), why non-production clusters or apps couldn't be counted as off (namespaces, tags, volumes or CronJobs the run couldn't read, or pods that have run for less than a day), why fewer than 20% of the machines run on spot (types with no spot price or no spot machines), and how many machines that may be on a dedicated host aren't in the 1-year commitment;
 - in an EKS cluster with Fargate: the pods whose hours or size after aren't known, usage that couldn't be read, and Fargate prices that couldn't be read or aren't listed;
 - in a region with EKS clusters: load balancers, or their requests, that couldn't be read;
-- each VM whose record can't be read, and each VM with data disks that is not in the saving, such as:
-  - Windows; a Linux kernel without btrfs; or no mounted data disk other than shared disks;
-  - on Azure, a VM in a resource group another Azure service manages, such as Azure Databricks, or a VM size that takes no premium disks or has fewer than 8 data-disk slots;
-  - on AWS, an instance that another service runs, such as Amazon EMR, one in a Local or Wavelength Zone or on an Outpost, whose volumes have other prices than the region's, one whose record doesn't name its root volume, or an instance type that isn't Nitro, because each volume must be an NVMe device named by its volume id;
-  - disk usage not read, for example because you answered no, the VM is not running, or Systems Manager doesn't manage the instance;
-  - not enough free data-disk slots to build the pool beside today's disks;
-  - a pool that would cost no less;
-  - no group of mounts that can move: each one holds `/` or a Kubernetes volume, has a mount with no used space reported, or has a disk that another AWS service manages, or one with no details, list price or metrics;
-- in a VM that is in the saving: each group of mounts that stays on its disks for one of those last reasons;
+- how many VMs and disks have a record that can't be read;
 - how many disks, attached and attached to nothing, have no list price, and how many a cluster or another service may manage;
 - how many attached disks have no metrics the run could read, host caching and no metrics, or no list price for a type they could become or for its operations;
 - how many stopped VMs have no list price;
@@ -775,7 +676,7 @@ Then:
 1. Email the report to **founders@zoorik.com**.
 2. Book 30 minutes to go through it: [cal.com/zoorik/talk](https://cal.com/zoorik/talk).
 
-Coral rebalances pods and machines. Amoeba rightsizes disks.
+Zoorik rebalances pods and machines.
 
 ---
 
@@ -792,4 +693,4 @@ Apache-2.0, see [LICENSE](https://github.com/getzoorik/assessment/blob/main/LICE
 ---
 
 <p align="center"><sub><a href="https://zoorik.com">zoorik.com</a> · <a href="https://zoorik.com/docs">Docs</a> · <a href="https://zoorik.com/security">Security</a> · <a href="https://github.com/getzoorik">Zoorik on GitHub</a></sub></p>
-<p align="center"><sub>The Zoorik, Coral and Amoeba names and logos belong to Zoorik Private Limited.</sub></p>
+<p align="center"><sub>The Zoorik name and logo belong to Zoorik Private Limited.</sub></p>

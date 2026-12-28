@@ -1,14 +1,9 @@
 """The report's two parts: savings become rows, the rows add up, and what couldn't be read is said once."""
 
 import unittest
-from dataclasses import replace
 
-from tests.replay.test_disks import result_of as disks_of
 from tests.unit.rows import FIRST, LAST, parts_of, saving
-from zoorik.cloud.keys import AZURE
-from zoorik.disks.model import tally
-from zoorik.report.parts import DISKS_ROW, Discount, Unread, disks_saving, merged, unread
-from zoorik.savings import DIRECT, Kind, Place
+from zoorik.report.parts import Discount, Unread, merged, unread
 
 
 class RowsTest(unittest.TestCase):
@@ -56,34 +51,34 @@ class UnreadTest(unittest.TestCase):
         self.assertEqual(found, (Unread(("disk types", "VM types"), why), Unread(("x",), other)))
 
     def test_a_saving_that_counts_nothing_still_says_what_it_lacks(self) -> None:
-        """The clusters' savings, the disks' and the manual steps' are all asked, those that have no row too."""
-        spot, pool, stopped = (saving(row, unread=[f"why not {row}"]) for row in ("spot", "one pool", "stopped VMs"))
-        parts = parts_of(kubernetes=[spot], disks=[pool], manual=[stopped])
-        said = [Unread((row,), f"why not {row}") for row in ("spot", "one pool", "stopped VMs")]
+        """The clusters' savings and the manual steps' are all asked, those that have no row too."""
+        spot, stopped = (saving(row, unread=[f"why not {row}"]) for row in ("spot", "stopped VMs"))
+        parts = parts_of(kubernetes=[spot], manual=[stopped])
+        said = [Unread((row,), f"why not {row}") for row in ("spot", "stopped VMs")]
         self.assertEqual(list(parts.unread), said)
-        self.assertEqual((parts.kubernetes, parts.disks, parts.manual), ((), (), ()))
+        self.assertEqual((parts.kubernetes, parts.manual), ((), ()))
 
 
 class TotalsTest(unittest.TestCase):
     """Parts: today, the saving, after and the share, and the manual steps' own total."""
 
     def test_the_rows_add_up_to_the_saving(self) -> None:
-        """Today $730 + $200 = $930; the rows save 292 + 66 + 176 = $534, 57% (57.4); after, 930 - 534 = $396."""
-        parts = parts_of((730, 200), [saving("spare machines", 292), saving("spot", 66)], [saving(DISKS_ROW, 176)])
-        self.assertEqual((parts.today, parts.saving, parts.after, parts.share), (930, 534, 396, 57))
+        """Today $730; the rows save 292 + 66 = $358, 49% (49.04); after, 730 - 358 = $372."""
+        parts = parts_of(730, [saving("spare machines", 292), saving("spot", 66)])
+        self.assertEqual((parts.today, parts.saving, parts.after, parts.share), (730, 358, 372, 49))
 
     def test_the_total_adds_the_dollars_its_rows_print(self) -> None:
         """Two rows of $1.60 print $2 each, so the saving is 2 + 2 = $4, not $3.20."""
         self.assertEqual(parts_of(kubernetes=[saving("a", 1.60), saving("b", 1.60)]).saving, 4)
 
     def test_the_manual_steps_add_nothing_to_the_saving(self) -> None:
-        """The manual rows add up to 40 + 2 = $42 of their own; the saving stays $66 and the cost after $864."""
+        """The manual rows add up to 40 + 2 = $42 of their own; the saving stays $66 and the cost after $664."""
         parts = parts_of(kubernetes=[saving("spot", 66)], manual=[saving("a", 40), saving("b", 2)])
-        self.assertEqual((parts.saving, parts.after, parts.manual_saving), (66, 864, 42))
+        self.assertEqual((parts.saving, parts.after, parts.manual_saving), (66, 664, 42))
 
     def test_the_share_rounds_halves_up(self) -> None:
         """$1 of $8 is 12.5%, written 13%; rounding halves to even would write 12%."""
-        self.assertEqual(parts_of((8, 0), [saving("spot", 1)]).share, 13)
+        self.assertEqual(parts_of(8, [saving("spot", 1)]).share, 13)
 
 
 class DiscountTest(unittest.TestCase):
@@ -97,32 +92,3 @@ class DiscountTest(unittest.TestCase):
     def test_a_discount_that_changes_no_whole_dollar_is_dropped(self) -> None:
         """The same $66 twice would say nothing."""
         self.assertIsNone(parts_of(kubernetes=[saving("spot", 66)], discounted=66).discount)
-
-
-class DisksTest(unittest.TestCase):
-    """disks_saving: the disk part's row."""
-
-    def test_it_saves_what_the_disk_pages_add_up_to(self) -> None:
-        """Each VM in the saving, at whole dollars: linux-vm's row is the $176 its page's tiles and VM line give."""
-        disks = disks_of("linux-vm")
-        row = disks_saving(disks)
-        self.assertEqual((row.row, row.todo, row.month, tally(disks.in_saving).saving), (DISKS_ROW, DIRECT, 176, 176))
-        self.assertEqual([(item.kind, item.name) for item in row.items], [(Kind.VM, "vm-one")])
-
-    def test_a_vm_saves_its_rounded_costs_difference(self) -> None:
-        """$100.50 today and a $60.40 pool are $101 and $60 on its page: 101 - 60 = $41, where 40.10 would be $40."""
-        disks = disks_of("linux-vm")
-        [vm] = disks.in_saving
-        assert vm.saving is not None
-        costs = replace(vm.saving, today=100.5, pool_cost=60.4, staying_cost=0.0)
-        [item] = disks_saving(replace(disks, vms=(replace(vm, saving=costs),))).items
-        self.assertEqual((item.dollars, item.place), (41, Place(AZURE, vm.vm.account, "westeurope")))
-
-    def test_every_estate_adds_up(self) -> None:
-        """The row is the Disks pages' saving to the dollar, on each made-up estate with VMs, also with no saving."""
-        for estate in ("ebs-types", "priced-and-unpriced", "declined", "windows"):
-            with self.subTest(estate):
-                disks = disks_of(estate)
-                row = disks_saving(disks)
-                self.assertEqual(row.month, tally(disks.in_saving).saving)
-                self.assertEqual([item.name for item in row.items], [each.vm.name for each in disks.in_saving])

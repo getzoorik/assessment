@@ -1,7 +1,7 @@
 """Made-up savings for the report's tests, the parts they make, and the text the report draws of them."""
 
 from datetime import date
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence
 
 from tests.replay.golden import text
 from zoorik.cloud.keys import AZURE
@@ -20,15 +20,14 @@ def saving(row: str, *dollars: float, assumption: str = "", todo: str = DIRECT, 
 
 
 def parts_of(
-    today: Tuple[int, int] = (730, 200),
+    today: int = 730,
     kubernetes: Sequence[Saving] = (),
-    disks: Sequence[Saving] = (),
     manual: Sequence[Saving] = (),
     discounted: Optional[int] = None,
 ) -> Parts:
     """Gather parts from savings; discounted is what the saving is worth at the prices the customer pays."""
     discount = None if discounted is None else Discount(discounted, FIRST, LAST)
-    return gather(today, kubernetes, disks, manual, discount)
+    return gather(today, kubernetes, manual, discount)
 
 
 def drawn(add: Callable[[Report], None]) -> str:

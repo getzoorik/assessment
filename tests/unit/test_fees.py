@@ -9,7 +9,6 @@ from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, PriceServer, answer, aws, failing, hourly_item
 from tests.unit.test_machines import retail_url
 from zoorik.cloud.aws import AwsCli, PriceDimension, PriceProduct
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound
 from zoorik.pricing.fees import AksFee, AwsFees, AzureFees
 
@@ -179,7 +178,7 @@ class AutoModeTest(CloudTestCase):
     def fees(self, *calls: Call) -> AwsFees:
         """Make the reader on the calls' answers."""
         host, _ = self.host(calls)
-        return AwsFees(AwsCli(host, StartedCommands()))
+        return AwsFees(AwsCli(host))
 
     def served(self, products: Sequence[str]) -> AwsFees:
         """Make the reader on the products of one read."""

@@ -37,11 +37,10 @@ def need(
     today: VmType = TODAY,
     did: Optional[MachineUse] = None,
     loads: Optional[DiskLoad] = IDLE,
-    pooled: bool = False,
     **changes: Any,
 ) -> VmNeed:
     """Work out what a VM of a type needs; it did nothing unless a test says otherwise."""
-    return need_of(machine(**changes), today, use(0.0, 32.0, sent=0.0) if did is None else did, loads, pooled)
+    return need_of(machine(**changes), today, use(0.0, 32.0, sent=0.0) if did is None else did, loads)
 
 
 class MeasuredTest(unittest.TestCase):
@@ -120,7 +119,7 @@ class NotKnownTest(unittest.TestCase):
         """It keeps everything."""
         everything = amounts(8, 32, slots=0, nics=1, addresses=0, cached_iops=0, cached_mbps=0)
         self.assertEqual(need(new=True).least, everything)
-        self.assertEqual(need_of(machine(), TODAY, None, None, pooled=False).least, everything)
+        self.assertEqual(need_of(machine(), TODAY, None, None).least, everything)
 
     def test_a_vm_that_an_autoscaler_or_a_scheduler_goes_by(self) -> None:
         """It keeps its vCPUs, its memory and its disks' speed: a smaller one gets busier, and another starts.
@@ -130,12 +129,6 @@ class NotKnownTest(unittest.TestCase):
         found = need(did=use(28.0, 22.5, sent=50e6), fixed=False).least
         self.assertEqual((found.vcpus, found.memory, found.iops, found.mbps), (8, 32, 10_000, 1000))
         self.assertAlmostEqual(found.network, 520.0)
-
-    def test_a_vm_whose_disks_are_saved_on_in_a_pool(self) -> None:
-        """It keeps its places for disks and their speed, and needs of the rest what it did."""
-        found = need(did=use(28.0, 22.5), pooled=True).least
-        self.assertEqual((found.iops, found.mbps, found.slots), (10_000, 1000, 8))
-        self.assertAlmostEqual(found.vcpus, 2.912)
 
     def test_a_vm_that_does_not_say_how_many_network_interfaces_it_has(self) -> None:
         """It keeps all that its type takes."""
@@ -157,7 +150,6 @@ class CacheTest(unittest.TestCase):
         for found in (
             need(loads=DiskLoad(load(1000, 50), QUIET, UNKNOWN), disks=CACHED),
             need(loads=None, disks=CACHED),
-            need(pooled=True, disks=CACHED),
             need(fixed=False, disks=CACHED),
         ):
             self.assertEqual((found.least.cached_iops, found.least.cached_mbps), (20_000, 2000))

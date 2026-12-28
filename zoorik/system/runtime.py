@@ -15,7 +15,6 @@ from zoorik.system.clock import Clock, SystemClock
 from zoorik.system.env import EnvFacts
 from zoorik.system.http import HttpClient
 from zoorik.system.process import CommandRunner, SubprocessRunner
-from zoorik.system.prompt import Prompt, TerminalPrompt
 
 StopHandler = Callable[[int], None]
 
@@ -27,7 +26,6 @@ class Runtime:
     runner: CommandRunner
     http: HttpClient
     clock: Clock
-    prompt: Prompt
     console: Console
     env: EnvFacts
     salt: str
@@ -47,7 +45,6 @@ def real_runtime(http: HttpClient) -> Runtime:
         runner=SubprocessRunner(windows=windows),
         http=http,
         clock=SystemClock(),
-        prompt=TerminalPrompt(sys.stdin, sys.stdout),
         console=Console(sys.stdout, terminal=sys.stdout.isatty()),
         env=EnvFacts.read(os.environ),
         salt=secrets.token_hex(8),

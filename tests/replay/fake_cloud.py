@@ -13,7 +13,6 @@ from zoorik.errors import ToolNotInstalled
 from zoorik.system.clock import Clock
 from zoorik.system.http import HttpClient
 from zoorik.system.process import CommandRunner, Completed
-from zoorik.system.prompt import Prompt
 from zoorik.system.runtime import Runtime, StopHandler
 
 
@@ -108,13 +107,12 @@ class FakeRun:
         self.console = CapturingConsole()
         self.stop = StopSwitch()
 
-    def runtime(self, runner: CommandRunner, http: HttpClient, prompt: Prompt) -> Runtime:
-        """Build the Runtime the run under test gets, around runner, http and prompt."""
+    def runtime(self, runner: CommandRunner, http: HttpClient) -> Runtime:
+        """Build the Runtime the run under test gets, around runner and http."""
         return Runtime(
             runner=runner,
             http=http,
             clock=self.clock,
-            prompt=prompt,
             console=self.console,
             env=self.facts.env,
             salt=self.facts.salt,

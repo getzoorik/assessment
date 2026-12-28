@@ -6,8 +6,8 @@ from datetime import datetime, timezone
 
 from tests.replay.scenarios import call
 from tests.unit.clis import CloudTestCase, answer, aws, az, failing
-from zoorik.cloud.aws import AWS, NOT_DELIVERED
-from zoorik.cloud.azure import AZURE
+from zoorik.cloud.aws import AWS
+from zoorik.cloud.azure import AZURE, NOT_REGISTERED
 from zoorik.cloud.cli import THROTTLE_WAITS, CloudCli, by_then, kubeconfig_file, parts, summary, utc_text, utc_time
 from zoorik.errors import AccessDenied, CommandFailed, NotSignedIn, Throttled, UnexpectedResponse
 
@@ -59,11 +59,11 @@ class CallTest(CloudTestCase):
         self.assertEqual(self.clock.monotonic(), 15.0)
 
     def test_the_first_matching_row_names_the_failure(self) -> None:
-        """Rows are tried in order: the Run Command permission comes before plain access denied."""
+        """Rows are tried in order: an Entra ID sign-in failure comes before the plain ask to run az login."""
         cli = CloudCli(AZURE, self.host([])[0])
-        error = cli.failure("ERROR: (AuthorizationFailed) no runCommand/action permission on the VM")
-        self.assertIsInstance(error, AccessDenied)
-        self.assertIn("Microsoft.Compute/virtualMachines/runCommand/action", str(error))
+        error = cli.failure("ERROR: AADSTS700082: The refresh token has expired. Please run 'az login' to log in.")
+        self.assertIsInstance(error, NotSignedIn)
+        self.assertEqual(str(error), "Entra ID sign-in failed; run az login, then run this again")
         self.assertEqual(str(cli.failure("(AuthorizationFailed) The client has no access")), "access denied")
         self.assertIsInstance(cli.failure("ERROR: Please run 'az login' to setup account."), NotSignedIn)
 
@@ -107,16 +107,16 @@ class CallTest(CloudTestCase):
 
     def test_read_unless_gives_none_for_its_reason_only(self) -> None:
         """read_unless gives None when the call fails with the reason given, and raises any other failure."""
-        argv = aws("ssm", "get-command-invocation", "--region", "eu-west-1")
-        absent = "An error occurred (InvocationDoesNotExist) when calling the GetCommandInvocation operation"
-        denied = "An error occurred (AccessDeniedException): not authorized to perform ssm:GetCommandInvocation"
-        host, _ = self.host([failing(argv, absent), failing(argv, denied), answer(argv, {"Status": "Success"})])
-        cli = CloudCli(AWS, host)
-        command = ["aws", "ssm", "get-command-invocation", "--region", "eu-west-1"]
-        self.assertIsNone(cli.read_unless(command, NOT_DELIVERED))
-        with self.assertRaisesRegex(AccessDenied, r"ssm:GetCommandInvocation"):
-            cli.read_unless(command, NOT_DELIVERED)
-        self.assertEqual(cli.read_unless(command, NOT_DELIVERED), {"Status": "Success"})
+        argv = az("rest", "--method", "get", "--url", "pricings")
+        absent = 'ERROR: Not Found({"error":{"code":"Subscription Not Registered","message":"Please register to it"}})'
+        denied = "ERROR: (AuthorizationFailed) The client has no access"
+        host, _ = self.host([failing(argv, absent), failing(argv, denied), answer(argv, {"properties": {}})])
+        cli = CloudCli(AZURE, host)
+        command = ["az", "rest", "--method", "get", "--url", "pricings"]
+        self.assertIsNone(cli.read_unless(command, NOT_REGISTERED))
+        with self.assertRaisesRegex(AccessDenied, r"^access denied$"):
+            cli.read_unless(command, NOT_REGISTERED)
+        self.assertEqual(cli.read_unless(command, NOT_REGISTERED), {"properties": {}})
 
 
 class WindowsArgumentsTest(CloudTestCase):

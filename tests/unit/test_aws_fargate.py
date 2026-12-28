@@ -11,7 +11,6 @@ from tests.unit.test_collect import node, snapshot
 from tests.unit.test_fargate_prices import gb, price_read, served, vcpu
 from zoorik.cloud.aws import AwsCli
 from zoorik.cloud.keys import AWS
-from zoorik.cloud.started import StartedCommands
 from zoorik.format import MEBIBYTE, cents
 from zoorik.kubectl.objects import InitContainer, LimitItem, LimitRange, Owned, OwnerRef
 from zoorik.kubectl.objects import Node as ApiNode
@@ -149,7 +148,7 @@ class FargatePodsTest(CloudTestCase):
         """Count the pods of clusters, each at the next of cluster-two's names; prices None for no price read at all."""
         host, runner = self.host([] if prices is None else [prices])
         clusters = [(replace(CLUSTER, name=f"cluster-{n}" if n else CLUSTER.name), r) for n, r in enumerate(reads)]
-        found = fargate_pods(clusters, FargatePrices(AwsCli(host, StartedCommands())))
+        found = fargate_pods(clusters, FargatePrices(AwsCli(host)))
         self.assertEqual(len(runner.runs), 0 if prices is None else 1)
         return found
 

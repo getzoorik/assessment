@@ -30,7 +30,6 @@ from zoorik.cloud.aws import (
     EksCluster,
     InboundRule,
     InstanceFacts,
-    Invocation,
     ListenerAction,
     ListenerRule,
     Maxima,
@@ -45,7 +44,6 @@ from zoorik.cloud.aws import (
 from zoorik.cloud.cli import Window, kubeconfig_file
 from zoorik.cloud.fields import Listed
 from zoorik.cloud.gpus import Gpus
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, CommandFailed, NotSignedIn, UnexpectedResponse
 
 EU = "eu-west-1"
@@ -131,7 +129,7 @@ class ScopeTest(CloudTestCase):
         """An aws with no credentials fails the scope as NotSignedIn, which the run prints as its AWS line."""
         host, _ = self.host([failing(IDENTITY, SIGNED_OUT)])
         with self.assertRaises(NotSignedIn) as raised:
-            AwsCli(host, StartedCommands()).scope()
+            AwsCli(host).scope()
         self.assertEqual(f"AWS: {raised.exception}", "AWS: no AWS credentials; run aws configure or aws sso login")
 
     def test_every_enabled_region_is_read_and_account_calls_go_to_us_east_1(self) -> None:
@@ -139,7 +137,7 @@ class ScopeTest(CloudTestCase):
         host, runner = self.host(
             [answer(IDENTITY, {"Account": "account-one"}), answer(REGIONS, ["eu-west-1", "ap-south-1", "us-east-1"])]
         )
-        scope = AwsCli(host, StartedCommands()).scope()
+        scope = AwsCli(host).scope()
         self.assertEqual(scope, AwsScope("account-one", ("ap-south-1", "eu-west-1", "us-east-1")))
         self.assertEqual(runner.argvs, [IDENTITY, REGIONS])
 
@@ -148,7 +146,7 @@ class ScopeTest(CloudTestCase):
         denied = "An error occurred (UnauthorizedOperation) when calling the DescribeRegions operation"
         host, runner = self.host([answer(IDENTITY, {"Account": "account-one"}), failing(REGIONS, denied)])
         with self.assertRaisesRegex(AccessDenied, r"^could not list the account's regions: access denied$"):
-            AwsCli(host, StartedCommands()).scope()
+            AwsCli(host).scope()
         self.assertEqual(len(runner.runs), 2)
 
 
@@ -159,14 +157,14 @@ class EksTest(CloudTestCase):
         """Read cluster-one of eu-west-1, whose record is record."""
         described = aws("eks", "describe-cluster", "--name", "cluster-one", "--region", "eu-west-1")
         host, _ = self.host([answer(described, {"cluster": record})])
-        return AwsCli(host, StartedCommands()).cluster("eu-west-1", "cluster-one")
+        return AwsCli(host).cluster("eu-west-1", "cluster-one")
 
     def test_cluster_names_are_read_once_per_region(self) -> None:
         """A region's clusters are listed once, sorted, however many times they are asked for."""
         host, runner = self.host(
             [answer(aws("eks", "list-clusters", "--region", "eu-west-1"), {"clusters": ["two", "one"]})]
         )
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         self.assertEqual(cli.cluster_names("eu-west-1"), ("one", "two"))
         self.assertEqual(cli.cluster_names("eu-west-1"), ("one", "two"))
         self.assertEqual(len(runner.runs), 1)
@@ -226,7 +224,7 @@ class EksTest(CloudTestCase):
             {"clusterVersion": "1.33", "status": "extended-support", "versionStatus": "EXTENDED_SUPPORT"},
         ]
         host, runner = self.host([answer(argv, {"clusterVersions": versions})])
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         for _ in range(2):
             found = cli.cluster_versions("eu-west-1")
             self.assertEqual(found, {"1.35": "STANDARD_SUPPORT", "1.33": "EXTENDED_SUPPORT"})
@@ -240,7 +238,7 @@ class EksTest(CloudTestCase):
         named = {"Namespace": "AWS/EKS", "MetricName": DATABASE_SIZE}
         host, _ = self.host([answer(argv, {"Metrics": [{**named, "Dimensions": each} for each in series]}), *calls])
         window = Window(datetime(2026, 1, 4, 9, tzinfo=timezone.utc), datetime(2026, 1, 5, 9, tzinfo=timezone.utc))
-        return AwsCli(host, StartedCommands()).database_sizes(EU, "cluster-one", window)
+        return AwsCli(host).database_sizes(EU, "cluster-one", window)
 
     def test_the_database_size_is_read_from_the_clusters_own_series(self) -> None:
         """Its series are those whose only dimension holds the cluster's name, whatever that dimension is called."""
@@ -284,7 +282,7 @@ class EksTest(CloudTestCase):
             "eu-west-1",
         )
         host, _ = self.host([answer(argv, None)])
-        self.assertEqual(AwsCli(host, StartedCommands()).write_kubeconfig("eu-west-1", "cluster-one"), path)
+        self.assertEqual(AwsCli(host).write_kubeconfig("eu-west-1", "cluster-one"), path)
 
 
 class Ec2Test(CloudTestCase):
@@ -294,14 +292,14 @@ class Ec2Test(CloudTestCase):
         """Read the volumes of eu-west-1 from records."""
         listing = aws("ec2", "describe-volumes", "--region", "eu-west-1")
         host, _ = self.host([answer(listing, {"Volumes": records})])
-        return AwsCli(host, StartedCommands()).volumes("eu-west-1")
+        return AwsCli(host).volumes("eu-west-1")
 
     def test_instances_are_read_and_an_untagged_instance_has_no_tags(self) -> None:
         """Tags, Platform and InstanceLifecycle, which AWS leaves out where they don't apply, read as None."""
         tagged = instance("i-one", Tags=[{"Key": "Name", "Value": "web"}], Platform="windows", InstanceLifecycle="spot")
         reservations = {"Reservations": [{"Instances": [tagged]}, {"Instances": [instance("i-two")]}]}
         host, _ = self.host([answer(INSTANCES, reservations)])
-        found = AwsCli(host, StartedCommands()).instances("eu-west-1")
+        found = AwsCli(host).instances("eu-west-1")
         self.assertEqual(found.unreadable, ())
         first, second = found.read
         self.assertEqual((first.tags, first.platform, first.lifecycle), ({"Name": "web"}, "windows", "spot"))
@@ -324,7 +322,7 @@ class Ec2Test(CloudTestCase):
     def facts(self, **changes: object) -> InstanceFacts:
         """Read the facts of an instance whose record has changes."""
         host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [instance("i-one", **changes)]}]})])
-        (found,) = AwsCli(host, StartedCommands()).instances("eu-west-1").read
+        (found,) = AwsCli(host).instances("eu-west-1").read
         return found.facts
 
     def test_an_instance_says_how_it_is_bought_and_what_it_may_become(self) -> None:
@@ -438,7 +436,7 @@ class Ec2Test(CloudTestCase):
             ([{"Key": "Name", "Value": "web"}], "web"),
         ):
             host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [instance("i-one", Tags=tags)]}]})])
-            (found,) = AwsCli(host, StartedCommands()).instances("eu-west-1").read
+            (found,) = AwsCli(host).instances("eu-west-1").read
             with self.subTest(tags):
                 self.assertEqual(found.name, name)
 
@@ -458,7 +456,7 @@ class Ec2Test(CloudTestCase):
             if clusters is not None:
                 calls.append(answer(aws("eks", "list-clusters", "--region", "eu-west-1"), {"clusters": clusters}))
             host, _ = self.host(calls)
-            cli = AwsCli(host, StartedCommands())
+            cli = AwsCli(host)
             (found,) = cli.instances("eu-west-1").read
             with self.subTest(tags):
                 self.assertIs(cli.eks_node("eu-west-1", found), node)
@@ -471,7 +469,7 @@ class Ec2Test(CloudTestCase):
         host, _ = self.host([answer(listing, {"AutoScalingGroups": [fixed, {**fixed, "MinSize": None}, mixed]})])
         web = AutoScalingGroup("web", 2, 5, mixed=False)
         self.assertEqual(
-            AwsCli(host, StartedCommands()).auto_scaling_groups("eu-west-1"),
+            AwsCli(host).auto_scaling_groups("eu-west-1"),
             {"web": web, "jobs": replace(web, name="jobs", mixed=True)},
         )
 
@@ -496,7 +494,7 @@ class Ec2Test(CloudTestCase):
         ]
         reservations = [{"Instances": records[:2]}, {"OwnerId": "none"}, {"Instances": records[2:]}]
         host, _ = self.host([answer(argv, {"Reservations": reservations})])
-        found = AwsCli(host, StartedCommands()).pool_instances(EU)
+        found = AwsCli(host).pool_instances(EU)
         self.assertEqual([each.id for each in found], ["i-one", "i-three"])
         for each in found:
             self.assertEqual(each.tags, {"eks:nodegroup-name": "apps", "team": ""})
@@ -515,12 +513,12 @@ class Ec2Test(CloudTestCase):
         ]
         argv = aws("autoscaling", "describe-auto-scaling-groups", "--region", EU)
         host, _ = self.host([answer(argv, {"AutoScalingGroups": groups})])
-        self.assertEqual(AwsCli(host, StartedCommands()).in_service(EU), {"i-0", "i-9"})
+        self.assertEqual(AwsCli(host).in_service(EU), {"i-0", "i-9"})
 
     def test_instances_are_read_once_per_region(self) -> None:
         """Both parts ask for a region's instances, and the region is read once."""
         host, runner = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [instance("i-one")]}]})])
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         self.assertEqual(cli.instances("eu-west-1"), cli.instances("eu-west-1"))
         self.assertEqual(len(runner.runs), 1)
 
@@ -534,7 +532,7 @@ class Ec2Test(CloudTestCase):
         odd = instance("i-one", RootDeviceName=None, Tags=[{"Key": "Name"}], BlockDeviceMappings=mappings)
         bare = instance("i-two", BlockDeviceMappings=None)
         host, _ = self.host([answer(INSTANCES, {"Reservations": [{"Instances": [odd, bare]}]})])
-        first, second = AwsCli(host, StartedCommands()).instances("eu-west-1").read
+        first, second = AwsCli(host).instances("eu-west-1").read
         self.assertEqual((first.root_device, first.tags), (None, {"Name": ""}))
         root = AttachedVolume("/dev/xvda", "vol-root", "2025-01-15T08:00:00+00:00")
         self.assertEqual((first.volumes, second.volumes), ((root,), ()))
@@ -544,7 +542,7 @@ class Ec2Test(CloudTestCase):
         odd = instance("i-two", NetworkInterfaces=None)
         reservations = [{"Instances": [instance("i-one"), odd]}, {}, {"Instances": [instance("i-three")]}]
         host, _ = self.host([answer(INSTANCES, {"Reservations": reservations})])
-        found = AwsCli(host, StartedCommands()).instances("eu-west-1")
+        found = AwsCli(host).instances("eu-west-1")
         self.assertEqual([each.id for each in found.read], ["i-one", "i-three"])
         self.assertEqual(
             [(row.record.known_text("InstanceId"), row.reason) for row in found.unreadable],
@@ -565,7 +563,7 @@ class Ec2Test(CloudTestCase):
             )
         ]
         host, runner = self.host([answer(argv, {"Reservations": [{"Instances": found}]}) for argv, found in calls])
-        found = AwsCli(host, StartedCommands()).instances_by_id("eu-west-1", ids)
+        found = AwsCli(host).instances_by_id("eu-west-1", ids)
         self.assertEqual([each.id for each in found], ["i-0", "i-100"])
         self.assertEqual(runner.argvs, [argv for argv, _ in calls])
 
@@ -581,12 +579,12 @@ class Ec2Test(CloudTestCase):
             )
         ]
         host, runner = self.host([answer(argv, {"Volumes": found}) for argv, found in calls])
-        found = AwsCli(host, StartedCommands()).volumes_by_id("eu-west-1", ids)
+        found = AwsCli(host).volumes_by_id("eu-west-1", ids)
         self.assertEqual([each.id for each in found], ["vol-0", "vol-200"])
         self.assertEqual(runner.argvs, [argv for argv, _ in calls])
 
     def test_an_id_that_names_nothing_any_more_is_named(self) -> None:
-        """EC2 refuses the whole call that asks for it; Systems Manager's refusal of an instance is another."""
+        """EC2 refuses the whole call that asks for it."""
         errors = (
             "An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation: The instance "
             "ID 'i-one' does not exist",
@@ -598,13 +596,13 @@ class Ec2Test(CloudTestCase):
                 argv = aws("ec2", "describe-instances", "--instance-ids", "i-one", "--region", "eu-west-1")
                 host, _ = self.host([failing(argv, error)])
                 with self.assertRaisesRegex(CommandFailed, "^a machine or a volume no longer exists$"):
-                    AwsCli(host, StartedCommands()).instances_by_id("eu-west-1", ["i-one"])
+                    AwsCli(host).instances_by_id("eu-west-1", ["i-one"])
 
     def test_volumes_are_read_once_per_region(self) -> None:
         """Both parts ask for a region's volumes, and the region is read once."""
         listing = aws("ec2", "describe-volumes", "--region", "eu-west-1")
         host, runner = self.host([answer(listing, {"Volumes": []})])
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         self.assertEqual(cli.volumes("eu-west-1"), cli.volumes("eu-west-1"))
         self.assertEqual(len(runner.runs), 1)
 
@@ -659,14 +657,14 @@ class Ec2Test(CloudTestCase):
         self.assertEqual(found.unreadable, ())
 
     def test_a_regions_volumes_are_read_once(self) -> None:
-        """Both the disk part and the account part ask for them."""
+        """Both the Kubernetes part and the account part ask for them."""
         host, _ = self.host([answer(aws("ec2", "describe-volumes", "--region", "eu-west-1"), {"Volumes": []})])
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         none: Listed[EbsVolume] = Listed((), ())
         self.assertEqual([cli.volumes("eu-west-1") for _ in range(2)], [none, none])
 
     def test_a_volume_that_cannot_be_read_leaves_out_only_itself(self) -> None:
-        """The second of three doesn't say whether it is shared, so a pool can't take it as its instance's own."""
+        """The second of three doesn't say whether it is shared, so it isn't known whose it is to change."""
         records: List[Dict[str, object]] = [
             {"VolumeId": f"vol-{name}", "VolumeType": "gp2", "Size": 100, "MultiAttachEnabled": False}
             for name in ("one", "two", "three")
@@ -683,7 +681,7 @@ class Ec2Test(CloudTestCase):
         records[1].update(NetworkInfo={**NETWORK, "DefaultNetworkCardIndex": 1})
         del records[2]["EbsInfo"]
         host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": records})])
-        types = AwsCli(host, StartedCommands()).instance_types("eu-west-1")
+        types = AwsCli(host).instance_types("eu-west-1")
         self.assertEqual(sorted(types), ["m5.large", "m6i.large"])
 
     def test_a_type_with_gpu_details_has_a_gpu(self) -> None:
@@ -695,7 +693,7 @@ class Ec2Test(CloudTestCase):
         ]
         records = [{**instance_type(f"g{index}.large"), "GpuInfo": info} for index, info in enumerate(details)]
         host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [*records, instance_type("m5.large")]})])
-        types = AwsCli(host, StartedCommands()).instance_types("eu-west-1")
+        types = AwsCli(host).instance_types("eu-west-1")
         self.assertEqual(sorted(name for name, kind in types.items() if kind.gpu), ["g0.large", "g1.large", "g2.large"])
         self.assertFalse(types["m5.large"].gpu)
 
@@ -726,10 +724,10 @@ class Ec2Test(CloudTestCase):
             record = {**instance_type("x1.large"), "GpuInfo": {"Gpus": devices}}
             host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [record]})])
             with self.subTest(devices):
-                kind = AwsCli(host, StartedCommands()).instance_types("eu-west-1")["x1.large"]
+                kind = AwsCli(host).instance_types("eu-west-1")["x1.large"]
                 self.assertEqual((kind.gpu, kind.gpus), (True, gpus))
         host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [instance_type("m5.large")]})])
-        self.assertIsNone(AwsCli(host, StartedCommands()).instance_types("eu-west-1")["m5.large"].gpus)
+        self.assertIsNone(AwsCli(host).instance_types("eu-west-1")["m5.large"].gpus)
 
     def test_a_types_accelerators_are_named(self) -> None:
         """Of every kind, each by its number and name; a type that lists none has none."""
@@ -744,7 +742,7 @@ class Ec2Test(CloudTestCase):
         ):
             host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [{**instance_type("x1.large"), **info}]})])
             with self.subTest(info):
-                kind = AwsCli(host, StartedCommands()).instance_types("eu-west-1")["x1.large"]
+                kind = AwsCli(host).instance_types("eu-west-1")["x1.large"]
                 self.assertEqual(kind.facts.accelerators, named)
 
     def test_what_a_type_says_of_ena_and_nitro_tpm(self) -> None:
@@ -753,7 +751,7 @@ class Ec2Test(CloudTestCase):
             record = {**instance_type("x1.large"), "NetworkInfo": {**NETWORK, "EnaSupport": said}}
             record["NitroTpmSupport"] = said
             host, _ = self.host([answer(INSTANCE_TYPES, {"InstanceTypes": [record]})])
-            facts = AwsCli(host, StartedCommands()).instance_types("eu-west-1")["x1.large"].facts
+            facts = AwsCli(host).instance_types("eu-west-1")["x1.large"].facts
             with self.subTest(said):
                 self.assertEqual((facts.ena, facts.tpm), (ena, said == "supported"))
 
@@ -766,7 +764,7 @@ class Ec2Test(CloudTestCase):
             {"InstanceType": "m5.large", "Location": "eu-west-1c"},
         ]
         host, _ = self.host([answer(OFFERINGS, {"InstanceTypeOfferings": offers})])
-        zones = AwsCli(host, StartedCommands()).type_zones("eu-west-1")
+        zones = AwsCli(host).type_zones("eu-west-1")
         self.assertEqual(zones, {"m5.large": ("eu-west-1a", "eu-west-1c")})
 
     def test_instance_types_and_their_zones_are_read_once_per_region(self) -> None:
@@ -833,7 +831,7 @@ class Ec2Test(CloudTestCase):
         host, runner = self.host(
             [answer(INSTANCE_TYPES, {"InstanceTypes": [full, small]}), answer(OFFERINGS, offerings)]
         )
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         types = cli.instance_types("eu-west-1")
         self.assertIs(cli.instance_types("eu-west-1"), types)
         large, micro = types["m5d.large"], types["t3.micro"]
@@ -865,78 +863,6 @@ class Ec2Test(CloudTestCase):
         self.assertEqual([run[1] for run in runner.runs], [INSTANCE_TYPES_TIMEOUT, INSTANCE_TYPES_TIMEOUT])
 
 
-class SystemsManagerTest(CloudTestCase):
-    """Systems Manager Run Command."""
-
-    def test_online_instances_are_named(self) -> None:
-        """Only instances whose agent is online are listed; an entry that names none leaves out only itself."""
-        argv = aws(
-            "ssm",
-            "describe-instance-information",
-            "--filters",
-            "Key=PingStatus,Values=Online",
-            "Key=ResourceType,Values=EC2Instance",
-            "--region",
-            "eu-west-1",
-        )
-        listed = [{"InstanceId": "i-one"}, {"PingStatus": "Online"}, {"InstanceId": "i-two"}]
-        host, _ = self.host([answer(argv, {"InstanceInformationList": listed})])
-        self.assertEqual(AwsCli(host, StartedCommands()).ssm_online("eu-west-1"), frozenset({"i-one", "i-two"}))
-
-    def test_a_sent_command_is_kept_as_started_and_read_until_it_arrives(self) -> None:
-        """The command's id comes back; its invocation is None until it reaches the instance, then it is read.
-
-        While it runs, it may give no details and no output.
-        """
-        parameters = json.dumps({"commands": ["echo S", "echo E"], "executionTimeout": ["120"]})
-        send = aws(
-            "ssm",
-            "send-command",
-            "--instance-ids",
-            "i-one",
-            "--document-name",
-            "AWS-RunShellScript",
-            "--comment",
-            "Zoorik disk assessment: reads disk usage",
-            "--timeout-seconds",
-            "300",
-            "--parameters",
-            parameters,
-            "--region",
-            "eu-west-1",
-        )
-        invocation = aws(
-            "ssm",
-            "get-command-invocation",
-            "--command-id",
-            "command-one",
-            "--instance-id",
-            "i-one",
-            "--region",
-            "eu-west-1",
-        )
-        not_yet = "An error occurred (InvocationDoesNotExist) when calling the GetCommandInvocation operation"
-        running = {"Status": "InProgress"}
-        done = {"Status": "Failed", "StatusDetails": "ExecutionTimedOut", "StandardOutputContent": "S\nE\n"}
-        host, _ = self.host(
-            [
-                answer(send, {"Command": {"CommandId": "command-one"}}),
-                failing(invocation, not_yet),
-                answer(invocation, running),
-                answer(invocation, done),
-            ]
-        )
-        started = StartedCommands()
-        cli = AwsCli(host, started)
-        self.assertEqual(cli.send_command("eu-west-1", "i-one", "echo S\necho E"), "command-one")
-        self.assertIn("Systems Manager Run Command had already started in 1 instance", started.note())
-        self.assertIsNone(cli.command_invocation("eu-west-1", "command-one", "i-one"))
-        self.assertEqual(
-            [cli.command_invocation("eu-west-1", "command-one", "i-one") for _ in range(2)],
-            [Invocation("InProgress", "InProgress", ""), Invocation("Failed", "ExecutionTimedOut", "S\nE\n")],
-        )
-
-
 class MetricsAndPricesTest(CloudTestCase):
     """CloudWatch, the Price List and spot price history."""
 
@@ -952,7 +878,7 @@ class MetricsAndPricesTest(CloudTestCase):
         """Read series whose one call answers results."""
         argv = get_metric_data(series, "2026-01-04T09:00:00Z", "2026-01-05T09:00:00Z", "--region", "eu-west-1")
         host, _ = self.host([answer(argv, {"MetricDataResults": list(results)})])
-        return AwsCli(host, StartedCommands()).maxima("eu-west-1", series, self.WINDOW)
+        return AwsCli(host).maxima("eu-west-1", series, self.WINDOW)
 
     def test_the_maximum_of_each_hour_is_read_for_each_series(self) -> None:
         """The series come in the order asked, with the hours of every page; one with no data has no hour."""
@@ -988,7 +914,7 @@ class MetricsAndPricesTest(CloudTestCase):
         """Give the commands that read series, whose answers don't come."""
         cli = mock.Mock(read=mock.Mock(return_value={"MetricDataResults": []}))
         with mock.patch("zoorik.cloud.aws.CloudCli", return_value=cli):
-            AwsCli(self.host([])[0], StartedCommands()).maxima("eu-west-1", series, self.WINDOW)
+            AwsCli(self.host([])[0]).maxima("eu-west-1", series, self.WINDOW)
         return [call.args[0] for call in cli.read.call_args_list]
 
     def test_series_are_read_100_a_call(self) -> None:
@@ -1023,7 +949,7 @@ class MetricsAndPricesTest(CloudTestCase):
         ]
         host, _ = self.host([answer(argv, {"Metrics": metrics})])
         self.assertEqual(
-            AwsCli(host, StartedCommands()).metric_series("eu-west-1", "CWAgent", "mem_used_percent"),
+            AwsCli(host).metric_series("eu-west-1", "CWAgent", "mem_used_percent"),
             (CloudWatchSeries("CWAgent", "mem_used_percent", (("InstanceId", "i-01"), ("ImageId", "ami-01"))),),
         )
 
@@ -1052,7 +978,7 @@ class MetricsAndPricesTest(CloudTestCase):
         )
         reserved_only = json.dumps({"product": {"attributes": {"volumeApiName": "io2"}}, "terms": {"Reserved": {}}})
         host, runner = self.host([answer(argv, {"PriceList": [priced, reserved_only], "FormatVersion": "aws_v1"})])
-        first, second = AwsCli(host, StartedCommands()).price_products(
+        first, second = AwsCli(host).price_products(
             EC2_PRICES, (("regionCode", "eu-west-1"), ("productFamily", "Storage"))
         )
         self.assertEqual(first.attributes, {"volumeApiName": "gp3"})
@@ -1067,7 +993,7 @@ class MetricsAndPricesTest(CloudTestCase):
         argv = aws(*listed, "--filters", filters, "--region", "us-east-1")
         host, _ = self.host([answer(argv, {"PriceList": []})])
         terms = (("operation", "CreateOperation"),)
-        self.assertEqual(AwsCli(host, StartedCommands()).price_products("AmazonEKS", terms), [])
+        self.assertEqual(AwsCli(host).price_products("AmazonEKS", terms), [])
 
     def test_a_price_list_entry_that_cannot_be_read_leaves_out_only_itself(self) -> None:
         """One isn't JSON, and others have a price beside theirs that isn't in US dollars, or isn't a finite number.
@@ -1096,7 +1022,7 @@ class MetricsAndPricesTest(CloudTestCase):
         unread = [price_item({"volumeApiName": "io1"}, [usd, price]) for price in (cny, *endless)]
         items = [gp3, "{not json", *unread, gp2]
         host, _ = self.host([answer(argv, {"PriceList": items})])
-        products = AwsCli(host, StartedCommands()).price_products(EC2_PRICES, (("regionCode", "eu-west-1"),))
+        products = AwsCli(host).price_products(EC2_PRICES, (("regionCode", "eu-west-1"),))
         self.assertEqual([product.attributes["volumeApiName"] for product in products], ["gp3", "gp2"])
 
     def test_spot_prices_are_read_for_each_zone(self) -> None:
@@ -1121,7 +1047,7 @@ class MetricsAndPricesTest(CloudTestCase):
         host, _ = self.host([answer(argv, {"SpotPriceHistory": [entry, nameless, *endless]})])
         at = datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc)
         self.assertEqual(
-            AwsCli(host, StartedCommands()).spot_prices("eu-west-1", "Linux/UNIX", at),
+            AwsCli(host).spot_prices("eu-west-1", "Linux/UNIX", at),
             [SpotPrice("m5.large", "eu-west-1a", 0.035, "t1")],
         )
 
@@ -1144,7 +1070,7 @@ class MetricsAndPricesTest(CloudTestCase):
         second = {"searchResults": [rate("0.55", currency="CNY"), rate("0.09")], "nextToken": ""}
         host, _ = self.host([answer(aws(*asked), first), answer(aws(*asked, "--next-token", "page-two"), second)])
         self.assertEqual(
-            AwsCli(host, StartedCommands()).plan_prices("EU-BoxUsage:m8i.large", "RunInstances"),
+            AwsCli(host).plan_prices("EU-BoxUsage:m8i.large", "RunInstances"),
             [PriceDimension(0.078055, "Hrs"), PriceDimension(0.09, "Hrs")],
         )
 
@@ -1164,7 +1090,7 @@ class MetricsAndPricesTest(CloudTestCase):
         host, _ = self.host(calls)
         kinds = {"SERVICE": (COMPUTE,), "RECORD_TYPE": ("Usage",)}
         self.assertEqual(
-            AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE", "OPERATION"), DAYS),
+            AwsCli(host).cost_rows("account-one", kinds, ("USAGE_TYPE", "OPERATION"), DAYS),
             [
                 AwsCost(box, 432.0, "Hrs", 86.4),
                 AwsCost(box, 288.0, "Hrs", 57.6),
@@ -1181,7 +1107,7 @@ class MetricsAndPricesTest(CloudTestCase):
         place = r"aws ce get-cost-and-usage\.ResultsByTime\[0\]\.Groups\[0\]\.Metrics\.NetAmortizedCost"
         with self.assertRaisesRegex(UnexpectedResponse, rf"^unexpected answer: {place} is missing$"):
             kinds = {"SERVICE": ("EC2 - Other",), "RECORD_TYPE": ("Usage",)}
-            AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS)
+            AwsCli(host).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS)
 
     def test_a_group_without_a_value_for_each_dimension_is_unexpected(self) -> None:
         """A usage type alone, where its operation was asked for too, or no name at all."""
@@ -1194,7 +1120,7 @@ class MetricsAndPricesTest(CloudTestCase):
                 host, _ = self.host([answer(argv, {"ResultsByTime": [cost_month([(keys, "720", "Hrs", "144")])]})])
                 message = rf"^unexpected answer: {place} is not one value for each dimension$"
                 with self.assertRaisesRegex(UnexpectedResponse, message):
-                    AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, dimensions, DAYS)
+                    AwsCli(host).cost_rows("account-one", kinds, dimensions, DAYS)
 
     def test_cost_explorers_own_limit_is_a_throttle(self) -> None:
         """Its LimitExceededException is tried again, as every throttled call is."""
@@ -1202,7 +1128,7 @@ class MetricsAndPricesTest(CloudTestCase):
         limited = "An error occurred (LimitExceededException) when calling the GetCostAndUsage operation: ..."
         host, runner = self.host([failing(argv, limited), answer(argv, {"ResultsByTime": []})])
         kinds = {"SERVICE": ("EC2 - Other",), "RECORD_TYPE": ("Usage",)}
-        self.assertEqual(AwsCli(host, StartedCommands()).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS), [])
+        self.assertEqual(AwsCli(host).cost_rows("account-one", kinds, ("USAGE_TYPE",), DAYS), [])
         self.assertEqual(len(runner.argvs), 2)
 
     def test_every_call_names_its_region(self) -> None:
@@ -1215,7 +1141,7 @@ class MetricsAndPricesTest(CloudTestCase):
                 answer(aws("ec2", "describe-volumes", "--region", "eu-west-1"), {"Volumes": []}),
             ]
         )
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         cli.scope()
         cli.cluster_names("eu-west-1")
         cli.volumes("eu-west-1")
@@ -1239,7 +1165,7 @@ class UnusedTest(CloudTestCase):
             with self.subTest(command):
                 argv = aws(*command, "--region", "eu-west-1")
                 host, _ = self.host([answer(argv, {key: [{"Name": "one"}, {"Name": "two"}]})])
-                records = read(AwsCli(host, StartedCommands()), "eu-west-1")
+                records = read(AwsCli(host), "eu-west-1")
                 self.assertEqual([record.text("Name") for record in records], ["one", "two"])
 
     def test_the_keys_of_a_vpn_connections_tunnels_are_never_kept(self) -> None:
@@ -1248,7 +1174,7 @@ class UnusedTest(CloudTestCase):
         query = f"{{VpnConnections: VpnConnections[].{{{fields}, TunnelBandwidth: Options.TunnelBandwidth}}}}"
         argv = aws("ec2", "describe-vpn-connections", "--query", query, "--region", "eu-west-1")
         host, _ = self.host([answer(argv, {"VpnConnections": [{"VpnConnectionId": "vpn-1"}]})])
-        (record,) = AwsCli(host, StartedCommands()).vpn_connections("eu-west-1")
+        (record,) = AwsCli(host).vpn_connections("eu-west-1")
         self.assertEqual(record.text("VpnConnectionId"), "vpn-1")
 
 
@@ -1272,7 +1198,7 @@ class MetricTotalsTest(CloudTestCase):
         """Read so many connections' tunnels through calls; a failure comes as its text."""
         host, _ = self.host(calls)
         asked = [self.series(number) for number in range(series)]
-        found = AwsCli(host, StartedCommands()).metric_totals("eu-west-1", asked, self.WINDOW)
+        found = AwsCli(host).metric_totals("eu-west-1", asked, self.WINDOW)
         return [each if isinstance(each, MetricTotals) else str(each) for each in found]
 
     def test_each_metric_has_its_own_totals(self) -> None:
@@ -1356,7 +1282,7 @@ class LoadBalancersTest(CloudTestCase):
     def cli(self, *calls: Call) -> AwsCli:
         """Make an AWS that answers from calls."""
         host, _ = self.host(calls)
-        return AwsCli(host, StartedCommands())
+        return AwsCli(host)
 
     def elb(self, *args: str) -> List[str]:
         """Give an Elastic Load Balancing command of eu-west-1."""

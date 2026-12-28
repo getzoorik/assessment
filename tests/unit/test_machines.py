@@ -7,7 +7,6 @@ from typing import Dict, List
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, Page, PriceServer, answer, aws, failing
 from zoorik.cloud.aws import AwsCli, PriceDimension
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceListUnreachable, PriceNotFound, UnexpectedResponse
 from zoorik.pricing.machines import (
     HOURS_PER_MONTH,
@@ -451,7 +450,7 @@ class AwsMachinePricesTest(CloudTestCase):
     def prices(self, calls: List[Call]) -> AwsMachinePrices:
         """Make the AWS prices, reading through aws from calls."""
         host, self.runner = self.host(calls)
-        return AwsMachinePrices(AwsCli(host, StartedCommands()), self.clock)
+        return AwsMachinePrices(AwsCli(host), self.clock)
 
     def test_the_region_is_read_once_for_every_type(self) -> None:
         """One Price List read prices every type of the region at its lowest positive on-demand price."""

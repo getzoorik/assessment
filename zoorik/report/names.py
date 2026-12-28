@@ -2,9 +2,9 @@
 
 A hash is a prefix for the kind of name, then 8 hex digits of SHA-256 over the run's salt, the kind and the name. The
 same name gives the same hash all through one report, and a new one in the next run. Every name the customer chose is
-hidden: subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs, disks, other resources, the mount
-points their reasons name, and the names a text holds. Machine types, disk types and regions stay. The console keeps
-the real names: it is the user's own terminal.
+hidden: subscriptions, accounts, clusters, node pools, namespaces, workloads, VMs, disks, other resources, and the
+names a text holds. Machine types, disk types and regions stay. The console keeps the real names: it is the user's own
+terminal.
 """
 
 import hashlib
@@ -16,8 +16,6 @@ from zoorik.report.figures import DOT
 from zoorik.savings import Item, Kind
 
 DIGITS = 8
-# A mount point inside a reason, such as /data: a slash that starts a word, up to a space or a mark that ends it.
-MOUNT_POINT = re.compile(r"(?<![\w.])/[^\s,;()]+")
 # A name inside a text: what stands in double quotes, or the namespace and name of a volume claim.
 NAMED = re.compile(r'"[^"]+"|(?<=volume claim )[^\s,;()]+')
 
@@ -63,9 +61,3 @@ class Names:
         if not self._anonymize:
             return text
         return NAMED.sub(lambda found: self.name(Kind.RESOURCE, found.group(0).strip('"')), text)
-
-    def mounts(self, reason: str) -> str:
-        """Give a VM's reason as the report shows it: under --anonymize, each mount point it names hidden."""
-        if not self._anonymize:
-            return reason
-        return MOUNT_POINT.sub(lambda point: self.name(Kind.MOUNT, point.group(0)), reason)

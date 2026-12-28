@@ -1,4 +1,4 @@
-"""The report's two parts as rows: what the products save, and what the customer saves with a few manual steps.
+"""The report's two parts as rows: what Zoorik saves, and what the customer saves with a few manual steps.
 
 Savings with the same row are one row, and a row that counts nothing is left out. The first part's rows add up to the
 saving in the headline. The second part's add up to a total of its own, which is added to nothing.
@@ -8,11 +8,9 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from zoorik.disks.model import DisksResult, tally
 from zoorik.report.figures import percent
-from zoorik.savings import DIRECT, Item, Kind, Place, Saving, counted
+from zoorik.savings import Saving, counted
 
-DISKS_ROW = "VM data disks into one pool"
 # What the report says beside the second part's total, so nobody adds it to the headline.
 APART = "Not added to the saving."
 
@@ -38,11 +36,10 @@ class Unread:
 class Parts:
     """Both parts' rows, the cost a month today the first part is worked out on, and what couldn't be read."""
 
-    kubernetes_today: int
-    disks_today: int
-    # The first part's rows: those of the clusters and those of the disks.
+    # The Kubernetes cost a month today.
+    today: int
+    # The first part's rows: those of the clusters.
     kubernetes: Tuple[Saving, ...]
-    disks: Tuple[Saving, ...]
     # The second part's rows.
     manual: Tuple[Saving, ...]
     # None when the customer pays list prices, or the discount changes no whole dollar of the saving.
@@ -50,23 +47,18 @@ class Parts:
     unread: Tuple[Unread, ...]
 
     @property
-    def today(self) -> int:
-        """Give the Kubernetes and disk cost a month today."""
-        return self.kubernetes_today + self.disks_today
-
-    @property
     def saving(self) -> int:
-        """Give what the products save a month: the first part's rows, added up."""
-        return month((*self.kubernetes, *self.disks))
+        """Give what Zoorik saves a month: the first part's rows, added up."""
+        return month(self.kubernetes)
 
     @property
     def after(self) -> int:
-        """Give the cost a month after the products' saving."""
+        """Give the cost a month after Zoorik's saving."""
         return self.today - self.saving
 
     @property
     def share(self) -> int:
-        """Give the products' saving in percent of the cost it is worked out on, halves up."""
+        """Give Zoorik's saving in percent of the cost it is worked out on, halves up."""
         return percent(self.saving, self.today)
 
     @property
@@ -80,17 +72,9 @@ def month(rows: Sequence[Saving]) -> int:
     return sum(row.month for row in rows)
 
 
-def gather(
-    today: Tuple[int, int],
-    kubernetes: Sequence[Saving],
-    disks: Sequence[Saving],
-    manual: Sequence[Saving],
-    discount: Optional[Discount],
-) -> Parts:
-    """Gather both parts from their savings; today is the cost a month of the clusters, then of the disks."""
-    parts = Parts(
-        *today, merged(kubernetes), merged(disks), merged(manual), discount, unread([*kubernetes, *disks, *manual])
-    )
+def gather(today: int, kubernetes: Sequence[Saving], manual: Sequence[Saving], discount: Optional[Discount]) -> Parts:
+    """Gather both parts from their savings; today is the cost a month of the clusters."""
+    parts = Parts(today, merged(kubernetes), merged(manual), discount, unread([*kubernetes, *manual]))
     if discount is not None and discount.month == parts.saving:
         return replace(parts, discount=None)
     return parts
@@ -119,18 +103,3 @@ def unread(savings: Sequence[Saving]) -> Tuple[Unread, ...]:
         for why in saving.unread:
             rows.setdefault(why, {})[saving.row] = None
     return tuple(Unread(tuple(lacking), why) for why, lacking in rows.items())
-
-
-def disks_saving(disks: DisksResult) -> Saving:
-    """Give the disk part's saving as a row: each VM in it, at the whole dollars its line on the Disks pages gives."""
-    items = (
-        Item(
-            Kind.VM,
-            result.vm.name,
-            Place(result.vm.cloud, result.vm.account, result.vm.region),
-            "",
-            tally([result]).saving,
-        )
-        for result in disks.in_saving
-    )
-    return Saving(DISKS_ROW, "", DIRECT, tuple(items))

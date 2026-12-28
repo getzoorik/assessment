@@ -26,7 +26,7 @@ AWS_REFUSED = (
 )
 REFUSED: Mapping[str, Completed] = {"az": Completed(1, "", AZ_REFUSED), "aws": Completed(254, "", AWS_REFUSED)}
 # What the whole estate saves, what that is worth with its discounts, and what its manual steps save.
-SAVING, WORTH, MANUAL = 2563, 2015, 3771
+SAVING, WORTH, MANUAL = 2346, 1816, 3781
 
 
 class Refusal(NamedTuple):
@@ -54,12 +54,12 @@ BOTH = "Non-production off at nights and weekends; A 1-year commitment; Disks at
 BOTH += "Cheaper disks with a 99% speed promise; Stopped VMs still billed; Cheaper VM types; ARM VM types"
 
 AZURE: Tuple[Refusal, ...] = (
-    # The bill: the Azure rows' 1,970 and 176 are worth what they save, 1,970 + 337.50 + 1 + 176 + 41 = 2,525.50, and
-    # what the reservation paid for counts too, 3 x 43.80 + 102.20 + 87.60 = 321.20.
+    # The bill: the Azure rows' 1,970 are worth what they save, 1,970 + 337.50 + 1 = 2,308.50, and what the reservation
+    # paid for counts too, 3 x 43.80 + 102.20 + 87.60 = 321.20.
     Refusal(
         ("CostManagement/query",),
         SAVING,
-        2526,
+        2309,
         MANUAL - 270 + 321,
         ("A 1-year commitment; Your current discounts Billing of 1 subscription not read (access denied): ",),
     ),
@@ -71,33 +71,32 @@ AZURE: Tuple[Refusal, ...] = (
         MANUAL - 59 + 22,
         ("Unused resources Azure's unused resources not read: Resource Graph: access denied",),
     ),
-    # Azure Monitor: the Azure VM has no pool, 176, worth 158.40. Of the rows, vm-build's 75 of the nights goes, and
-    # vm-one's 102.20 of a commitment, whose row is 79.87 + 87.60, each VM's type and each Azure disk's.
+    # Azure Monitor: vm-build's 75 of the nights goes, and vm-one's 102.20 of a commitment, whose row is 79.87 + 87.60,
+    # each VM's type and each Azure disk's.
     Refusal(
         ("metrics:getBatch",),
-        SAVING - 176,
-        1857,
+        SAVING,
+        WORTH,
         MANUAL - 75 - 270 + 167 - 20 - 9 - 146 - 29,
         (
-            "/data stays on its disks: metrics not readable: access denied",
             "Cheaper disk types 1 attached disk not measured: access denied",
             "Cheaper VM types 2 VMs not counted: access denied",
         ),
     ),
-    # The VMs' sizes: no pool, 176, and no cheaper machine type for a cluster, so all stays on D4s v5. cluster-public's
+    # The VMs' sizes: no cheaper machine type for a cluster, so all stays on D4s v5. cluster-public's
     # 830 goes to 498, 332, then 274 on spot: 556 in place of 586. cluster-steps' 1,660 goes to 1,494, then 1,260: 400
     # in place of 538. cluster-start's 996 goes to 830, 664 and 332: debug keeps apps-5, with three of api's, and the
     # fourth the System machine, so the quiet times save nothing, and spot leaves 166 + 49.20 = 215: 781 in place of
     # 824. cluster-dev saves nothing in place of 22. The clusters' 1,737 x 0.75 is 1,302.75, and all is worth 1,302.75 +
-    # 337.50 + 1 + 41 = 1,682.25. Of the manual rows, the first is aks_own_steps' 332 + 152 = 484, and the second its
+    # 337.50 + 1 = 1,641.25. Of the manual rows, the first is aks_own_steps' 332 + 152 = 484, and the second its
     # 249. No GPU machine and no ARM one is counted. At nights cluster-dev's pools of 146, 292 and 1,098.65 save 108/168
     # each, in whole dollars 94 + 188 + 707 = 989. vm-build has no cheaper type, so its nights save 0.40 x 469.29 =
     # 187.71, and the row 989 + 187.71 + 93.86. Of the 584 that the reservation leaves of three D4s v5's 438 and
     # vm-one's 292, a year saves 0.35, 204.40, and the row 292.
     Refusal(
         ("Microsoft.Compute/skus",),
-        SAVING - 30 - 138 - 43 - 22 - 176,
-        1682,
+        SAVING - 30 - 138 - 43 - 22,
+        1641,
         MANUAL - 421 + 484 - 216 + 249 - 619 - 58 - 745 + 1271 - 270 + 292 - 146 - 29,
         (
             "Cheaper machine types not counted: machine types not readable for westeurope: access denied",
@@ -112,12 +111,12 @@ AZURE: Tuple[Refusal, ...] = (
         MANUAL,
         ("Defender for Containers fee not known: access denied",),
     ),
-    # The changes of the last 14 days: without them no VM or disk is known to be as it was. No pool, 176; vm-build has
-    # no cheaper type, as above, and no year for vm-one.
+    # The changes of the last 14 days: without them no VM or disk is known to be as it was. vm-build has no cheaper
+    # type, as above, and no year for vm-one.
     Refusal(
         (graph(CHANGES_QUERY),),
-        SAVING - 176,
-        1857,
+        SAVING,
+        WORTH,
         MANUAL - 75 + 188 - 270 + 167 - 20 - 9 - 146 - 29,
         (f"{BOTH} What changed on Azure in the last 14 days not read: access denied",),
     ),
@@ -139,40 +138,36 @@ AZURE: Tuple[Refusal, ...] = (
         MANUAL,
         (f"{VMS}Azure's autoscale settings not read: access denied",),
     ),
-    # The disks: no pool, 176, and no row of them on Azure.
+    # The disks: no row of them on Azure.
     Refusal(
         (graph(DISK_QUERY),),
-        SAVING - 176,
-        1857,
+        SAVING,
+        WORTH,
         MANUAL - 20 - 20 - 9,
-        (
-            "VMs not listed: Resource Graph: access denied",
-            f"{DISKS}Azure's disks not read: access denied",
-        ),
+        (f"{DISKS}Azure's disks not read: access denied",),
     ),
-    # The directory: AWS alone is left, 375 + 1 + 41 = 417, worth 337.50 + 1 + 41 = 379.50.
-    # 94 + 88 + 18 + 12 + 73 + 10 + 4 + 22 = 321.
-    Refusal(("az", "account", "show"), 417, 380, 321, ("Azure Access denied",)),
+    # The directory: AWS alone is left, 375 + 1 = 376, worth 337.50 + 1 = 338.50.
+    # 94 + 88 + 18 + 12 + 73 + 10 + 10 + 4 + 22 = 331.
+    Refusal(("az", "account", "show"), 376, 339, 331, ("Azure Access denied",)),
 )
 AWS: Tuple[Refusal, ...] = (
-    # The bill: AWS's machines' 375 are worth what they save: 1,477.50 + 375 + 1 + 158.40 + 41 = 2,052.90. The account
-    # has no commitment.
+    # The bill: AWS's machines' 375 are worth what they save: 1,477.50 + 375 + 1 = 1,853.50. The account has no
+    # commitment.
     Refusal(
         ("ce", "get-cost-and-usage"),
         SAVING,
-        2053,
+        1854,
         MANUAL,
         ("A 1-year commitment; Your current discounts Billing of 1 AWS account not read (access denied): ",),
     ),
-    # CloudWatch: no pool for i-07, 41, whose vol-07 then goes to a gp3 with a gp2's 250 MB/s, 10 - 5 = 5, where the
-    # root volume of i-09 isn't measured: 24 - 4 + 5. No nights for i-09, no year for i-07 and no idle load balancer.
+    # CloudWatch: vol-07 goes to a gp3 with a gp2's 250 MB/s, 10 - 5 = 5, and the root volume of i-09 isn't measured:
+    # 34 - 5 - 4. No nights for i-09, no year for i-07 and no idle load balancer.
     Refusal(
         ("cloudwatch", "get-metric-data"),
-        SAVING - 41,
-        1974,
-        MANUAL - 94 - 270 + 182 - 24 + 25 - 59 + 40,
+        SAVING,
+        WORTH,
+        MANUAL - 94 - 270 + 182 - 34 + 25 - 59 + 40,
         (
-            "/data stays on its disks: metrics not readable: access denied",
             "Shared load balancer (EKS) Requests of load balancers in eu-west-1: access denied",
             "Cheaper disk types 3 attached disks not measured: access denied",
             "Cheaper VM types 2 VMs not counted: access denied",
@@ -270,14 +265,14 @@ AWS: Tuple[Refusal, ...] = (
         MANUAL - 59 + 55,
         ("Unused resources 1 public IP not counted: access denied",),
     ),
-    # The account, or its regions: Azure alone is left, 1,970 + 176 = 2,146, worth 1,477.50 + 158.40 = 1,635.90. Of the
-    # manual rows i-09's 94 goes, i-07's 88, 18, 12, 73, 10, 4 and, of the last, 59 to 36.50, 22: 321.
-    Refusal(("sts", "get-caller-identity"), 2146, 1636, MANUAL - 321, ("AWS Access denied",)),
+    # The account, or its regions: Azure alone is left, 1,970, worth 1,477.50. Of the manual rows i-09's 94 goes, i-07's
+    # 88, 18, 12, 73, 10, vol-07's 10, 4 and, of the last, 59 to 36.50, 22: 331.
+    Refusal(("sts", "get-caller-identity"), 1970, 1478, MANUAL - 331, ("AWS Access denied",)),
     Refusal(
         ("ec2", "describe-regions"),
-        2146,
-        1636,
-        MANUAL - 321,
+        1970,
+        1478,
+        MANUAL - 331,
         ("AWS Could not list the account's regions: access denied",),
     ),
 )

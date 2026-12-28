@@ -11,13 +11,13 @@ Thanks for helping. This repo holds the `zoorik` Python package. Its one command
 ## The rules the code follows
 
 - **Standard library only at runtime,** on Python 3.8 and later. The tools in `requirements-dev.txt` are for the checks only.
-- **Read only.** Apart from the two steps the README describes (`az aks command invoke` in an AKS cluster whose API server is private or limited to authorized IP ranges, and Azure Run Command or Systems Manager Run Command inside VMs after a yes), the run only reads. Don't add a call that changes anything in a cloud or a cluster.
+- **Read only.** Apart from the one step the README describes (`az aks command invoke` in an AKS cluster whose API server is private or limited to authorized IP ranges), the run only reads. Don't add a call that changes anything in a cloud or a cluster.
 - **Send nothing.** No telemetry and no uploads. The only network calls go to the user's clouds, their clusters and the public price lists.
 - **Keep only what the report needs.** `zoorik/kubectl/objects.py` is the allowlist of the fields the run reads in a cluster. Both read methods use it, and the jq filter that runs inside the cluster through command invoke is generated from it. When you read something new, add only the fields you use.
 - **Never guess a figure.** When a value can't be known, don't show it as 0: leave it out and let the report give the reason, such as under Not in the saving yet.
 - **One rule per decision.** No fallbacks: no "try one way, then another", no aliases for removed commands or options, no old paths kept alive. How a cluster is read is decided from its settings, before the read.
 - **Run everywhere.** The package runs on Linux, macOS and Windows. Every program starts through the command runner in `zoorik/system/process.py`, which finds `az.cmd` on Windows, and `zoorik/cloud/cli.py` passes any `az` argument that `cmd.exe` would change through a file. Calls that exist on one platform only sit under `sys.platform` checks.
-- **Name the three parts `kubernetes`, `disks` and `account`,** in modules, files, classes, functions and messages.
+- **Name the two parts `kubernetes` and `account`,** in modules, files, classes, functions and messages.
 - **Keep the docs in step.** If you change what the run reads, changes or writes, or how it estimates, update the README in the same pull request. A new permission goes under "Access it needs", and a new Kubernetes kind in the `kubectl create clusterrole` line there, because people grant exactly that role.
 
 ## Set up
@@ -32,7 +32,7 @@ python3.13 -m venv .venv
 python -m pip install -r requirements-dev.txt
 ```
 
-From the clone's root, `python -m zoorik.cli assess --help` runs your working copy. A real run reads every cloud your `az` and `aws` CLIs are signed in to, so run it only against accounts and clusters you own. `--sample-minutes 0` takes one usage sample, so a run takes seconds. It asks before it runs anything inside a VM; answer N to keep the run read-only.
+From the clone's root, `python -m zoorik.cli assess --help` runs your working copy. A real run reads every cloud your `az` and `aws` CLIs are signed in to, so run it only against accounts and clusters you own. `--sample-minutes 0` takes one usage sample, so a run takes seconds. `--no-invoke` keeps the run read-only.
 
 ## How the code is laid out
 
@@ -42,15 +42,14 @@ zoorik/
   cli.py           the command line: builds the real runtime and the typed clients, runs the parts side by side,
                    writes the report, the exit codes and the stop
   errors.py        one exception type per kind of failure
-  console.py       the terminal: whole lines, the one status line, lines held while a question is open
+  console.py       the terminal: whole lines and the one status line
   format.py        the shared number formats and units: half_up, usd, count, cents, GiB and minutes
   savings.py       what every saving ends as: the row the report draws, and the things it counts
   environment.py   what says whether a thing is production: the words of its tags and names; the row of what isn't
                    and is off at nights and weekends
   output.py        the report's folder, checked before any read, and its file, never overwritten
   system/          the outside world behind protocols: process.py (the only user of subprocess), http.py (the
-                   HttpClient protocol), clock.py, prompt.py, workers.py, memo.py, env.py (the environment's facts)
-                   and runtime.py
+                   HttpClient protocol), clock.py, workers.py, memo.py, env.py (the environment's facts) and runtime.py
   cloud/           az and aws: cli.py (one CLI call, its JSON, the retry when throttled, the reasons), azure.py,
                    aws.py, keys.py (each cloud's key and names), fields.py, gpus.py (a machine type's GPUs),
                    premium_v2.py (where Azure takes Premium SSD v2), shell.py (which Cloud Shell) and started.py (what
@@ -76,8 +75,6 @@ zoorik/
                    made smaller), balancers.py (which Ingresses one load balancer serves) and aws_balancers.py
                    (today's, read for that)
   metrics/         what VMs and their disks did in the last 14 days: model.py, azure.py and aws.py
-  disks/           the disk part: azure_inventory.py, aws_inventory.py, facts.py, guest.py (the read inside a VM),
-                   pools.py, model.py and assessment.py
   account/         the account part: azure_inventory.py and aws_inventory.py (the account's disks and VMs),
                    reading.py (what the two share), disks.py (what each disk costs), free_disks.py (disks attached to
                    nothing), cheaper_disks.py, disk_types.py, azure_disk_types.py and aws_disk_types.py (what each
@@ -88,7 +85,7 @@ zoorik/
                    aws_unused.py (what is charged for though nothing uses it), model.py and assessment.py
   report/          the PDF: pdf.py and blocks.py (the engine), summary.py (what the cost today holds), parts.py (both
                    parts' rows), part_one.py (page 1 and what the products save), part_two.py (the manual steps),
-                   kubernetes_pages.py, disks_pages.py, closing.py (Not in the saving yet and Next steps), figures.py,
+                   kubernetes_pages.py, closing.py (Not in the saving yet and Next steps), figures.py,
                    names.py (--anonymize) and document.py
 tests/
   unit/            the unit tests, plus test_layers.py and test_names.py
@@ -99,11 +96,11 @@ Pages never work out figures, and figures never draw. Values are frozen dataclas
 
 ## The layers, and what enforces each rule
 
-Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes`, `disks` and `account`; `kubectl`, `pricing` and `metrics`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
+Each layer imports only the layers below it, highest first: `cli`; `report`; `kubernetes` and `account`; `kubectl`, `pricing` and `metrics`; `cloud`; `system`; `savings` and `environment`; `console`, `format` and `output`; `errors`.
 
 | Rule | Enforced by |
 |---|---|
-| Each layer imports only the layers below it; nothing imports `cli.py`; `kubernetes`, `disks` and `account` never import each other | import-linter's layers contract in `pyproject.toml` |
+| Each layer imports only the layers below it; nothing imports `cli.py`; `kubernetes` and `account` never import each other | import-linter's layers contract in `pyproject.toml` |
 | Only the runtime, `cloud/` and `kubectl/` import the command runner | import-linter, a protected contract |
 | Only the runtime, `cloud/` and `pricing/` import the HTTP protocol | import-linter, a protected contract |
 | Only `cli.py` imports the runtime and the HTTP client in `pricing/http.py` | import-linter, a protected contract |
@@ -112,7 +109,7 @@ Each layer imports only the layers below it, highest first: `cli`; `report`; `ku
 | `urllib.request` and `http.client` are imported only in `zoorik/pricing/http.py` | `tests/unit/test_layers.py` |
 | Only `cloud/` builds an `az` or `aws` command, and only `kubectl/` a `kubectl` or `kubelogin` command | `tests/unit/test_layers.py` |
 | One catch-all, in `cli.py`; no bare `except` and no `except Exception` anywhere else | `tests/unit/test_layers.py` |
-| File and folder names hold no product name and no short form of Kubernetes; products are named only where the report says what they save and what to do next; the short form appears only in the label keys `k8s.io` and `k8s.aws` | `tests/unit/test_names.py` |
+| File and folder names hold no product name but Zoorik and no short form of Kubernetes; no text names a product but Zoorik; the short form appears only in the label keys `k8s.io` and `k8s.aws` | `tests/unit/test_names.py` |
 
 ## Run the checks
 
@@ -135,7 +132,7 @@ CI also installs the package with `pip install .`, runs the command where no clo
 
 ## Record and replay
 
-The tests never reach a real cloud. Each run in `tests/replay/` answers every `az`, `aws`, `kubectl` and price call from a scenario, through the fake cloud in `tests/replay/fake_cloud.py`, on a virtual clock. The scenarios are in `kubernetes.py`, `disks.py` and `estates.py` (the whole command), built with the helpers in `scenarios.py`, and `clusters.py` holds made-up API objects for the cluster readers. Names, ids and prices are neutral and round, so each figure can be worked out by hand. Each scenario's golden, in `tests/replay/goldens/`, holds the exit code, the console lines of each part and, for each PDF, its normalized hash, its page count and its text.
+The tests never reach a real cloud. Each run in `tests/replay/` answers every `az`, `aws`, `kubectl` and price call from a scenario, through the fake cloud in `tests/replay/fake_cloud.py`, on a virtual clock. The scenarios are in `kubernetes.py` and `estates.py` (the whole command), built with the helpers in `scenarios.py` and `disks.py` (VMs, instances and their disks), and `clusters.py` holds made-up API objects for the cluster readers. Names, ids and prices are neutral and round, so each figure can be worked out by hand. Each scenario's golden, in `tests/replay/goldens/`, holds the exit code, the console lines of each part and, for each PDF, its normalized hash, its page count and its text.
 
 - **A change that changes a report on purpose** rewrites the goldens with `python -m tests.replay update`, which runs the tests and writes every golden from what the code gives. Read the diff of the goldens: it is part of the review.
 - **A real run, recorded:** `python -m tests.replay record --out FILE -- zoorik assess [options]` runs the command for real, against the clouds you are signed in to, and writes a redacted recording. The file must be outside the repo, and on Linux and macOS only you can read it. A recording keeps of each cluster read only the allowlist's fields, of each kubeconfig only whether it needs kubelogin, and of your environment only which Cloud Shell you ran in. It still names your accounts, clusters and VMs and holds what your accounts pay, so never commit one or attach it to an issue.
@@ -163,8 +160,6 @@ Each outside system is one protocol, with an Azure and an AWS implementation:
 | `MachineCatalogue`: the machine types a region offers | `zoorik/kubernetes/catalogue.py` |
 | `ExtraReader`: what a machine costs besides its price | `zoorik/kubernetes/extras.py` |
 | `PoolMachines`: a cluster's machines with no node | `zoorik/kubernetes/unjoined.py` |
-| `VmInventory`: the VMs and their data disks | `zoorik/disks/assessment.py` |
-| `GuestReader`: the read inside a VM | `zoorik/disks/guest.py` |
 | `AccountInventory`: the account's disks and VMs | `zoorik/account/model.py` |
 | `DiskTypes`: how fast a disk can be, and what it may become | `zoorik/account/disk_types.py` |
 | `VmTypes`: the VM types a cloud offers | `zoorik/account/machines.py` |
@@ -179,7 +174,7 @@ A new cloud is a new CLI client in `zoorik/cloud/` (the only place that builds i
 
 - **Regions** come from the cloud at run time, and prices are looked up by region, so most new regions need no code. If a report says there is no list price in a region, first check that the public price list has that region.
 - **Premium SSD v2 on VMs without a zone:** Azure's API doesn't say where this is offered, so `V2_NONZONAL_REGIONS` in `zoorik/cloud/premium_v2.py` is copied by hand from the Microsoft Learn page "Deploy a Premium SSD v2 managed disk" (Regional availability). To add a region, link that page in your pull request and update the date in the comment above the list.
-- **Disk sizes and limits:** the sizes in `zoorik/pricing/azure_disks.py`, what each type may be set to and does in `zoorik/pricing/disk_limits.py`, what a disk may become in `zoorik/account/azure_disk_types.py` and `zoorik/account/aws_disk_types.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. So does what no price list or record says of a VM type: how much a size sends, how much of its vCPUs a burstable one runs all day and how fast a vCPU is, in `zoorik/account/azure_machines.py` and `zoorik/account/aws_machines.py`. The pool sizing constants at the top of `zoorik/disks/pools.py` are the disk method's own; please open an issue before changing one.
+- **Disk sizes and limits:** the sizes in `zoorik/pricing/azure_disks.py`, what each type may be set to and does in `zoorik/pricing/disk_limits.py`, what a disk may become in `zoorik/account/azure_disk_types.py` and `zoorik/account/aws_disk_types.py`, and the gp3 baseline in `zoorik/pricing/aws_ebs.py`, come from the clouds' documentation. Link the page you used. So does what no price list or record says of a VM type: how much a size sends, how much of its vCPUs a burstable one runs all day and how fast a vCPU is, in `zoorik/account/azure_machines.py` and `zoorik/account/aws_machines.py`.
 - **Load balancer limits:** the account's quotas are read at run time. The free rules, the size of a capacity unit, the listeners that check clients' certificates and the inbound rules of a security group in `zoorik/kubernetes/balancers.py` come from AWS's documentation. Link the page you used.
 - **Fargate sizes:** the sizes, the memory Fargate adds to a pod and how it counts a pod's containers, in `zoorik/kubernetes/aws_fargate.py`, come from AWS's documentation. Link the page you used.
 

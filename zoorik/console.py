@@ -1,14 +1,13 @@
-"""The run's terminal: whole lines from any thread, one shared status line, and lines held during a question."""
+"""The run's terminal: whole lines from any thread, and one shared status line."""
 
 import os
 import re
 import threading
-from contextlib import contextmanager
 from functools import partial
-from typing import Callable, ContextManager, Dict, Iterator, List, TextIO, Tuple
+from typing import Callable, Dict, List, TextIO, Tuple
 
 STATUS_SEPARATOR = " · "
-# The part name the run's own lines carry; the parts are named in capitals, such as Kubernetes and Disks.
+# The part name the run's own lines carry; the parts are named in capitals, such as Kubernetes and Account.
 RUN = "run"
 
 # The characters that move a terminal's cursor, colour its text or end its line.
@@ -27,7 +26,7 @@ class Console:
     """Writes whole lines under one lock, so lines from different threads never mix.
 
     On a terminal one status line sits below the lines and is redrawn as the parts report progress; elsewhere, such as
-    a pipe, a file or CI, it is never drawn. While a question is open, every other line waits, then follows the answer.
+    a pipe, a file or CI, it is never drawn.
     """
 
     def __init__(self, out: TextIO, *, terminal: bool) -> None:
@@ -39,8 +38,6 @@ class Console:
         # Each part's reads by what they read: how far each one is, and whether it goes on.
         self._progress: Dict[str, Dict[str, Tuple[str, bool]]] = {}
         self._drawn = 0
-        self._asking = False
-        self._held: List[Tuple[str, str]] = []
 
     def part(self, name: str) -> "ConsolePart":
         """Give a part of the run its own lines and its place on the status line, in the order the parts are made."""
@@ -59,35 +56,16 @@ class Console:
             self._progress.clear()
 
     def note(self, text: str) -> None:
-        """Write the note a stop ends the run with, at once, on a line of its own below the status line or a question.
+        """Write the note a stop ends the run with, at once, on a line of its own below the status line.
 
         A stop's handler runs in the main thread, which may be holding the lock or be inside a write, and the process
-        ends right after it. So the note goes straight to the file descriptor, past the lock and any held lines.
+        ends right after it. So the note goes straight to the file descriptor, past the lock.
         """
         os.write(self._out.fileno(), f"\n{text}\n".encode(self._out.encoding, errors="replace"))
 
-    @contextmanager
-    def question(self) -> Iterator[None]:
-        """Hold every other line, and the status line, while the caller asks on the terminal."""
-        with self._lock:
-            self._erase_status()
-            self._asking = True
-        try:
-            yield
-        finally:
-            with self._lock:
-                self._asking = False
-                held, self._held = self._held, []
-                for part, text in held:
-                    self._emit(part, text)
-                self._draw_status()
-
     def _line(self, part: str, text: str) -> None:
-        """Write one whole line for a part, or hold it while a question is open."""
+        """Write one whole line for a part."""
         with self._lock:
-            if self._asking:
-                self._held.append((part, text))
-                return
             self._erase_status()
             self._emit(part, text)
             self._draw_status()
@@ -102,8 +80,7 @@ class Console:
             reads = {other: read for other, read in others.items() if read[1] or other == noun}
             reads[noun] = (f"{done}/{total} {noun}", done < total)
             self._progress[part] = reads
-            if not self._asking:
-                self._draw_status()
+            self._draw_status()
 
     def _emit(self, part: str, text: str) -> None:
         """Write one line; the lock is held. The part isn't printed: a test's console overrides this to keep it."""
@@ -127,7 +104,7 @@ class Console:
         self._drawn = len(text)
 
     def _erase_status(self) -> None:
-        """Blank the status line, so a line or a question can take its place; the lock is held."""
+        """Blank the status line, so a line can take its place; the lock is held."""
         if self._drawn:
             self._out.write("\r" + " " * self._drawn + "\r")
             self._out.flush()
@@ -135,7 +112,7 @@ class Console:
 
 
 class ConsolePart:
-    """One part's handle on the console: its lines, its progress on the status line and its questions."""
+    """One part's handle on the console: its lines and its progress on the status line."""
 
     def __init__(self, console: Console, name: str) -> None:
         """Speak for the part called name on console."""
@@ -149,7 +126,3 @@ class ConsolePart:
     def progress(self, noun: str) -> Progress:
         """Give the progress of a read of nouns, which the status line shows for this part, such as 12/40 VMs."""
         return partial(self._console._status, self._name, noun)
-
-    def question(self) -> ContextManager[None]:
-        """Hold every other line while this part asks on the terminal."""
-        return self._console.question()

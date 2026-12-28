@@ -22,14 +22,13 @@ Json = Dict[str, object]
 
 @dataclass(frozen=True)
 class Scenario:
-    """A made-up run: its facts, the programs installed, and the answers to its calls, fetches and questions."""
+    """A made-up run: its facts, the programs installed, and the answers to its calls and fetches."""
 
     name: str
     facts: RunFacts
     installed: FrozenSet[str]
     calls: Sequence[Call]
     fetches: Sequence[Fetch]
-    answers: Sequence[Optional[bool]]
 
 
 # A Monday morning, outside Cloud Shell, with a fixed salt so anonymized names are the same on every run.
@@ -41,7 +40,7 @@ FACTS = RunFacts(
 )
 
 # Neither cloud CLI is installed.
-NO_CLI = Scenario(name="no-cli", facts=FACTS, installed=frozenset(), calls=(), fetches=(), answers=())
+NO_CLI = Scenario(name="no-cli", facts=FACTS, installed=frozenset(), calls=(), fetches=())
 
 SUB = "sub-one"
 TENANT = "tenant-one"

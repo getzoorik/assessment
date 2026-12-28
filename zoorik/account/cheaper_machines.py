@@ -4,12 +4,12 @@ The first takes a type of the same architecture. The second is what an ARM type 
 """
 
 from dataclasses import dataclass, replace
-from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from zoorik.account.disk_loads import DiskLoads
 from zoorik.account.machines import CloudMachines, DiskLoad, VmNeed, VmType, need_of, rebuilt_on_arm, together
 from zoorik.account.model import Machine
-from zoorik.account.reading import Left, left_out_each, lowercase, said
+from zoorik.account.reading import Left, left_out_each, said
 from zoorik.account.running import WHAT, Fleet, Running
 from zoorik.console import ConsolePart
 from zoorik.errors import AssessmentError, PriceNotFound
@@ -72,13 +72,10 @@ class Move:
 class CheaperMachines:
     """The two savings on the VMs that run."""
 
-    def __init__(
-        self, clouds: Mapping[str, CloudMachines], loads: DiskLoads, pooled: AbstractSet[str], console: ConsolePart
-    ) -> None:
-        """Count by what VMs' disks did; the disks of those in pooled, by id, are saved on elsewhere."""
+    def __init__(self, clouds: Mapping[str, CloudMachines], loads: DiskLoads, console: ConsolePart) -> None:
+        """Count by what VMs' disks did."""
         self._clouds = clouds
         self._loads = loads
-        self._pooled = lowercase(pooled)
         self._console = console
         self._offered: Memo[Shelf, List[Offered]] = Memo(self._read_offered)
 
@@ -111,7 +108,7 @@ class CheaperMachines:
 
     def _disk_loads(self, machines: Iterable[Machine]) -> Tuple[Dict[MetricKey, Optional[DiskLoad]], List[Left]]:
         """Read what the disks did of the VMs that need only that of their type, and of which it couldn't be read."""
-        asked = spread([each for each in machines if each.fixed and not each.new and not self._in_pool(each)])
+        asked = spread([each for each in machines if each.fixed and not each.new])
         loads: Dict[MetricKey, Optional[DiskLoad]] = {}
         left: List[Left] = []
         for machine, load in zip(asked, parallel(self._loads.load, asked, self._console.progress("VM disk metrics"))):
@@ -121,20 +118,13 @@ class CheaperMachines:
                 loads[machine.key] = load
         return loads, left
 
-    def _in_pool(self, machine: Machine) -> bool:
-        """Tell whether a VM's disks are saved on elsewhere."""
-        return machine.id.lower() in self._pooled
-
     def _move(self, group: Group, fleet: Fleet, loads: Mapping[MetricKey, Optional[DiskLoad]]) -> Move:
         """Choose the cheapest types a group's VMs may take."""
         first = group.running[0]
         place, types = first.machine.place, self._clouds[first.machine.place.cloud].types
         today = types.today(first.machine)
         need = together(
-            [
-                need_of(machine, today, fleet.uses[machine.key], loads.get(machine.key), self._in_pool(machine))
-                for machine in group.members
-            ]
+            [need_of(machine, today, fleet.uses[machine.key], loads.get(machine.key)) for machine in group.members]
         )
         offered = self._offered.get((place, first.machine.system))
         same = cheapest(offered, need, first.hourly)

@@ -7,7 +7,6 @@ from typing import Dict, Mapping, Optional, Sequence
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, aws
 from zoorik.cloud.aws import AwsCli, PriceDimension
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import PriceNotFound
 from zoorik.pricing.aws_ebs import EBS_CHARGES, AwsEbsPrices, EbsRate, Served, ebs_rate, iops_band
 from zoorik.pricing.disks import DiskSpec
@@ -88,7 +87,7 @@ class AwsEbsPricesTest(CloudTestCase):
                 family_call("Provisioned Throughput", THROUGHPUT),
             ]
         )
-        self.prices = AwsEbsPrices(AwsCli(host, StartedCommands()))
+        self.prices = AwsEbsPrices(AwsCli(host))
 
     def test_each_type_charges_for_its_gb_and_what_it_charges_for_besides(self) -> None:
         """gp3 charges for the IOPS above 3,000 and the MB/s above 125; io1 every IOPS; io2 every IOPS in its bands."""
@@ -128,7 +127,7 @@ class AwsEbsPricesTest(CloudTestCase):
                 family_call("Provisioned Throughput", THROUGHPUT),
             ]
         )
-        prices = AwsEbsPrices(AwsCli(host, StartedCommands()))
+        prices = AwsEbsPrices(AwsCli(host))
         found = {
             "EU-EBS:VolumeUsage.gp3": PriceDimension(0.088, "GB-Mo"),
             "EBS:VolumeP-IOPS.gp3": PriceDimension(0.0055, "IOPS-Mo"),
@@ -148,7 +147,7 @@ class AwsEbsPricesTest(CloudTestCase):
                 family_call("Provisioned Throughput", THROUGHPUT),
             ]
         )
-        prices = AwsEbsPrices(AwsCli(host, StartedCommands()))
+        prices = AwsEbsPrices(AwsCli(host))
         with self.assertRaisesRegex(PriceNotFound, r"^no io2 list price in eu-west-1$"):
             prices.monthly(REGION, volume("io2", 100, iops=1000))
         # 100 x 0.138 + 1,000 x 0.072 = 13.8 + 72.

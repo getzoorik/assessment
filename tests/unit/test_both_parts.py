@@ -6,14 +6,13 @@ from typing import List
 
 from tests.replay.golden import check, check_structure, pdf_facts, text
 from zoorik.cloud.keys import AWS, AZURE
-from zoorik.disks.model import DisksResult
 from zoorik.kubernetes.model import KubernetesResult
 from zoorik.report.blocks import Report
 from zoorik.report.closing import closing, unread_rows
 from zoorik.report.names import Names
 from zoorik.report.part_one import page_one, saved_section
 from zoorik.report.part_two import items_section, manual_section
-from zoorik.report.parts import DISKS_ROW, Discount, gather
+from zoorik.report.parts import Discount, gather
 from zoorik.savings import DIRECT, INDIRECT, Item, Kind, Place, Saving
 
 SUBSCRIPTIONS = {"sub-one": "subscription-one"}
@@ -62,8 +61,6 @@ KUBERNETES = (
     ),
     Saving("spot", "", DIRECT, (Item(Kind.CLUSTER, "cluster-one", AKS, "", 318.0),)),
 )
-# The disks' saving: $176.
-DISKS = (Saving(DISKS_ROW, "", DIRECT, (Item(Kind.VM, "vm-one", EAST, "", 176.0),)),)
 SCHEDULE = "Set a start and stop schedule: 12 hours, Monday to Friday."
 NIGHTS = "nobody uses them outside 12 hours on weekdays"
 # The manual steps: 73; 94 + 281.50 = 375.50, or 376; 160.98 + 94.88 = 255.86, or 256; the disks' 220.40, or 220;
@@ -127,21 +124,19 @@ MANUAL = (
     ),
     Saving("Cheaper VM types", "", "Resize each VM.", (), (METRICS, 'the type of "vm-one" is in no offer')),
 )
-# The customer pays 70 cents for a dollar of the clusters' list price and 83 for one of the disks':
-# 2,143 x 0.70 + 176 x 0.83 = 1,500.10 + 146.08 = 1,646.18, or $1,646.
-DISCOUNT = Discount(1646, date(2026, 10, 14), date(2026, 11, 12))
+# The customer pays 70 cents for a dollar of the clusters' list price: 2,143 x 0.70 = 1,500.10, or $1,500.
+DISCOUNT = Discount(1500, date(2026, 10, 14), date(2026, 11, 12))
 
 
 def both_parts(names: Names) -> bytes:
-    """Draw the made-up report: $4,100 of clusters and $900 of disks today."""
-    parts = gather((4100, 900), KUBERNETES, DISKS, MANUAL, DISCOUNT)
+    """Draw the made-up report: $4,100 of clusters today."""
+    parts = gather(4100, KUBERNETES, MANUAL, DISCOUNT)
     report = Report("Cloud cost assessment", "Azure and AWS", "5 January 2026", "Example footer")
     page_one(report, parts, "What is counted today, and at which prices.")
     saved_section(report, 1, parts)
     manual_section(report, 2, parts)
     items_section(report, 3, parts, SUBSCRIPTIONS, names)
-    nothing_read = KubernetesResult((), (), (), {}), DisksResult((), (), (), {}, {})
-    closing(report, 4, unread_rows(parts.unread, names), *nothing_read)
+    closing(report, 4, unread_rows(parts.unread, names), KubernetesResult((), (), (), {}))
     return report.pdf()
 
 
