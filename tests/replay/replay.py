@@ -3,7 +3,7 @@
 import collections
 import os
 import threading
-from typing import Deque, Dict, Generic, Iterable, List, Mapping, Optional, Sequence, Tuple, Type, TypeVar
+from typing import Deque, Dict, Generic, Iterable, List, Mapping, Sequence, Tuple, Type, TypeVar
 
 from tests.replay.recording import TEMP, Call, Failure, Fetch, call_key
 from zoorik.errors import AssessmentError
@@ -104,19 +104,3 @@ class ReplayHttp:
     def unused(self) -> List[str]:
         """Name the URL of each recorded fetch the run never made."""
         return self._fetches.left()
-
-
-class ReplayPrompt:
-    """A Prompt that gives the recorded answers in order."""
-
-    def __init__(self, answers: Sequence[Optional[bool]]) -> None:
-        """Answer with answers, in order."""
-        self._answers = AnswerQueues(("y/N", answer) for answer in answers)
-
-    def ask(self, question: str) -> Optional[bool]:
-        """Give the next recorded answer."""
-        return self._answers.take("y/N")
-
-    def unused(self) -> List[str]:
-        """Name each recorded answer no question took."""
-        return self._answers.left()

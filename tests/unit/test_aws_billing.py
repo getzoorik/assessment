@@ -9,7 +9,6 @@ from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.account.aws_billing import AwsBills
 from zoorik.account.billing import Billing, BillRegions, Paid
 from zoorik.cloud.aws import AwsCli
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, UnexpectedResponse
 from zoorik.pricing.aws_ebs import AwsEbsPrices
 from zoorik.pricing.machines import AwsMachinePrices
@@ -101,7 +100,7 @@ class AwsBillsTest(CloudTestCase):
     def read(self, calls: Sequence[Call], regions: BillRegions = HERE) -> Billing:
         """Read the account's bill from calls."""
         host, self.runner = self.host(calls)
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         return AwsBills(cli, AwsMachinePrices(cli, self.clock), AwsEbsPrices(cli)).read("account-one", regions, DAYS)
 
     def test_a_bill_gives_what_is_paid_for_machines_and_disks(self) -> None:

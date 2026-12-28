@@ -1,8 +1,5 @@
 {
  "console": {
-  "Disks": [
-   "1 subscription with no VMs or disks."
-  ],
   "Kubernetes": [
    "Cluster cluster-private (westeurope): not assessed, its API server is private (or limited to authorized IP ranges); run without --no-invoke to read it through az aks command invoke",
    "Cluster cluster-public (westeurope): 5 nodes, 12 pods"
@@ -25,12 +22,12 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 3,
-   "sha256": "d212bdd0d5223d94950f01468e5aeec4ab0e1ea96d47b60e12a2c7be4f8cc035",
+   "sha256": "8dbb83a141cbbef367aaa198ad4a8d0f93550747adbe0927267aaa6d87d5fc94",
    "text": [
     [
      "Cloud cost assessment",
      "Azure · 1 of 2 clusters read · 5 January 2026",
-     "Coral",
+     "Zoorik",
      "saves",
      "you",
      "$586 a month (71%)",
@@ -111,7 +108,7 @@
      "09:30",
      "UTC.",
      "1",
-     "What Coral saves",
+     "What Zoorik saves",
      "Direct:",
      "the",
      "product",
@@ -152,13 +149,13 @@
      "app",
      "to",
      "it",
-     "Coral,",
+     "Zoorik,",
      "direct",
      "−$332",
      "Cheaper",
      "machine",
      "types",
-     "Coral,",
+     "Zoorik,",
      "direct",
      "−$66",
      "Fewer",
@@ -177,7 +174,7 @@
      "hours",
      "a",
      "day",
-     "Coral,",
+     "Zoorik,",
      "direct",
      "−$144",
      "Spot",
@@ -198,7 +195,7 @@
      "saves",
      "the",
      "most",
-     "Coral,",
+     "Zoorik,",
      "direct",
      "−$44",
      "Total",
@@ -645,7 +642,7 @@
      "minutes:",
      "cal.com/zoorik/talk",
      ".",
-     "Coral",
+     "Zoorik",
      "rebalances",
      "pods",
      "and",

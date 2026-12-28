@@ -55,7 +55,7 @@ from zoorik.pricing.machines import ON_DEMAND_TERMS, System
 
 # The 7 days of the bills of a run on 5 January 2026.
 BILL_DAYS = Window(datetime(2025, 12, 27, tzinfo=timezone.utc), datetime(2026, 1, 3, tzinfo=timezone.utc))
-D8S_V5, D8AS_V5, D4PS_V5 = "Standard_D8s_v5", "Standard_D8as_v5", "Standard_D4ps_v5"
+D8S_V5, D4PS_V5 = "Standard_D8s_v5", "Standard_D4ps_v5"
 # The first hour of the metric window, and how many it has.
 FIRST_HOUR = datetime(2025, 12, 22, 9, tzinfo=timezone.utc)
 WINDOW_HOURS = 336
@@ -118,10 +118,6 @@ D8S_ITEMS = (
 )
 D4PS_ITEM = machine_item(D4PS_V5, "Virtual Machines Dpsv5 Series", "D4ps v5", 0.16)
 D8S_SIZE = vm_type(D8S_V5, "standardDSv5Family", {**sized(8, 32), "MaxDataDiskCount": "16"})
-# A D8as v5 costs $0.36 an hour, and has half a D8s v5's disk speed.
-D8AS_ITEM = machine_item(D8AS_V5, "Virtual Machines Dasv5 Series", "D8as v5", 0.36)
-HALF_SPEED = {"UncachedDiskIOPS": "6400", "UncachedDiskBytesPerSecond": "145000000", "MaxDataDiskCount": "16"}
-D8AS_SIZE = vm_type(D8AS_V5, "standardDASv5Family", {**sized(8, 32), **HALF_SPEED})
 # A Standard SSD's E10 costs $10 a month, and $0.002 for 10,000 operations.
 ACCOUNT_DISK_PRICES = disk_prices(
     *DISK_ITEMS,

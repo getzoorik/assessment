@@ -6,11 +6,9 @@ from typing import List
 
 from tests.replay import golden
 from tests.replay.scenarios import FACTS
-from tests.replay.test_disks import result_of as disks_of
 from tests.replay.test_kubernetes import ACCESS_DENIED
 from tests.replay.test_kubernetes import result_of as clusters_of
 from zoorik.cloud.keys import AZURE
-from zoorik.disks.model import DisksResult, tally
 from zoorik.kubernetes.assessment import part_one
 from zoorik.kubernetes.discovery import NO_NAME
 from zoorik.kubernetes.model import ClusterResult, KubernetesResult, NotAssessed, WorkloadResult
@@ -21,18 +19,15 @@ from zoorik.report.document import Run, report
 from zoorik.report.figures import DOT, less, saving_cell
 from zoorik.report.kubernetes_pages import NO_ROOM, RAISED, pool_row, steps_card, workload_row
 from zoorik.report.names import Names
-from zoorik.report.parts import DISKS_ROW, Parts, disks_saving, gather
-from zoorik.report.pdf import MUTED
+from zoorik.report.parts import Parts, gather
 from zoorik.report.summary import LIST_PRICES, disclosure
 
 NAMES = Names("0123456789abcdef", anonymize=False)
-NO_CLUSTERS = KubernetesResult((), (), (), {})
-NO_DISKS = DisksResult((), (), (), {}, {})
 
 
-def gathered(kubernetes: KubernetesResult, disks: DisksResult) -> Parts:
-    """Gather the first part's rows of both results, as the command does."""
-    return gather((kubernetes.today, disks.today), part_one(kubernetes), [disks_saving(disks)], (), None)
+def gathered(kubernetes: KubernetesResult) -> Parts:
+    """Gather the first part's rows of a result, as the command does."""
+    return gather(kubernetes.today, part_one(kubernetes), (), None)
 
 
 def card_text(cluster: ClusterResult) -> List[str]:
@@ -46,30 +41,23 @@ def card_text(cluster: ClusterResult) -> List[str]:
 class PartsTest(unittest.TestCase):
     """The first part's rows, on the parts' results for made-up estates."""
 
-    def test_today_is_the_machines_of_the_clusters_plus_the_disks(self) -> None:
-        """$830 and $200 today, $244 and $24 after: $1,030 to $268, a saving of $762, 74%."""
-        parts = gathered(clusters_of("aks-public"), disks_of("linux-vm"))
-        self.assertEqual((parts.today, parts.after, parts.saving, parts.share), (1030, 268, 762, 74))
+    def test_today_is_the_machines_of_the_clusters(self) -> None:
+        """$830 today and $244 after: a saving of $586, 71% (70.6)."""
+        parts = gathered(clusters_of("aks-public"))
+        self.assertEqual((parts.today, parts.after, parts.saving, parts.share), (830, 244, 586, 71))
 
     def test_the_rows_add_up_to_what_each_result_saves(self) -> None:
-        """The clusters' rows are the Kubernetes pages' saving, and the disks' row is the Disks pages'."""
-        for kubernetes, disk in (
-            ("aks-public", "linux-vm"),
-            ("aks-quiet-hours", "linux-vm"),
-            ("eks-node-kinds", "ebs-types"),
-            ("aks-private", "declined"),
-        ):
-            with self.subTest(kubernetes=kubernetes, disks=disk):
-                clusters, disks = clusters_of(kubernetes), disks_of(disk)
-                parts = gathered(clusters, disks)
+        """The clusters' rows are the Kubernetes pages' saving."""
+        for kubernetes in ("aks-public", "aks-quiet-hours", "eks-node-kinds", "aks-private"):
+            with self.subTest(kubernetes):
+                clusters = clusters_of(kubernetes)
                 saved = sum(cluster.saving for cluster in clusters.clusters)
-                self.assertEqual(sum(row.month for row in parts.kubernetes), saved)
-                self.assertEqual(sum(row.month for row in parts.disks), tally(disks.in_saving).saving)
+                self.assertEqual(sum(row.month for row in gathered(clusters).kubernetes), saved)
 
     def test_a_row_that_saves_nothing_is_left_out(self) -> None:
-        """The quiet-hours cluster saves 498, 83, 83 and 117 of today's $830 in four rows, beside a VM's 176."""
-        parts = gathered(clusters_of("aks-quiet-hours"), disks_of("linux-vm"))
-        rows = [(row.row, row.month) for row in (*parts.kubernetes, *parts.disks)]
+        """The quiet-hours cluster saves 498, 83, 83 and 117 of today's $830 in four rows."""
+        parts = gathered(clusters_of("aks-quiet-hours"))
+        rows = [(row.row, row.month) for row in parts.kubernetes]
         self.assertEqual(
             rows,
             [
@@ -77,7 +65,6 @@ class PartsTest(unittest.TestCase):
                 (quiet_times.COPIES_ROW, 83),
                 (quiet_times.AUTOSCALERS_ROW, 83),
                 (spot.ROW, 117),
-                (DISKS_ROW, 176),
             ],
         )
 
@@ -85,17 +72,17 @@ class PartsTest(unittest.TestCase):
 class DisclosureTest(unittest.TestCase):
     """disclosure: what the cost today holds, and at which prices."""
 
-    def test_it_names_each_part_with_a_cost_today_and_the_usage_window(self) -> None:
-        """A cluster's $830 and a VM's $200, peaks from one sample of the run's start."""
+    def test_it_names_the_clusters_cost_today_and_the_usage_window(self) -> None:
+        """A cluster's $830, peaks from one sample of the run's start."""
         self.assertEqual(
-            disclosure(clusters_of("aks-public"), disks_of("linux-vm"), FACTS.started, 0),
-            "Cost today: the priced machines of 1 cluster ($830) and the priced data disks of 1 VM ($200), each cost "
-            f"counted once. {LIST_PRICES} Usage: peaks from one sample, 5 January 2026 09:30 UTC.",
+            disclosure(clusters_of("aks-public"), FACTS.started, 0),
+            f"Cost today: the priced machines of 1 cluster ($830), each cost counted once. {LIST_PRICES} "
+            "Usage: peaks from one sample, 5 January 2026 09:30 UTC.",
         )
 
     def test_with_no_cost_today_it_gives_the_prices_alone(self) -> None:
-        """A stopped cluster costs nothing, and there is no VM."""
-        self.assertEqual(disclosure(clusters_of("aks-stopped"), NO_DISKS, FACTS.started, 0), LIST_PRICES)
+        """A stopped cluster costs nothing."""
+        self.assertEqual(disclosure(clusters_of("aks-stopped"), FACTS.started, 0), LIST_PRICES)
 
     def test_it_says_how_many_of_the_clusters_the_cost_holds(self) -> None:
         """Two clusters that run weren't read and one is stopped, so the $830 is of one cluster of three."""
@@ -105,7 +92,7 @@ class DisclosureTest(unittest.TestCase):
             clusters_of("aks-public"), not_assessed=(unread, replace(unread, name="cluster-three"), stopped)
         )
         self.assertEqual(
-            disclosure(estate, NO_DISKS, FACTS.started, 0),
+            disclosure(estate, FACTS.started, 0),
             f"Cost today: the priced machines of 1 of 3 clusters ($830), each cost counted once. {LIST_PRICES} "
             "Usage: peaks from one sample, 5 January 2026 09:30 UTC.",
         )
@@ -117,7 +104,7 @@ class HeaderTest(unittest.TestCase):
     def header(self, kubernetes: KubernetesResult) -> str:
         """Write the report of a result, and give the line below its title."""
         run = Run(FACTS.started, 0, ("Azure",), (), ())
-        pages = golden.text(report(kubernetes, NO_DISKS, gathered(kubernetes, NO_DISKS), run, NAMES))
+        pages = golden.text(report(kubernetes, gathered(kubernetes), run, NAMES))
         return pages[0][1]
 
     def test_it_counts_the_clusters_read(self) -> None:
@@ -177,7 +164,7 @@ class NotInTheSavingTest(unittest.TestCase):
 
     def test_a_cluster_whose_record_gives_no_region_has_its_platform_alone_under_its_name(self) -> None:
         """Two clusters whose records can't be read, one without its region and one without its name."""
-        rows = left_out(clusters_of("aks-odd-records"), disks_of("linux-vm"), [], [], NAMES)
+        rows = left_out(clusters_of("aks-odd-records"), [], [], NAMES)
         self.assertEqual(
             rows,
             [
@@ -185,30 +172,6 @@ class NotInTheSavingTest(unittest.TestCase):
                 LeftOut(NO_NAME, "AKS · westeurope", "its record can't be read: name is missing"),
             ],
         )
-
-    def test_the_mounts_of_a_vm_in_the_saving_that_stay_have_a_row_without_a_cost(self) -> None:
-        """The saving takes /data; the row names /archive, hides it under --anonymize, and has no cost today."""
-        disks = disks_of("priced-and-unpriced")
-        why = "stays on its disks: no list price for E30 LRS in westeurope"
-        row = LeftOut("vm-one", "subscription-one", f"/archive {why}", None)
-        self.assertEqual(left_out(NO_CLUSTERS, disks, (), (), NAMES), [row])
-        hidden = left_out(NO_CLUSTERS, disks, (), (), Names("0123456789abcdef", anonymize=True))
-        self.assertRegex(hidden[0].why, rf"^mount-[0-9a-f]{{8}} {why}$")
-        self.assertEqual(left_out(NO_CLUSTERS, disks_of("linux-vm"), (), (), NAMES), [])
-
-    def test_a_vm_whose_mounts_all_stay_says_once_why_its_cost_is_unknown(self) -> None:
-        """Without its saving the VM is not priced; the price that is missing is among its reasons already."""
-        disks = disks_of("priced-and-unpriced")
-        result = replace(disks.vms[0], saving=None)
-        rows = left_out(NO_CLUSTERS, replace(disks, vms=(result,)), (), (), NAMES)
-        unpriced = "no list price for E30 LRS in westeurope"
-        why = f"/archive stays on its disks: {unpriced}"
-        not_priced = Cell("not priced", color=MUTED)
-        self.assertEqual(rows, [LeftOut("vm-one", "subscription-one", why, not_priced)])
-        declined = replace(result, left=(), reasons=("disk usage not read: declined at the prompt",))
-        rows = left_out(NO_CLUSTERS, replace(disks, vms=(declined,)), (), (), NAMES)
-        why = f"disk usage not read: declined at the prompt; cost today unknown: {unpriced}"
-        self.assertEqual(rows, [LeftOut("vm-one", "subscription-one", why, not_priced)])
 
     def test_workloads_kept_at_todays_requests_are_counted_with_why(self) -> None:
         """Two workloads the machines have no room to raise keep today's requests, and the row says so."""

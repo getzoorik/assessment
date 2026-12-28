@@ -22,7 +22,7 @@ PERMISSIONS = {
         "elasticloadbalancing:GetLoadBalancerWebACL",
     ),
 }
-COMMAND = re.compile(r"(describe|list|get|send|update)-[a-z-]+")
+COMMAND = re.compile(r"(describe|list|get|update)-[a-z-]+")
 PERMISSION = re.compile(r"\b[a-z0-9]+:[A-Z][A-Za-z]+\b")
 AZURE_PERMISSION = re.compile(r"\bMicrosoft(?:\.\w+)(?:/\w+)+/(?:read|action)\b")
 
@@ -78,7 +78,6 @@ class AccessTest(unittest.TestCase):
                     "Microsoft.Security/pricings/read",
                     "Microsoft.ContainerService/managedClusters/runcommand/action",
                     "Microsoft.ContainerService/managedClusters/commandResults/read",
-                    "Microsoft.Compute/virtualMachines/runCommand/action",
                 ]
             ),
         )

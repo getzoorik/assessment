@@ -1,4 +1,4 @@
-"""Replaying recorded calls, fetches and answers."""
+"""Replaying recorded calls and fetches."""
 
 import json
 import os
@@ -8,7 +8,7 @@ from typing import List
 
 from tests.replay.fake_cloud import VirtualClock
 from tests.replay.recording import Body, Call, Failure, Fetch
-from tests.replay.replay import ReplayError, ReplayHttp, ReplayPrompt, ReplayRunner
+from tests.replay.replay import ReplayError, ReplayHttp, ReplayRunner
 from tests.replay.scenarios import FACTS
 from zoorik.errors import CommandTimedOut, PriceListUnreachable
 from zoorik.system.process import Completed
@@ -83,8 +83,8 @@ class ReplayRunnerTest(unittest.TestCase):
         self.assertEqual(self.clock.monotonic(), 4.0)
 
 
-class ReplayHttpAndPromptTest(unittest.TestCase):
-    """ReplayHttp and ReplayPrompt."""
+class ReplayHttpTest(unittest.TestCase):
+    """ReplayHttp."""
 
     def test_fetches_answer_in_order(self) -> None:
         """Each URL's answers come in order, a recorded failure is raised again, and one more fails the replay."""
@@ -100,19 +100,9 @@ class ReplayHttpAndPromptTest(unittest.TestCase):
         with self.assertRaises(ReplayError):
             http.get_json(PRICES)
 
-    def test_fetches_and_answers_left_over_are_named(self) -> None:
-        """A fetch the run never made is named by its URL, and an answer no question took is named too."""
+    def test_fetches_left_over_are_named(self) -> None:
+        """A fetch the run never made is named by its URL."""
         http = ReplayHttp([Fetch(PRICES, Body({"Items": []}))])
-        prompt = ReplayPrompt([False])
-        self.assertEqual((http.unused(), prompt.unused()), ([PRICES], ["y/N"]))
+        self.assertEqual(http.unused(), [PRICES])
         http.get_json(PRICES)
-        prompt.ask("Read disk use inside the VMs? [y/N] ")
-        self.assertEqual((http.unused(), prompt.unused()), ([], []))
-
-    def test_answers_come_in_order(self) -> None:
-        """The y/N answers come in order, no terminal included, and one more question fails the replay."""
-        prompt = ReplayPrompt([True, None])
-        self.assertIs(prompt.ask("Read disk use inside the VMs? [y/N] "), True)
-        self.assertIsNone(prompt.ask("Read disk use inside the VMs? [y/N] "))
-        with self.assertRaises(ReplayError):
-            prompt.ask("Read disk use inside the VMs? [y/N] ")
+        self.assertEqual(http.unused(), [])

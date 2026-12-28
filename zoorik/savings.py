@@ -22,7 +22,6 @@ class Kind(Enum):
     VM = "vm-"
     DISK = "disk-"
     RESOURCE = "res-"
-    MOUNT = "mount-"
     # A machine or disk type: a name of the cloud's, which the report never hides.
     TYPE = ""
 

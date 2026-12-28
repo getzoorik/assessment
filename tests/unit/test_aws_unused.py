@@ -10,7 +10,6 @@ from zoorik.account.unused import Found
 from zoorik.cloud.aws import METRIC_TOTALS, VPN_FIELDS, AwsCli, AwsScope, CloudWatchSeries
 from zoorik.cloud.cli import Window
 from zoorik.cloud.keys import AWS
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import PriceNotFound
 from zoorik.pricing.unused_prices import AwsMeter
 from zoorik.savings import Item, Kind, Place
@@ -206,7 +205,7 @@ class AwsUnusedTest(CloudTestCase):
     def run_in(self, regions: Tuple[str, ...], calls: Sequence[Call], taken: Tuple[str, ...] = ()) -> Found:
         """Find the unused resources of regions through calls, without the load balancers taken."""
         host, _ = self.host(calls)
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         return AwsUnused(cli, Prices(), AwsScope(ACCOUNT, regions), WINDOW, frozenset(taken)).read(still)
 
     def found(self, calls: Sequence[Call] = (), **records: Sequence[Row]) -> Found:

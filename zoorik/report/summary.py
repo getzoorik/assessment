@@ -1,12 +1,10 @@
-"""What the cost today on page 1 holds: the machines and disks in it, the prices they are at, and the usage read.
+"""What the cost today on page 1 holds: the machines in it, the prices they are at, and the usage read.
 
-The cost today is the priced machines of every assessed cluster plus every priced VM data disk, each counted once.
+The cost today is the priced machines of every assessed cluster, each counted once.
 """
 
 from datetime import datetime
-from typing import List
 
-from zoorik.disks.model import DisksResult
 from zoorik.format import count, usd
 from zoorik.kubernetes.model import KubernetesResult
 
@@ -29,16 +27,11 @@ def of_all(clusters: int, kubernetes: KubernetesResult) -> str:
     return f"{clusters} of {total}" if missed(kubernetes) else count(clusters, "cluster")
 
 
-def disclosure(kubernetes: KubernetesResult, disks: DisksResult, started: datetime, minutes: int) -> str:
+def disclosure(kubernetes: KubernetesResult, started: datetime, minutes: int) -> str:
     """Say what the cost today holds and the list prices it is at, and, when clusters count in it, the usage window."""
-    held: List[str] = []
-    if kubernetes.today > 0:
-        clusters = sum(1 for cluster in kubernetes.clusters if cluster.today > 0)
-        held.append(f"the priced machines of {of_all(clusters, kubernetes)} ({usd(kubernetes.today)})")
-    if disks.today > 0:
-        held.append(f"the priced data disks of {count(len(disks.vms), 'VM')} ({usd(disks.today)})")
-    parts = [f"Cost today: {' and '.join(held)}, each cost counted once."] if held else []
-    parts.append(LIST_PRICES)
-    if kubernetes.today > 0:
-        parts.append(f"Usage: peaks from {window(minutes)}, {started.day} {started:%B %Y %H:%M} UTC.")
-    return " ".join(parts)
+    if kubernetes.today == 0:
+        return LIST_PRICES
+    clusters = sum(1 for cluster in kubernetes.clusters if cluster.today > 0)
+    held = f"the priced machines of {of_all(clusters, kubernetes)} ({usd(kubernetes.today)})"
+    usage = f"Usage: peaks from {window(minutes)}, {started.day} {started:%B %Y %H:%M} UTC."
+    return " ".join((f"Cost today: {held}, each cost counted once.", LIST_PRICES, usage))

@@ -1,4 +1,4 @@
-"""Page 1, and the report's first part: what the products save.
+"""Page 1, and the report's first part: what Zoorik saves.
 
 Page 1 has the headline, under it what the saving is worth with the customer's own discounts, then the cost today, the
 cost after, the saving and its share of the cost it is worked out on. What the customer can save with a few manual
@@ -30,8 +30,8 @@ from zoorik.report.parts import APART, Discount, Parts
 from zoorik.report.pdf import GREEN_INK, MM, MUTED, Span, Spans, Style
 from zoorik.savings import DIRECT, INDIRECT
 
-# The product that makes the saving on clusters, and the one that makes it on disks.
-KUBERNETES_BY, DISKS_BY = "Coral", "Amoeba"
+# The product that makes the saving.
+PRODUCT = "Zoorik"
 # What each way a row is saved means, for the ways the rows have.
 HOW = {
     DIRECT: "Direct: the product makes the change.",
@@ -65,19 +65,13 @@ def page_one(report: Report, parts: Parts, disclosed: str) -> None:
 
 
 def heading(parts: Parts) -> Spans:
-    """Give the headline: what the products save; with no saving of theirs, what the manual steps save, if they do."""
+    """Give the headline: what Zoorik saves; with no saving of its own, what the manual steps save, if they do."""
     if parts.saving > 0:
         saving = a_month(parts.saving, f" ({parts.share}%)")
-        return [f"{products(parts)} you ", saving, "" if parts.discount is None else " at list prices"]
+        return [f"{PRODUCT} saves you ", saving, "" if parts.discount is None else " at list prices"]
     if parts.manual_saving > 0:
         return ["You can save ", a_month(parts.manual_saving), " with a few manual steps"]
     return [NONE_FOUND]
-
-
-def products(parts: Parts) -> str:
-    """Name the products that save something, with their verb, such as A saves, or A and B save."""
-    names = [name for name, rows in ((KUBERNETES_BY, parts.kubernetes), (DISKS_BY, parts.disks)) if rows]
-    return f"{' and '.join(names)} {'save' if len(names) > 1 else 'saves'}"
 
 
 def a_month(dollars: int, more: str = "") -> Span:
@@ -98,27 +92,24 @@ def day(when: date) -> str:
 
 def kpis(parts: Parts) -> List[Kpi]:
     """Give the figures: the cost today, and with a saving the cost after, the saving and its share of that cost."""
-    costs = (("Kubernetes", parts.kubernetes_today), ("disk", parts.disks_today))
-    cost = " and ".join(name for name, today in costs if today > 0)
     if parts.saving == 0:
-        return [Kpi(usd(parts.today), f"{cost} cost a month, today")]
+        return [Kpi(usd(parts.today), "Kubernetes cost a month, today")]
     return [
         Kpi(usd(parts.today), "cost a month,\ntoday"),
         Kpi(usd(parts.after), "cost a month,\nafter"),
         Kpi(less(parts.saving), f"saving a month,\nabout {usd(MONTHS_A_YEAR * parts.saving)} a year", GREEN_INK),
-        Kpi(f"{parts.share}%", f"of today's\n{cost} cost", GREEN_INK),
+        Kpi(f"{parts.share}%", "of today's\nKubernetes cost", GREEN_INK),
     ]
 
 
 def saved_section(report: Report, number: int, parts: Parts) -> None:
-    """Add the table of what the products save, numbered number: a line for each saving, then their total."""
-    by = [(KUBERNETES_BY, row) for row in parts.kubernetes] + [(DISKS_BY, row) for row in parts.disks]
+    """Add the table of what Zoorik saves, numbered number: a line for each saving, then their total."""
     rows: List[Row] = [
-        [Cell(titled(row.row), assumption(row.assumption), True), f"{product}, {row.todo}", saving_cell(row.month)]
-        for product, row in by
+        [Cell(titled(row.row), assumption(row.assumption), True), f"{PRODUCT}, {row.todo}", saving_cell(row.month)]
+        for row in parts.kubernetes
     ]
     table = Table(COLUMNS, ["Saving", "How", "A month"], rows, ["Total", "", saving_cell(parts.saving)])
-    report.add(Section(number, f"What {products(parts)}"), GAP, keep=True)
-    ways = {row.todo for _, row in by}
+    report.add(Section(number, f"What {PRODUCT} saves"), GAP, keep=True)
+    ways = {row.todo for row in parts.kubernetes}
     report.add(text(" ".join(HOW[way] for way in HOW if way in ways), NOTE, 1.5), SECTION_GAP, keep=True)
     report.add(Card.of(table), SECTION_GAP)

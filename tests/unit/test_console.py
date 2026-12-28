@@ -1,4 +1,4 @@
-"""The console: whole lines from any thread, one status line both parts share, and lines held during a question."""
+"""The console: whole lines from any thread, and one status line both parts share."""
 
 import io
 import os
@@ -9,8 +9,6 @@ import unittest
 from typing import List
 
 from zoorik.console import Console, ConsolePart
-
-QUESTION = "Read disk use inside the VMs? [y/N] "
 
 
 def screen(output: str) -> List[str]:
@@ -53,40 +51,21 @@ def write_lines(part: ConsolePart, lines: List[str]) -> None:
 class ConsoleTest(unittest.TestCase):
     """Console and ConsolePart."""
 
-    def test_lines_wait_while_a_question_is_open(self) -> None:
-        """Another part's lines, from another thread, come out after the answer instead of inside the question."""
-        out = io.StringIO()
-        console = Console(out, terminal=False)
-        kubernetes = console.part("Kubernetes")
-        disks = console.part("Disks")
-        with disks.question():
-            out.write(QUESTION)
-            writer = threading.Thread(target=kubernetes.line, args=("Read cluster one.",))
-            writer.start()
-            writer.join()
-            self.assertEqual(out.getvalue(), QUESTION)
-            out.write("y\n")
-        self.assertEqual(out.getvalue(), QUESTION + "y\nRead cluster one.\n")
-
     def test_a_names_control_characters_are_written_as_spaces(self) -> None:
         """A name can't clear the screen, go back over its line or start one: ESC, CR, LF, CSI and DEL are spaces."""
         out = io.StringIO()
         Console(out, terminal=True).line("vm \x1b[2Ja\rb\nc\x9b1md\x7f \u6771\xe9")
         self.assertEqual(out.getvalue(), "vm  [2Ja b c 1md  \u6771\xe9\n")
 
-    def test_a_stop_note_goes_out_at_once_while_a_question_holds_the_lines(self) -> None:
-        """A stop's note reaches the terminal's file descriptor at once, on a line of its own, past the held lines."""
+    def test_a_stop_note_goes_out_at_once_on_a_line_of_its_own(self) -> None:
+        """A stop's note reaches the terminal's file descriptor at once, on a line of its own."""
         with tempfile.TemporaryDirectory() as folder:
             terminal = os.path.join(folder, "terminal")
             with open(terminal, "w+", encoding="utf-8") as out:
                 console = Console(out, terminal=False)
-                kubernetes = console.part("Kubernetes")
-                disks = console.part("Disks")
-                with disks.question():
-                    kubernetes.line("Read cluster one.")
-                    console.note("Stopped. Nothing in your cloud was changed.")
-                    out.seek(0)
-                    self.assertEqual(out.read(), "\nStopped. Nothing in your cloud was changed.\n")
+                console.note("Stopped. Nothing in your cloud was changed.")
+                out.seek(0)
+                self.assertEqual(out.read(), "\nStopped. Nothing in your cloud was changed.\n")
 
     def test_each_line_is_whole_under_eight_threads(self) -> None:
         """Eight threads writing at once through a slow stream never mix their lines."""
@@ -110,14 +89,14 @@ class ConsoleTest(unittest.TestCase):
         out = io.StringIO()
         console = Console(out, terminal=True)
         kubernetes = console.part("Kubernetes")
-        disks = console.part("Disks")
-        disks.progress("VMs")(12, 40)
+        account = console.part("Account")
+        account.progress("VMs")(12, 40)
         kubernetes.progress("clusters")(3, 7)
-        self.assertEqual(screen(out.getvalue()), ["Kubernetes 3/7 clusters · Disks 12/40 VMs"])
+        self.assertEqual(screen(out.getvalue()), ["Kubernetes 3/7 clusters · Account 12/40 VMs"])
         kubernetes.line("Read cluster one.")
-        self.assertEqual(screen(out.getvalue()), ["Read cluster one.", "Kubernetes 3/7 clusters · Disks 12/40 VMs"])
-        disks.progress("VMs")(40, 40)
-        self.assertEqual(screen(out.getvalue()), ["Read cluster one.", "Kubernetes 3/7 clusters · Disks 40/40 VMs"])
+        self.assertEqual(screen(out.getvalue()), ["Read cluster one.", "Kubernetes 3/7 clusters · Account 12/40 VMs"])
+        account.progress("VMs")(40, 40)
+        self.assertEqual(screen(out.getvalue()), ["Read cluster one.", "Kubernetes 3/7 clusters · Account 40/40 VMs"])
         console.clear_status()
         console.line("The report is in zoorik-assessment-20260105-0930.pdf.")
         self.assertEqual(
@@ -128,7 +107,7 @@ class ConsoleTest(unittest.TestCase):
     def test_a_part_shows_the_reads_that_go_on(self) -> None:
         """Those that began first come first. One that ended makes way for the next one of its part, and only then."""
         out = io.StringIO()
-        part = Console(out, terminal=True).part("Disks")
+        part = Console(out, terminal=True).part("Account")
         for noun, done, total, shown in (
             ("disk prices", 3, 7, "3/7 disk prices"),
             ("disk prices", 7, 7, "7/7 disk prices"),
@@ -141,22 +120,7 @@ class ConsoleTest(unittest.TestCase):
         ):
             with self.subTest(shown):
                 part.progress(noun)(done, total)
-                self.assertEqual(screen(out.getvalue()), [f"Disks {shown}"])
-
-    def test_a_question_takes_the_status_line_and_gives_it_back(self) -> None:
-        """The status line makes way for the question, and comes back below the held lines after the answer."""
-        out = io.StringIO()
-        console = Console(out, terminal=True)
-        kubernetes = console.part("Kubernetes")
-        disks = console.part("Disks")
-        kubernetes.progress("clusters")(3, 7)
-        with disks.question():
-            out.write(QUESTION)
-            kubernetes.line("Read cluster one.")
-            kubernetes.progress("clusters")(4, 7)
-            # The terminal shows the answer as it is typed.
-            out.write("y\n")
-        self.assertEqual(screen(out.getvalue()), [QUESTION + "y", "Read cluster one.", "Kubernetes 4/7 clusters"])
+                self.assertEqual(screen(out.getvalue()), [f"Account {shown}"])
 
     def test_no_status_line_off_a_terminal(self) -> None:
         """In a pipe, a file or CI the status line is never drawn, so the output holds only whole lines."""

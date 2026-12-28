@@ -1,4 +1,4 @@
-"""Names: the tree names the parts kubernetes and disks, and the products where it says what they save or do next."""
+"""Names: no file, folder or text of the tree names Coral or Amoeba, and k8s stands only in label keys."""
 
 import os
 import re
@@ -13,12 +13,8 @@ HIDDEN_KEPT = ".github"
 SKIPPED = frozenset({"__pycache__", "build", "dist", "node_modules"})
 # A file with a NUL byte in its first 8,000 bytes is binary, such as the README's banner, as git counts it.
 BINARY_PROBE = 8000
-# The report's first part and its closing page name the products, and the goldens hold the report's text.
-PRODUCTS_ALLOWED = ("zoorik/report/part_one.py", "zoorik/report/closing.py", "tests/replay/goldens/")
 README = "README.md"
-# The README names the products only under this heading, as the report's Next steps does, and in its trademark line.
-NEXT_STEPS = "## Next steps"
-TRADEMARK = "names and logos belong to Zoorik Private Limited"
+# The internal code name and the product that is no longer Zoorik's; the product is Zoorik.
 PRODUCTS = re.compile(r"\b(coral|amoeba)\b", re.IGNORECASE)
 NAMED = re.compile(r"coral|amoeba|k8s", re.IGNORECASE)
 # k8s is allowed only inside the label keys k8s.io and k8s.aws.
@@ -60,18 +56,6 @@ def lines_matching(pattern: "re.Pattern[str]", skip: Tuple[str, ...]) -> List[st
     ]
 
 
-def outside_next_steps(text: str) -> List[int]:
-    """Give the numbers of the lines of a README that name a product outside its Next steps and its trademark line."""
-    found: List[int] = []
-    section = ""
-    for number, line in enumerate(text.splitlines(), 1):
-        if line.startswith("## "):
-            section = line
-        if PRODUCTS.search(line) and section != NEXT_STEPS and TRADEMARK not in line:
-            found.append(number)
-    return found
-
-
 class NamesTest(unittest.TestCase):
     """File names and the full text of every text file of the tree."""
 
@@ -79,14 +63,9 @@ class NamesTest(unittest.TestCase):
         """No file or folder name holds coral, amoeba or k8s."""
         self.assertEqual([path for path in paths() if NAMED.search(path)], [])
 
-    def test_the_products_are_named_only_where_the_reader_is_told_what_they_save_or_what_next(self) -> None:
-        """Code, docs and settings name them only in two of the report's pages, in the goldens and in the README."""
-        self.assertEqual(lines_matching(PRODUCTS, (SELF, README, *PRODUCTS_ALLOWED)), [])
-
-    def test_the_readme_names_the_products_only_in_next_steps_and_its_trademark_line(self) -> None:
-        """The README names the products under its Next steps heading and in its trademark line, nowhere else."""
-        with open(os.path.join(ROOT, README), encoding="utf-8") as readme:
-            self.assertEqual(outside_next_steps(readme.read()), [])
+    def test_no_text_names_coral_or_amoeba(self) -> None:
+        """Code, docs, settings, the goldens and the README name the product as Zoorik alone."""
+        self.assertEqual(lines_matching(PRODUCTS, (SELF,)), [])
 
     def test_k8s_appears_only_in_label_keys(self) -> None:
         """k8s appears only as part of k8s.io and k8s.aws."""
@@ -102,7 +81,7 @@ class DetectorsTest(unittest.TestCase):
         for path in (README, "zoorik/cli.py", SELF, ".github/workflows/ci.yaml", "npm/bin/zoorik.js"):
             self.assertIn(path, found)
 
-    def test_a_product_outside_next_steps_is_found(self) -> None:
-        """A product named under another heading is found; under Next steps and in the trademark line it is not."""
-        text = f"## What it reads\nCoral\n{NEXT_STEPS}\nCoral and Amoeba\n## Contributing\nAmoeba\n{TRADEMARK} Coral"
-        self.assertEqual(outside_next_steps(text), [2, 6])
+    def test_either_name_is_found_as_a_word_in_any_case(self) -> None:
+        """Coral and AMOEBA are found; a longer word that holds one is not."""
+        found = [bool(PRODUCTS.search(text)) for text in ("Coral saves", "AMOEBA", "corals", "coralline")]
+        self.assertEqual(found, [True, True, False, False])

@@ -13,7 +13,6 @@ from tests.replay.recording import Call
 from tests.replay.scenarios import ACCOUNT, EU, Json, aws_call, aws_failure, instance, instances_args
 from tests.unit.clis import CloudTestCase, WatchingRunner
 from zoorik.cloud.aws import AwsCli
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import CommandFailed, NotMeasured
 from zoorik.metrics.aws import AwsUse
 from zoorik.metrics.model import Load, MachineUse, MetricKey, metric_window
@@ -71,7 +70,7 @@ class AwsUseCase(CloudTestCase):
     def use(self, *calls: Call) -> AwsUse:
         """Read the region's instances and volumes on calls."""
         host, self.runner = self.host(calls)
-        return AwsUse(AwsCli(host, StartedCommands()))
+        return AwsUse(AwsCli(host))
 
     def machine(self, *calls: Call, launched: str = BEFORE) -> MachineUse:
         """Give what i-01, an m6i.2xlarge of 32 GiB started at a time, did on calls."""

@@ -1,14 +1,11 @@
 {
  "console": {
-  "Disks": [
-   "1 subscription with no VMs or disks."
-  ],
   "Kubernetes": [
    "Cluster cluster-public (westeurope): 5 nodes, 12 pods"
   ],
   "run": [
    "Zoorik cloud cost assessment <version>. It sends nothing to Zoorik; you send the report yourself.",
-   "Cloud Shell closes a session after 20 minutes without a key press, so press Enter now and then until the report's path appears. If the run asks about disks first, answer it y or N: Enter alone answers N.",
+   "Cloud Shell closes a session after 20 minutes without a key press, so press Enter now and then until the report's path appears.",
    "Azure: Directory One (one.example.test), 1 enabled subscription",
    "",
    "Cost today: $830 a month, at list prices",
@@ -26,12 +23,12 @@
  "reports": {
   "zoorik-assessment-20260105-0930.pdf": {
    "pages": 3,
-   "sha256": "0240fee545896e54c55b78962e9240a6ea15b05791cc65bd27972e0b3617f60b",
+   "sha256": "d62c6a50d960dc945dd6e423954883c1303013ba20a51362fdaefcd2472c5c1d",
    "text": [
     [
      "Cloud cost assessment",
      "Azure · 1 cluster · 5 January 2026",
-     "Coral",
+     "Zoorik",
      "saves",
      "you",
      "$586 a month (71%)",
@@ -110,7 +107,7 @@
      "09:30",
      "UTC.",
      "1",
-     "What Coral saves",
+     "What Zoorik saves",
      "Direct:",
      "the",
      "product",
@@ -151,13 +148,13 @@
      "app",
      "to",
      "it",
-     "Coral,",
+     "Zoorik,",
      "direct",
      "−$332",
      "Cheaper",
      "machine",
      "types",
-     "Coral,",
+     "Zoorik,",
      "direct",
      "−$66",
      "Fewer",
@@ -176,7 +173,7 @@
      "hours",
      "a",
      "day",
-     "Coral,",
+     "Zoorik,",
      "direct",
      "−$144",
      "Spot",
@@ -197,7 +194,7 @@
      "saves",
      "the",
      "most",
-     "Coral,",
+     "Zoorik,",
      "direct",
      "−$44",
      "Total",
@@ -614,7 +611,7 @@
      "minutes:",
      "cal.com/zoorik/talk",
      ".",
-     "Coral",
+     "Zoorik",
      "rebalances",
      "pods",
      "and",

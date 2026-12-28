@@ -18,7 +18,6 @@ from zoorik.account.disk_loads import DiskLoads
 from zoorik.account.free_disks import free_disks
 from zoorik.account.machines import CloudMachines
 from zoorik.account.model import AccountEstate, AccountInventory
-from zoorik.account.reading import lowercase
 from zoorik.account.running import read_fleet
 from zoorik.account.scheduled_machines import scheduled_machines
 from zoorik.account.stopped_machines import stopped_machines
@@ -103,13 +102,10 @@ class AccountAssessment:
         reads = ((cloud.inventory.read, self._console.progress(cloud.reads)) for cloud in self._clouds)
         return AccountRead(side_by_side(*(partial(read, self._window, progress) for read, progress in reads)))
 
-    def count(self, account: AccountRead, taken: AbstractSet[str], pooled_vms: AbstractSet[str]) -> AccountRows:
-        """Give what the customer can save on what was read, but for a commitment.
-
-        The disks in taken are saved on elsewhere, in pools of the VMs in pooled_vms, both by their ids.
-        """
+    def count(self, account: AccountRead) -> AccountRows:
+        """Give what the customer can save on what was read, but for a commitment."""
         (scheduled, machines, all_day), disks = side_by_side(
-            lambda: self._on_machines(account, pooled_vms), lambda: tuple(self._on_disks(account, taken))
+            lambda: self._on_machines(account), lambda: tuple(self._on_disks(account))
         )
         return AccountRows(scheduled, disks, machines, all_day)
 
@@ -119,9 +115,7 @@ class AccountAssessment:
         clouds = {cloud.key: cloud.machines for cloud in self._clouds}
         return lacking(unread, one_year(all_day, clouds, bills, self._console))
 
-    def _on_machines(
-        self, account: AccountRead, pooled_vms: AbstractSet[str]
-    ) -> Tuple[Saving, Tuple[Saving, ...], Tuple[AllDay, ...]]:
+    def _on_machines(self, account: AccountRead) -> Tuple[Saving, Tuple[Saving, ...], Tuple[AllDay, ...]]:
         """Give the VMs' row of nights and weekends, their other rows, and those that run all day."""
         machines = [machine for estate in account.estates for machine in estate.machines]
         clouds = {cloud.key: cloud.machines for cloud in self._clouds}
@@ -131,20 +125,18 @@ class AccountAssessment:
         disks = {cloud.key: cloud.disks for cloud in self._clouds}
         every = [disk for estate in account.estates for disk in estate.disks]
         loads = DiskLoads(disks, every, self._window)
-        cheaper, on_arm, after = CheaperMachines(clouds, loads, pooled_vms, self._console).savings(machines, fleet)
+        cheaper, on_arm, after = CheaperMachines(clouds, loads, self._console).savings(machines, fleet)
         rows = tuple(lacking(unread, row) for row in (stopped, cheaper, on_arm))
         return lacking(unread, scheduled_machines(after)), rows, tuple(always_on(after))
 
-    def _on_disks(self, account: AccountRead, taken: AbstractSet[str]) -> Iterable[Saving]:
+    def _on_disks(self, account: AccountRead) -> Iterable[Saving]:
         """Give what can be saved on the disks."""
-        elsewhere = lowercase(taken)
         disks = [disk for estate in account.estates for disk in estate.disks]
         clouds = {cloud.key: cloud.disks for cloud in self._clouds}
         prices = {key: cloud.prices for key, cloud in clouds.items()}
         unread = [text for estate in account.estates for text in estate.disks_unread]
-        free = [disk for disk in disks if disk.id.lower() not in elsewhere]
-        yield lacking(unread, free_disks(free, prices, self._console.progress("unattached disk prices")))
-        for row in CheaperDisks(clouds, self._window, self._console).savings(disks, elsewhere):
+        yield lacking(unread, free_disks(disks, prices, self._console.progress("unattached disk prices")))
+        for row in CheaperDisks(clouds, self._window, self._console).savings(disks):
             yield lacking(unread, row)
 
 

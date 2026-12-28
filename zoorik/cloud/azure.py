@@ -1,4 +1,4 @@
-"""Azure through az: the account and its bill, AKS, Resource Graph, Azure Monitor, Run Command and the Compute SKUs.
+"""Azure through az: the account and its bill, AKS, Resource Graph, Azure Monitor and the Compute SKUs.
 
 AzureCli is the only class that builds az commands. Each answer is parsed into the dataclasses below, with a field
 Optional only where Azure documents that it may leave it out or send null.
@@ -46,11 +46,6 @@ AZURE_REASONS = (
     Reason(
         r"too ?many ?requests|throttl|rate exceeded|\b429\b", Throttled, "Azure is throttling requests; try again later"
     ),
-    Reason(
-        r"runcommand/action",
-        AccessDenied,
-        "no permission to use Run Command (Microsoft.Compute/virtualMachines/runCommand/action)",
-    ),
     NOT_REGISTERED,
     Reason(
         r"failed to connect to msi|msi token audience",
@@ -62,15 +57,6 @@ AZURE_REASONS = (
     Reason(r"az login", NotSignedIn, "Azure sign-in has expired; run az login"),
     Reason(r"costdisabled", AccessDenied, "view charges is off"),
     Reason(r"authorizationfailed|forbidden", AccessDenied, "access denied"),
-    Reason(r"execution is in progress", CommandFailed, "another Run Command is already running on this VM"),
-    Reason(r"vmagentstatuscommunicationerror", CommandFailed, "the VM agent is not reporting"),
-    Reason(r"vm agent", CommandFailed, "the VM agent is not ready"),
-    Reason(r"deallocat", CommandFailed, "the VM is not running"),
-    Reason(
-        r"vmextensionprovisioning|vmextensionhandler",
-        CommandFailed,
-        "Azure could not start its Run Command extension on the VM",
-    ),
     Reason(r"subscriptionnotfound", CommandFailed, "subscription not found"),
     Reason(r"resourcenotfound", CommandFailed, "not found"),
     Reason(r"timed out", CommandTimedOut, "no answer in time"),
@@ -85,9 +71,8 @@ AZURE = Tool(
     cmd_script=True,
 )
 
-# az aks list answers slowly in subscriptions with many clusters; Run Command and the Compute SKUs take minutes.
+# az aks list answers slowly in subscriptions with many clusters; the Compute SKUs take minutes.
 CLUSTERS_TIMEOUT = 180.0
-RUN_COMMAND_TIMEOUT = 300.0
 SKUS_TIMEOUT = 300.0
 COMMAND_START_TIMEOUT = 180.0
 # How often the result of a command invoke is read while the command runs.
@@ -130,9 +115,6 @@ COST_FIGURES = ("CostUSD", "UsageQuantity")
 COST_GROUPS = ("PricingModel", "ResourceGuid")
 # The lines of a bill that are read: what machines and disks use.
 COST_LINES = {"MeterCategory": ("Virtual Machines", "Storage"), "ChargeType": ("Usage",)}
-# Run Command's answer marks where the script's output starts and where its errors start.
-STDOUT_MARK = "[stdout]"
-STDERR_MARK = "[stderr]"
 # The provider id of a cluster's node opens with its VM's subscription.
 NODE_SUBSCRIPTION = re.compile(r"azure:///subscriptions/([^/]+)/", re.IGNORECASE)
 # Azure's burstable sizes are the B-series, whose families all start so.
@@ -922,7 +904,7 @@ class AzureCli:
     cloud = "Azure"
 
     def __init__(self, host: Host, started: StartedCommands) -> None:
-        """Run az on host; keep each command invoke and Run Command start in started."""
+        """Run az on host; keep each command invoke start in started."""
         self._cli = CloudCli(AZURE, host)
         self._clock = host.clock
         self._temp_root = host.temp_root
@@ -1123,16 +1105,6 @@ class AzureCli:
             charged=properties.record("instanceView").record("utilizationInfo").integer("currentCapacity"),
             vms=len(properties.any_records("virtualMachinesAssociated")),
         )
-
-    def run_shell_script(self, vm: str, script: str) -> str:
-        """Run script in the VM, named by its resource id, through Run Command, and give what it printed."""
-        self._started.run_command(vm)
-        argv = ["az", "vm", "run-command", "invoke", "--ids", vm, "--command-id", "RunShellScript", "--scripts", script]
-        answer = Record(self._cli.read(argv, RUN_COMMAND_TIMEOUT), "az vm run-command invoke")
-        message = "".join(status.optional_text("message") or "" for status in answer.any_records("value"))
-        if STDOUT_MARK not in message:
-            raise UnexpectedResponse("unexpected answer: az vm run-command invoke gave no [stdout] part")
-        return message.split(STDOUT_MARK, 1)[1].split(STDERR_MARK, 1)[0]
 
     def metric_batch(self, batch: MetricBatch, window: Window) -> Dict[str, ResourceMetrics]:
         """Read metrics of several resources over the window, and give each one's by its id in lowercase.

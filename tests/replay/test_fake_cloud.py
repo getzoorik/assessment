@@ -17,7 +17,7 @@ from tests.replay.fake_cloud import (
     exit_at_once,
 )
 from tests.replay.recording import Call
-from tests.replay.replay import ReplayError, ReplayHttp, ReplayPrompt
+from tests.replay.replay import ReplayError, ReplayHttp
 from tests.replay.scenarios import FACTS, NO_CLI, Scenario
 from zoorik.errors import ToolNotInstalled
 from zoorik.system.process import Completed
@@ -52,18 +52,16 @@ class CapturingConsoleTest(unittest.TestCase):
     """CapturingConsole."""
 
     def test_each_part_keeps_its_own_lines(self) -> None:
-        """Lines are kept by part, the run's own under run, and held lines join their part after the question."""
+        """Lines are kept by part, the run's own under run."""
         console = CapturingConsole()
         kubernetes = console.part("Kubernetes")
-        disks = console.part("Disks")
+        account = console.part("Account")
         console.line("Zoorik cloud cost assessment.")
-        with disks.question():
-            kubernetes.line("Read cluster one.")
-            self.assertEqual(console.lines, {"run": ["Zoorik cloud cost assessment."]})
-        disks.line("Read 3 VMs.")
+        kubernetes.line("Read cluster one.")
+        account.line("Read 3 VMs.")
         self.assertEqual(
             console.lines,
-            {"run": ["Zoorik cloud cost assessment."], "Kubernetes": ["Read cluster one."], "Disks": ["Read 3 VMs."]},
+            {"run": ["Zoorik cloud cost assessment."], "Kubernetes": ["Read cluster one."], "Account": ["Read 3 VMs."]},
         )
 
 
@@ -94,7 +92,7 @@ class FakeRunTest(unittest.TestCase):
     def test_the_runtime_carries_the_facts_and_the_fakes(self) -> None:
         """The Runtime takes the facts, the temporary folder, the fake exit and the stop switch."""
         run = FakeRun(FACTS, "/temp/run")
-        runtime = run.runtime(FakeCloud(NO_CLI, run.temp_root, run.clock), ReplayHttp([]), ReplayPrompt([]))
+        runtime = run.runtime(FakeCloud(NO_CLI, run.temp_root, run.clock), ReplayHttp([]))
         self.assertEqual((runtime.salt, runtime.windows, runtime.env), (FACTS.salt, FACTS.windows, FACTS.env))
         self.assertEqual(runtime.temp_root, "/temp/run")
         self.assertIs(runtime.clock, run.clock)
@@ -115,7 +113,7 @@ class FakeRunTest(unittest.TestCase):
     def test_an_installed_program_answers_from_the_scenario(self) -> None:
         """An installed program answers from the scenario's calls, and a call it lacks fails the replay."""
         call = Call(json.dumps(ACCOUNT), ACCOUNT, Completed(0, '{"tenantId": "t-1"}', ""), {}, 1.0)
-        scenario = Scenario("signed-in", FACTS, frozenset({"az"}), [call], [], [])
+        scenario = Scenario("signed-in", FACTS, frozenset({"az"}), [call], [])
         cloud = FakeCloud(scenario, "/temp/run", VirtualClock(FACTS.started))
         self.assertEqual(cloud.run(ACCOUNT, 30, {}), Completed(0, '{"tenantId": "t-1"}', ""))
         with self.assertRaises(ReplayError):

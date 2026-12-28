@@ -1,8 +1,5 @@
 {
  "console": {
-  "Disks": [
-   "1 subscription with no VMs or disks."
-  ],
   "Kubernetes": [
    "Cluster cluster-private (westeurope): not assessed, command invoke is turned off for this cluster"
   ],

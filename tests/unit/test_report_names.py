@@ -14,12 +14,11 @@ class NamesTest(unittest.TestCase):
     """Names."""
 
     def test_without_anonymize_every_name_is_as_it_is(self) -> None:
-        """Clusters, subscriptions by name, accounts by id and mount points all show as they are."""
+        """Clusters, subscriptions by name and accounts by id all show as they are."""
         names = Names("0123456789abcdef", anonymize=False)
         self.assertEqual(names.name(Kind.CLUSTER, "cluster-one"), "cluster-one")
         self.assertEqual(names.account(AZURE, "sub-id", SUBSCRIPTIONS), "subscription-one")
         self.assertEqual(names.account(AWS, "123456789012", SUBSCRIPTIONS), "123456789012")
-        self.assertEqual(names.mounts("/data is 90% full"), "/data is 90% full")
 
     def test_a_hash_is_the_kind_and_eight_hex_digits_the_same_all_through_a_run(self) -> None:
         """A name hashes the same way every time in one run, and another way with another run's salt."""
@@ -50,14 +49,6 @@ class NamesTest(unittest.TestCase):
         shown, hidden = (Names("0123456789abcdef", anonymize=anonymize) for anonymize in (False, True))
         self.assertEqual(shown.account(AZURE, "SUB-ID", SUBSCRIPTIONS), "SUB-ID")
         self.assertEqual(hidden.account(AZURE, "SUB-ID", SUBSCRIPTIONS), hidden.name(Kind.SUBSCRIPTION, "SUB-ID"))
-
-    def test_only_the_mount_points_of_a_reason_are_hashed(self) -> None:
-        """Mount points become hashes; a machine type and a fraction stay as they are."""
-        names = Names("0123456789abcdef", anonymize=True)
-        hidden = names.mounts("/data and /var/lib/app are 90% full; m4.xlarge has 1/2 of its slots free")
-        mount = r"mount-[0-9a-f]{8}"
-        self.assertRegex(hidden, rf"^{mount} and {mount} are 90% full; m4\.xlarge has 1/2 of its slots free$")
-        self.assertEqual(names.mounts("/data is full"), f"{names.name(Kind.MOUNT, '/data')} is full")
 
 
 def item(kind: Kind, name: str, place: Place = PLACE) -> Item:

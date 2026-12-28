@@ -12,7 +12,6 @@ from zoorik.console import Console
 from zoorik.system.clock import SystemClock
 from zoorik.system.env import EnvFacts
 from zoorik.system.process import SubprocessRunner
-from zoorik.system.prompt import TerminalPrompt
 from zoorik.system.runtime import install_stop, make_temp_root, real_runtime, stop_signals
 
 
@@ -55,7 +54,6 @@ class RuntimeTest(unittest.TestCase):
         self.assertIsInstance(runtime.runner, SubprocessRunner)
         self.assertIsInstance(runtime.http, NoHttp)
         self.assertIsInstance(runtime.clock, SystemClock)
-        self.assertIsInstance(runtime.prompt, TerminalPrompt)
         self.assertIsInstance(runtime.console, Console)
         self.assertEqual(runtime.env, EnvFacts.read(os.environ))
         self.assertRegex(runtime.salt, "^[0-9a-f]{16}$")

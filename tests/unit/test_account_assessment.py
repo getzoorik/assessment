@@ -3,7 +3,7 @@
 import io
 import threading
 from dataclasses import replace
-from typing import AbstractSet, List, Sequence, Set, cast
+from typing import List, Sequence, Set, cast
 
 from tests.replay.bills import DAYS
 from tests.replay.disks import instance_type, skus, vm_size
@@ -107,18 +107,13 @@ class AccountAssessmentTest(CloudTestCase):
     def assessed(
         self,
         clouds: Sequence[AccountCloud],
-        taken: AbstractSet[str] = frozenset(),
-        pooled_vms: AbstractSet[str] = frozenset(),
         all_day: Sequence[AllDay] = (),
         bills: Bills = NO_BILLS,
     ) -> List[Saving]:
-        """Count the accounts of clouds, without the disks in taken, which are on the VMs in pooled_vms.
-
-        The rows are those of the disks, those of the VMs, the schedule and the commitment.
-        """
+        """Count the accounts of clouds: the rows of the disks, those of the VMs, the schedule and the commitment."""
         part = AccountAssessment(clouds, WINDOW, CapturingConsole().part("Account"))
         read = part.read()
-        rows = part.count(read, taken, pooled_vms)
+        rows = part.count(read)
         committed = part.commitment(read, [*all_day, *rows.all_day], bills)
         return [*rows.disks, *rows.machines, rows.scheduled, committed]
 
@@ -142,20 +137,6 @@ class AccountAssessmentTest(CloudTestCase):
         self.assertEqual(sum(item.dollars for item in row.items), 19.43)
         unsure = "1 attached disk not counted: could not tell what a cluster or another service manages"
         self.assertEqual(row.unread, ("one not read", unsure))
-
-    def test_a_disk_that_is_saved_on_elsewhere_is_in_no_row(self) -> None:
-        """The disk part's pool takes it, so its whole cost is in that saving, however its id is written."""
-        azure = estate(disk("A", P10, EASTUS, has=TO_V2), free("b", P10, EASTUS))
-        rows = self.assessed([azure_cloud(azure)], taken={"/disks/a", "/DISKS/b"})
-        self.assertEqual({row.items for row in rows}, {()})
-
-    def test_a_disk_in_a_pool_still_asks_for_what_it_needs_of_its_vm(self) -> None:
-        """3,000 x 1.3 = 3,900 IOPS of it and 3,900 of one that is cached are over the VM's 6,400; 1,300 are not."""
-        for iops, count in ((3000, 0), (1000, 1)):
-            azure = estate(disk("a", P10, EASTUS, has=TO_V2, cached=True), disk("B", P10, EASTUS))
-            uses = Uses({"a": busy(EASTUS, 3000, 10), "B": busy(EASTUS, iops, 10)})
-            row = self.assessed([azure_cloud(azure, uses)], taken={"/DISKS/b"})[1]
-            self.assertEqual(len(row.items), count)
 
     def test_the_rows_in_their_order(self) -> None:
         """Those of the disks, then those of the VMs; each says first what couldn't be read of its own."""
@@ -202,11 +183,8 @@ class AccountAssessmentTest(CloudTestCase):
         row = self.assessed([cloud], all_day=all_day, bills=covered)[7]
         self.assertEqual([item.dollars for item in row.items], [105.12])
 
-    def test_the_disks_of_a_vm_are_known_whether_or_not_they_are_saved_on_elsewhere(self) -> None:
-        """One came to it in the window, so what its disks did isn't known; 10,000 IOPS are what both types give.
-
-        In a pool the VM keeps its 8 places for disks, which only its own type of these has.
-        """
+    def test_a_vm_whose_disk_came_in_the_window_keeps_its_disks_speed(self) -> None:
+        """One came to it in the window, so what its disks did isn't known; 10,000 IOPS are what both types give."""
         uses = VmUses({"one": use(28.0, 22.5)}, {"one-os": {"10:00": Load(1900, 60e6, 0, 0)}})
         held = estate(machines=(machine("one", "large", slots=1),))
         self.assertEqual(len(self.assessed([azure_cloud(held, uses)])[4].items), 1)
@@ -214,17 +192,7 @@ class AccountAssessmentTest(CloudTestCase):
         small = replace(SMALL, gives=SMALL.gives._replace(iops=9_999))
         cloud = azure_cloud(estate(new, machines=held.machines), uses)
         cloud = replace(cloud, machines=replace(cloud.machines, types=Types(LARGE, small)))
-        self.assertEqual(self.assessed([cloud], taken={"/disks/one-os"})[4].items, ())
-
-    def test_a_vm_whose_disks_are_in_a_pool_keeps_what_they_need(self) -> None:
-        """Its 8 places for disks: the smaller type has 4."""
-        uses = VmUses({"one": use(28.0, 22.5)})
-        small = replace(SMALL, gives=SMALL.gives._replace(slots=4))
-        cloud = azure_cloud(estate(machines=(machine("one", "large", slots=1),)), uses)
-        cloud = replace(cloud, machines=replace(cloud.machines, types=Types(LARGE, small)))
-        for pooled, items in ((frozenset(), 1), (frozenset(("/vms/one",)), 0)):
-            with self.subTest(pooled):
-                self.assertEqual(len(self.assessed([cloud], pooled_vms=pooled)[4].items), items)
+        self.assertEqual(self.assessed([cloud])[4].items, ())
 
     def test_the_metrics_are_those_of_the_runs_window(self) -> None:
         """Every one that is read."""
@@ -304,7 +272,7 @@ class AccountAssessmentTest(CloudTestCase):
             aws_account_tests.data("vol-data-01", aws_account_tests.on(), State="in-use", VolumeType="gp2", Iops=1500),
         ]
         host, _ = self.host(aws_account_tests.Account([aws_account_tests.vm()], rows).calls)
-        cli = AwsCli(host, StartedCommands())
+        cli = AwsCli(host)
         uses = Uses({"vol-data-01": busy(VIRGINIA, 100, 10)})
         cloud = aws_account(cli, AwsScope(ACCOUNT, (EU,)), EbsPrices(), VM_PRICES, uses)
         free_row, cheaper_row = self.assessed([cloud])[:2]
@@ -351,7 +319,7 @@ class AccountAssessmentTest(CloudTestCase):
         hours = {"10:00": Load(950, 30e6, 0, 0)}
         uses = VmUses({"i-01": use(28.0, 22.5)}, {"vol-root-01": hours, "vol-data-01": hours})
         prices = Prices({"m5.2xlarge": 0.384, "m5.xlarge": 0.192})
-        cloud = aws_account(AwsCli(host, StartedCommands()), AwsScope(ACCOUNT, (EU,)), EbsPrices(), prices, uses)
+        cloud = aws_account(AwsCli(host), AwsScope(ACCOUNT, (EU,)), EbsPrices(), prices, uses)
         row = self.assessed([cloud])[4]
         expected = [("i-01", "m5.2xlarge to m5.xlarge", 140.16)]
         self.assertEqual([(item.name, item.change, item.dollars) for item in row.items], expected)

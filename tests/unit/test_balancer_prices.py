@@ -6,7 +6,6 @@ from typing import List, Sequence, Tuple
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, aws
 from zoorik.cloud.aws import AwsCli
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import PriceNotFound
 from zoorik.pricing.balancer_prices import APP_BALANCERS, BalancerPrices, BalancerRate
 from zoorik.pricing.price_list import BALANCER_HOURS, ELB_PRICES, PriceList
@@ -47,7 +46,7 @@ class BalancerPricesTest(CloudTestCase):
     def rate(self, *usage: Tuple[str, str, str]) -> BalancerRate:
         """Read the region's rate from a price list."""
         host, _ = self.host([price_call(REGION, usage)])
-        return BalancerPrices(PriceList(AwsCli(host, StartedCommands()))).rate(REGION)
+        return BalancerPrices(PriceList(AwsCli(host))).rate(REGION)
 
     def test_an_hour_and_a_capacity_unit(self) -> None:
         """A trust store, a load balancer on the customer's own hardware and reserved units are other charges."""
@@ -74,7 +73,7 @@ class BalancerPricesTest(CloudTestCase):
     def test_a_region_is_read_once(self) -> None:
         """Its price list is asked for once, though what an unused load balancer costs comes from it too."""
         host, runner = self.host([price_call(REGION, USAGE)])
-        listed = PriceList(AwsCli(host, StartedCommands()))
+        listed = PriceList(AwsCli(host))
         unused = AwsUnusedPrices(listed).hourly(REGION, AwsMeter(ELB_PRICES, APP_BALANCERS, BALANCER_HOURS))
         self.assertEqual((BalancerPrices(listed).rate(REGION).hour, unused), (0.0252, 0.0252))
         self.assertEqual(len(runner.runs), 1)

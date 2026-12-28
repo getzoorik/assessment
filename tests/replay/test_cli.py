@@ -17,17 +17,17 @@ from tests.replay.estates import (
     FIRST_NAME,
     GOLDEN,
     Estate,
-    disks_only,
     invoked_cluster,
     no_machines,
     nothing_found,
     signed_out,
+    vm_only,
     whole_estate,
 )
-from tests.replay.fake_cloud import CapturingConsole, FakeCloud, FakeRun, Stopped
+from tests.replay.fake_cloud import FakeCloud, FakeRun, Stopped
 from tests.replay.kubernetes import CLUSTER_FEES
 from tests.replay.recording import Failure, Fetch
-from tests.replay.replay import ReplayHttp, ReplayPrompt
+from tests.replay.replay import ReplayHttp
 from tests.replay.scenarios import ACCOUNT, SUB
 from tests.unit.account import disk, spec
 from tests.unit.fleet import cluster_result
@@ -39,7 +39,6 @@ from zoorik.account.model import AccountEstate
 from zoorik.account.unused import ROW, Found
 from zoorik.cli import (
     ASSESS,
-    KUBERNETES,
     NO_CLI,
     NOTHING,
     START,
@@ -54,12 +53,10 @@ from zoorik.cli import (
 )
 from zoorik.cloud.keys import AZURE
 from zoorik.console import RUN
-from zoorik.disks.model import DisksResult, Vm, VmResult
 from zoorik.kubernetes.model import ClusterId, KubernetesResult, NotAssessed
 from zoorik.report.parts import merged
 from zoorik.savings import Place
 from zoorik.system.process import Completed
-from zoorik.system.prompt import Prompt
 from zoorik.system.runtime import Runtime
 
 # The report folder as a golden writes it, with / after it on every system.
@@ -69,7 +66,6 @@ VERSION = "<version>"
 # How long a test waits for a thread of the run; a run on made-up answers takes well under a second.
 TIMEOUT = 30.0
 BY_NAME = {estate.name: estate for estate in GOLDEN}
-VM_IDS = ("/subscriptions/sub-one/VMs/One", "/subscriptions/sub-one/VMs/two")
 
 
 class Harness:
@@ -89,20 +85,18 @@ class Harness:
         self.fake = FakeRun(estate.scenario.facts, self.temp_root)
         self.cloud = FakeCloud(estate.scenario, self.temp_root, self.fake.clock)
         self.http = ReplayHttp(estate.scenario.fetches)
-        self.answers = ReplayPrompt(estate.scenario.answers)
-        self.prompt: Prompt = self.answers
 
     def runtime(self) -> Runtime:
         """Build the run's Runtime from the fakes as they are now."""
-        return self.fake.runtime(self.cloud, self.http, self.prompt)
+        return self.fake.runtime(self.cloud, self.http)
 
     def run(self) -> int:
         """Run zoorik assess with the estate's options, its report going to the report folder."""
         return run(["assess", "--out", self.out, *self.estate.options], self.runtime())
 
     def unused(self) -> List[str]:
-        """Name each call, fetch and answer of the estate the run never took."""
-        return [*self.cloud.unused(), *self.http.unused(), *self.answers.unused()]
+        """Name each call and fetch of the estate the run never took."""
+        return [*self.cloud.unused(), *self.http.unused()]
 
     def reports(self) -> Dict[str, bytes]:
         """Give each file the run wrote in the report folder, by name."""
@@ -222,61 +216,6 @@ class BrokenCloud(FakeCloud):
     def run(self, argv: Sequence[str], timeout: float, overrides: Mapping[str, str]) -> Completed:
         """Fail at once."""
         raise ValueError("a defect")
-
-
-class HeldPrompt:
-    """A prompt that holds its question open at the gate, where the run's thread ends."""
-
-    def __init__(self, gate: Gate) -> None:
-        """Hold each question at gate."""
-        self._gate = gate
-
-    def ask(self, question: str) -> Optional[bool]:
-        """Hold the question open until the gate opens; the thread ends there."""
-        self._gate.end()
-
-
-class WatchedConsole(CapturingConsole):
-    """A captured console that tells a test once a part has tried to write a line, whether it came out or was held."""
-
-    def __init__(self) -> None:
-        """Know of no part's line yet."""
-        super().__init__()
-        self._tried: Set[str] = set()
-        self._changed = threading.Condition()
-
-    def _line(self, part: str, text: str) -> None:
-        """Write or hold the line, then tell whoever waits for the part."""
-        super()._line(part, text)
-        with self._changed:
-            self._tried.add(part)
-            self._changed.notify_all()
-
-    def wait_for_line(self, part: str) -> None:
-        """Wait until part has tried to write a line."""
-        with self._changed:
-            if not self._changed.wait_for(lambda: part in self._tried, TIMEOUT):
-                raise AssertionError(f"{part} wrote no line")
-
-
-class OpeningPrompt:
-    """Answers as the estate says; at the first question, opens the gate and waits for a Kubernetes line."""
-
-    def __init__(self, answers: Prompt, gate: Gate, console: WatchedConsole) -> None:
-        """Answer from answers; open gate at the first question and watch console."""
-        self._answers = answers
-        self._gate = gate
-        self._console = console
-        # The Kubernetes lines out while the first question was open; None until it was asked.
-        self.out_during_question: Optional[List[str]] = None
-
-    def ask(self, question: str) -> Optional[bool]:
-        """At the first question, let the Kubernetes part go on and wait for its line; then answer."""
-        if self.out_during_question is None:
-            self._gate.opened.set()
-            self._console.wait_for_line(KUBERNETES)
-            self.out_during_question = list(self._console.lines.get(KUBERNETES, []))
-        return self._answers.ask(question)
 
 
 class Background:
@@ -405,29 +344,29 @@ class FiguresTest(unittest.TestCase):
     """The lines that end a run with a report."""
 
     def test_the_manual_steps_stand_apart_from_the_saving(self) -> None:
-        """$100 of clusters of which the products save $25: 25%. Manual steps save $40 more; without them, no line.
+        """$100 of clusters of which Zoorik saves $25: 25%. Manual steps save $40 more; without them, no line.
 
         With the customer's discounts the $25 are worth 20.
         """
         cost = ["Cost today: $100 a month, at list prices", "Saving: $25 a month (25%)"]
         apart = "With a few manual steps: $40 a month, not added to the saving"
-        self.assertEqual(figures(parts_of((100, 0), [saving("spot", 25)])), cost)
-        both = parts_of((100, 0), [saving("spot", 25)], manual=[saving("Cluster fees", 40)])
+        self.assertEqual(figures(parts_of(100, [saving("spot", 25)])), cost)
+        both = parts_of(100, [saving("spot", 25)], manual=[saving("Cluster fees", 40)])
         self.assertEqual(figures(both), [*cost, apart])
-        cheaper = parts_of((100, 0), [saving("spot", 25)], discounted=20, manual=[saving("Cluster fees", 40)])
+        cheaper = parts_of(100, [saving("spot", 25)], discounted=20, manual=[saving("Cluster fees", 40)])
         self.assertEqual(figures(cheaper), [*cost, "With your current discounts: $20 a month", apart])
 
     def test_with_no_cost_today_the_manual_steps_are_all_there_is(self) -> None:
         """Nothing to add them to, and no cost to give."""
-        alone = parts_of((0, 0), manual=[saving("Cluster fees", 40)])
+        alone = parts_of(0, manual=[saving("Cluster fees", 40)])
         self.assertEqual(figures(alone), ["With a few manual steps: $40 a month"])
 
 
 class WholeEstateTest(unittest.TestCase):
     """Page 1 of the whole estate, against the figures its estate works out by hand."""
 
-    def test_page_one_adds_both_parts(self) -> None:
-        """$5,804 of machines and $250 of disks are $6,054 today and $3,491 after: a saving of $2,563, 42%, in 9 rows.
+    def test_page_one_adds_the_clusters_rows(self) -> None:
+        """$5,804 of machines today and $3,458 after: a saving of $2,346, 40% (40.4), in 8 rows.
 
         Page 1's figures, in the order it draws them: the headline's saving and share, the four figures with the
         saving a year, what the cost today holds, the rows and their total. The 20% is of what spot's row rests on.
@@ -435,10 +374,10 @@ class WholeEstateTest(unittest.TestCase):
         first = finished(whole_estate()).pages[0]
         figure = re.compile(r"\(?\u2212?\$[\d,]+\)?,?|\(?\d+%\)?")
         figures = [line for line in first if figure.fullmatch(line)]
-        headline = "$2,563\u00a0a\u00a0month\u00a0(42%)"
+        headline = "$2,346\u00a0a\u00a0month\u00a0(40%)"
         self.assertIn(headline, first)
-        expected = ["$6,054", "$3,491", "\u2212$2,563", "$30,756", "42%", "($5,804)", "($250),"]
-        rows = ["1,205", "351", "288", "22", "144", "72", "1", "20%", "263", "217", "2,563"]
+        expected = ["$5,804", "$3,458", "\u2212$2,346", "$28,152", "40%", "($5,804),"]
+        rows = ["1,205", "351", "288", "22", "144", "72", "1", "20%", "263", "2,346"]
         shown = [row if row.endswith("%") else f"\u2212${row}" for row in rows]
         self.assertEqual(figures[: len(expected) + len(shown)], [*expected, *shown])
 
@@ -447,49 +386,46 @@ class WholeEstateTest(unittest.TestCase):
 
         Of clusters: broken pods and jobs 421, an autoscaler 216, a Windows machine 312, a GPU one 619, ARM 58, nights
         and weekends 745 and a commitment 270, both with VMs, cluster fees 73, support 365, load balancers 18, a Fargate
-        pod 12 and machines that never joined 219. Of the rest, disks attached to nothing 30, cheaper disks 24 and 9,
-        the stopped VM 146, a cheaper type 146, ARM 29 and what nothing uses 59: $3,771 in all.
+        pod 12 and machines that never joined 219. Of the rest, disks attached to nothing 30, cheaper disks 34 and 9,
+        the stopped VM 146, a cheaper type 146, ARM 29 and what nothing uses 59: $3,781 in all.
         """
         pages = finished(whole_estate()).pages
         table = [*pages[1], *pages[2][: pages[2].index("Kubernetes")]]
         figures = [line.lstrip("\u2212$") for line in table if re.fullmatch(r"\u2212\$[\d,]+", line)]
         clusters = ["421", "216", "312", "619", "58", "745", "270", "73", "365", "18", "12", "219"]
-        self.assertEqual(figures, [*clusters, "30", "24", "9", "146", "146", "29", "59", "3,771"])
+        self.assertEqual(figures, [*clusters, "30", "34", "9", "146", "146", "29", "59", "3,781"])
 
 
 class DiscountsTest(unittest.TestCase):
     """What the whole estate's saving is worth with the discounts its bills have."""
 
     def test_each_rows_dollars_are_worth_what_their_bill_pays(self) -> None:
-        """$2,015 of $2,563.
+        """$1,816 of $2,346.
 
-        Azure's bill pays 540 and 108 for 1,800 and 360 hours at 0.40, 648 of 864, so 0.75 of a machine's price, and 180
-        of 200 for disks. AWS's pays 259.20 of 288 for machines, and all of 100 for disks. 1,970 x 0.75 is 1,477.50, the
-        EKS machines' 375 x 0.9 is 337.50, their gp3 disks' 1 is 1, and the pools' 176 x 0.9 and 41 are 158.40 and 41:
-        2,015.40.
+        Azure's bill pays 540 and 108 for 1,800 and 360 hours at 0.40, 648 of 864, so 0.75 of a machine's price. AWS's
+        pays 259.20 of 288 for machines, and all of 100 for disks. 1,970 x 0.75 is 1,477.50, the EKS machines' 375 x 0.9
+        is 337.50 and their gp3 disks' 1 is 1: 1,816.
         """
         run_of = finished(whole_estate())
-        self.assertIn("With your current discounts: $2,015 a month", run_of.lines[RUN])
+        self.assertIn("With your current discounts: $1,816 a month", run_of.lines[RUN])
         paid = "At the prices you paid from 27 Dec 2025 to 2 Jan 2026."
-        line = f"With your current discounts: $2,015 a month . {paid} Assumption: the discount stays the same on what"
+        line = f"With your current discounts: $1,816 a month . {paid} Assumption: the discount stays the same on what"
         self.assertIn(line, " ".join(run_of.pages[0]).replace("\u00a0", " "))
 
     def test_a_bill_that_says_nothing_is_named(self) -> None:
-        """The saving counts with no discount, and so does the commitment."""
+        """The commitment counts with no discount, and the report says why."""
         why = "Billing of 1 subscription shows nothing with a list price: it counts with no discount"
-        text = " ".join(report_text(disks_only()).split())
-        self.assertIn(f"A 1-year commitment; Your current discounts {why}", text)
+        text = " ".join(report_text(vm_only()).split())
+        self.assertIn(f"A 1-year commitment {why}", text)
 
 
 class BilledTest(unittest.TestCase):
     """Where the machines and the disks are that the bills are read for."""
 
     def test_every_cluster_vm_and_disk_is_on_a_bill(self) -> None:
-        """A cluster that wasn't read, a VM of the disk part and the account's VMs and disks, each in a region apart."""
+        """A cluster that wasn't read, and the account's VMs and disks, each in a region apart."""
         left_out = NotAssessed(AZURE, SUB, "region-cluster", "cluster-one", "stopped")
         clusters = KubernetesResult((), (left_out,), (), {})
-        vm = Vm("/vm", "vm", AZURE, SUB, "region-vm", None, False, "size", "Linux", "", (), None, None, None, "")
-        pools = DisksResult((VmResult(vm, (), (), None, None, "", None),), (), (), {}, {})
         estate = AccountEstate(
             disks=(disk("disk", spec("P10", 128), Place(AZURE, SUB, "region-disk")),),
             machines=(machine("other", place=Place(AZURE, SUB, "region-machine")),),
@@ -497,9 +433,9 @@ class BilledTest(unittest.TestCase):
             machines_unread=(),
         )
         account = AccountRead((estate,))
-        machines, disks = billed(clusters, pools, account)
-        self.assertEqual([each.region for each in machines], ["region-cluster", "region-vm", "region-machine"])
-        self.assertEqual([each.region for each in disks], ["region-cluster", "region-vm", "region-disk"])
+        machines, disks = billed(clusters, account)
+        self.assertEqual([each.region for each in machines], ["region-cluster", "region-machine"])
+        self.assertEqual([each.region for each in disks], ["region-cluster", "region-disk"])
         self.assertEqual({(each.cloud, each.account) for each in (*machines, *disks)}, {(AZURE, SUB)})
 
 
@@ -510,11 +446,10 @@ class ClusterMachinesTest(unittest.TestCase):
         """A provider id ends with the whole id of its instance, or is a VM's, in any case."""
         nodes = ("aws:///eu-west-1a/i-01", "azure:///subscriptions/sub-one/vms/one", "aws:///eu-west-1a/fargate-ip-10")
         clusters = KubernetesResult((), (), (), {}, nodes=nodes)
-        estate = AccountEstate((), tuple(replace(machine(), id=each) for each in ("i-01", "01", "i-02")), (), ())
-        vms = [Vm(each, "", AZURE, SUB, "", None, False, "", "", "", (), None, None, None, "") for each in VM_IDS]
-        pools = DisksResult(tuple(VmResult(vm, (), (), None, None, "", None) for vm in vms), (), (), {}, {})
+        ids = ("i-01", "01", "i-02", "/subscriptions/sub-one/VMs/One", "/subscriptions/sub-one/VMs/two")
+        estate = AccountEstate((), tuple(replace(machine(), id=each) for each in ids), (), ())
         account = AccountRead((estate,))
-        self.assertEqual(cluster_machines(clusters, pools, account), {"i-01", VM_IDS[0]})
+        self.assertEqual(cluster_machines(clusters, account), {"i-01", "/subscriptions/sub-one/VMs/One"})
 
 
 class ManualRowsTest(unittest.TestCase):
@@ -583,8 +518,7 @@ class AnonymizeTest(unittest.TestCase):
             "old",
             "report",
             "ui",
-            "vm-one",
-            "i-07",
+            "vol-07",
             "vm-build",
             "vm-build-os",
             "vm-stopped",
@@ -648,20 +582,6 @@ class StopTest(unittest.TestCase):
         finally:
             harness.close()
 
-    def test_a_stop_while_the_question_is_open_writes_its_note(self) -> None:
-        """A stop while the y/N question waits for its answer exits 130 with its note all the same."""
-        harness = Harness(disks_only())
-        gate = Gate()
-        harness.prompt = HeldPrompt(gate)
-        try:
-            code = stop_at_gate(self, harness, gate)
-            self.assertEqual(code, 130)
-            self.assertEqual(harness.fake.console.notes, ["Stopped. Nothing in your cloud was changed."])
-            self.assertFalse(os.path.exists(harness.temp_root))
-            self.assertEqual(harness.cloud.ended, 1)
-        finally:
-            harness.close()
-
     def test_an_unexpected_error_stops_the_run_with_one_line(self) -> None:
         """An error no reader expects ends the run with exit 1 and one line naming where it was, to send to Zoorik."""
         harness = Harness(signed_out())
@@ -676,28 +596,6 @@ class StopTest(unittest.TestCase):
             self.assertRegex(note, rf"^Stopped by an unexpected error \({where}\)\. {sent}$")
             self.assertFalse(os.path.exists(harness.temp_root))
             self.assertEqual(harness.cloud.ended, 1)
-        finally:
-            harness.close()
-
-
-class HeldLinesTest(unittest.TestCase):
-    """Lines wait while the y/N question is open, and follow its answer."""
-
-    def test_a_kubernetes_line_waits_for_the_answer(self) -> None:
-        """A Kubernetes line written while the question is open comes out after it, and the run is the golden's."""
-        harness = Harness(whole_estate())
-        gate = Gate()
-        console = WatchedConsole()
-        harness.fake.console = console
-        # The Kubernetes part starts only once the question is open.
-        harness.cloud = GatedCloud(harness, ["az", "aks", "list"], gate.hold)
-        prompt = OpeningPrompt(harness.answers, gate, console)
-        harness.prompt = prompt
-        try:
-            code = harness.run()
-            self.assertEqual(prompt.out_during_question, [])
-            self.assertEqual(harness.unused(), [])
-            golden.check("cli_whole_estate", harness.document(code))
         finally:
             harness.close()
 

@@ -23,7 +23,6 @@ from zoorik.cloud.azure import (
     MANAGED_GROUPS_QUERY,
     POOL_VMS_QUERY,
     RESOURCES_QUERY,
-    RUN_COMMAND_TIMEOUT,
     SCALE_SET_QUERY,
     SET_VM_QUERY,
     SKUS_TIMEOUT,
@@ -1255,33 +1254,6 @@ class ContainersPlanTest(CloudTestCase):
                 host, _ = self.host([rest_get(url, {"properties": properties})])
                 with self.assertRaisesRegex(UnexpectedResponse, f"properties.{missing} is missing$"):
                     AzureCli(host, StartedCommands()).reserved_machines("/one")
-
-
-class RunCommandTest(CloudTestCase):
-    """Run Command in a VM."""
-
-    def argv(self, script: str) -> List[str]:
-        """Give the Run Command call for script in the made-up VM."""
-        return az("vm", "run-command", "invoke", "--ids", VM_ID, "--command-id", "RunShellScript", "--scripts", script)
-
-    def test_what_the_script_printed_is_given_and_the_start_is_kept(self) -> None:
-        """The text between the stdout and stderr marks is the answer; the run keeps that it started."""
-        message = "Enable succeeded: \n[stdout]\nS\nK 6.8.0\n\n[stderr]\nwarning\n"
-        host, runner = self.host(
-            [answer(self.argv("echo S"), {"value": [{"code": "ProvisioningState/succeeded", "message": message}]})]
-        )
-        started = StartedCommands()
-        self.assertEqual(AzureCli(host, started).run_shell_script(VM_ID, "echo S"), "\nS\nK 6.8.0\n\n")
-        self.assertEqual(runner.runs[0][1], RUN_COMMAND_TIMEOUT)
-        self.assertIn("Azure Run Command had already started in 1 VM", started.note())
-
-    def test_an_answer_without_the_stdout_mark_is_unexpected(self) -> None:
-        """Run Command's answer always marks the script's output; one without the mark or a message is unexpected."""
-        reason = r"^unexpected answer: az vm run-command invoke gave no \[stdout\] part$"
-        for printed in ({"value": [{"message": "Enable succeeded"}]}, {"value": [{"message": None}]}, {"value": None}):
-            host, _ = self.host([answer(self.argv("echo S"), printed)])
-            with self.subTest(printed), self.assertRaisesRegex(UnexpectedResponse, reason):
-                AzureCli(host, StartedCommands()).run_shell_script(VM_ID, "echo S")
 
 
 class MonitorTest(CloudTestCase):

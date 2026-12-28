@@ -117,7 +117,7 @@ def run(scenario: KubernetesScenario) -> Outcome:
         http = ReplayHttp(scenario.fetches)
         started = StartedCommands()
         host = Host(runner, fake.clock, temp_root, False)
-        azure, aws = AzureCli(host, started), AwsCli(host, started)
+        azure, aws = AzureCli(host, started), AwsCli(host)
         invoke = None if scenario.no_invoke else partial(InvokeKubeApi, azure)
         readers = Readers(partial(DirectKubeApi, host), invoke)
         clouds: List[ClusterCloud] = []

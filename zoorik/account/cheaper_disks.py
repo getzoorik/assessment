@@ -5,7 +5,7 @@ The first takes a type as good as today's. The second is what a type that keeps 
 
 import math
 from dataclasses import dataclass, replace
-from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from zoorik.account.disk_types import DiskTypes, Offer, Speed
 from zoorik.account.disks import Cost, no_price, priced, to_change
@@ -81,13 +81,9 @@ class CheaperDisks:
         self._window = window
         self._console = console
 
-    def savings(self, disks: Sequence[AccountDisk], elsewhere: AbstractSet[str]) -> Tuple[Saving, Saving]:
-        """Give the two savings of the attached disks that are the customer's to change.
-
-        The disks in elsewhere, by their ids in lowercase, are saved on elsewhere: they only ask of their VMs.
-        """
-        here = (disk for disk in disks if disk.id.lower() not in elsewhere)
-        own, unsure = to_change(here, DiskState.ATTACHED, WHAT)
+    def savings(self, disks: Sequence[AccountDisk]) -> Tuple[Saving, Saving]:
+        """Give the two savings of the attached disks that are the customer's to change."""
+        own, unsure = to_change(disks, DiskState.ATTACHED, WHAT)
         costs, unpriced = self._priced(own)
         cases, left = self._cases(spread(costs))
         needs = vm_needs([*((case.cost.disk, case.need) for case in cases), *self._beside(cases, disks)])
@@ -129,7 +125,7 @@ class CheaperDisks:
     def _beside(self, cases: Iterable[Case], disks: Iterable[AccountDisk]) -> Iterable[Tuple[AccountDisk, Speed]]:
         """Say how fast the others stay on each VM that may have to do what its host's cache answers one of the cases.
 
-        They are those that another row or nothing changes, such as a pool's, a cluster machine's own and hard disks.
+        They are those that another row or nothing changes, such as a cluster machine's own and hard disks.
         """
         known = {case.cost.disk.id for case in cases}
         vms = {case.cost.disk.vm for case in cases if case.cost.disk.cached and case.measured}

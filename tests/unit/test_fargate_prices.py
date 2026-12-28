@@ -6,7 +6,6 @@ from typing import Dict, Mapping, Sequence
 from tests.replay.recording import Call
 from tests.unit.clis import CloudTestCase, answer, aws, failing
 from zoorik.cloud.aws import AwsCli
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import AccessDenied, PriceNotFound
 from zoorik.pricing.fargate_prices import FargatePrices, FargateRate
 
@@ -52,7 +51,7 @@ class FargatePricesTest(CloudTestCase):
     def prices(self, *calls: Call) -> FargatePrices:
         """Make the reader on the calls' answers."""
         host, _ = self.host(calls)
-        return FargatePrices(AwsCli(host, StartedCommands()))
+        return FargatePrices(AwsCli(host))
 
     def test_a_regions_prices_are_read_once(self) -> None:
         """One call; of each the lowest price above 0 of an hour, and nothing of another product or unit."""

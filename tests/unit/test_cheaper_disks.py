@@ -4,7 +4,7 @@ import io
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import AbstractSet, Any, List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 from tests.replay.fake_cloud import CapturingConsole
 from tests.unit.account import EASTUS, TO_V2, VIRGINIA, VM, EbsPrices, Uses, azure_prices, busy, disk, free, spec
@@ -45,17 +45,13 @@ def rows(
     uses: Uses,
     ebs: Optional[DiskPrices] = None,
     part: Optional[ConsolePart] = None,
-    elsewhere: AbstractSet[str] = frozenset(),
 ) -> Tuple[Saving, Saving]:
-    """Give the two rows of disks, with East US's and us-east-1's prices and what each disk did.
-
-    The disks in elsewhere, by their ids, are saved on elsewhere.
-    """
+    """Give the two rows of disks, with East US's and us-east-1's prices and what each disk did."""
     clouds = {
         AZURE: CloudDisks(azure_prices(), AzureDiskTypes(azure_prices(), uses), uses),
         AWS: CloudDisks(ebs or EbsPrices(), AwsDiskTypes(), uses),
     }
-    return CheaperDisks(clouds, WINDOW, part or CapturingConsole().part("Account")).savings(disks, elsewhere)
+    return CheaperDisks(clouds, WINDOW, part or CapturingConsole().part("Account")).savings(disks)
 
 
 def row(disks: Sequence[AccountDisk], uses: Uses, ebs: Optional[DiskPrices] = None) -> Saving:
@@ -230,7 +226,7 @@ class MeasuredTest(unittest.TestCase):
         self.assertEqual([item.name for item in row([one, plain], uses).items], ["b"])
 
     def test_a_cached_disks_vm_must_do_what_its_other_disks_need_too(self) -> None:
-        """Those of a pool, of a cluster's machine and hard disks, which are in no row: 3,900 and 3,900 are over 6,400.
+        """Those of a cluster's machine and hard disks, which are in no row: 3,900 and 3,900 are over 6,400.
 
         3,000 x 1.3 = 3,900 IOPS of the cached one leave 2,500: 1,923 x 1.3 = 2,499.9 fits and 1,924 x 1.3 = 2,501.2
         does not. 82.2272 + 900 x 0.000007 x 730 = 86.8262, $86.83: $48.34. A hard disk without metrics may do its 500,
@@ -238,14 +234,13 @@ class MeasuredTest(unittest.TestCase):
         """
         cached = data("a", P30, cached=True)
         for other in (
-            data("pool", P30),
             data("os", P30, held=Held.MACHINE),
             data("hdd", spec("Standard_LRS", 128, "", 3000, 60)),
         ):
             for iops, count in ((1923, 1), (1924, 0)):
                 with self.subTest(other.name, iops=iops):
                     uses = Uses({"a": busy(EASTUS, 3000, 10), other.name: busy(EASTUS, iops, 10)})
-                    found = rows([cached, other], uses, elsewhere={"/disks/pool"})[0]
+                    found = rows([cached, other], uses)[0]
                     self.assertEqual([(item.name, item.dollars) for item in found.items], [("a", 48.34)][:count])
         cached = data("a", P30, cached=True, vm_mbps=1000)
         hdd = data("hdd", spec("Standard_LRS", 128, "", 500, 60))

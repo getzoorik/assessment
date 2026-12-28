@@ -1,4 +1,4 @@
-"""AWS through aws: the account and its bill, EKS, EC2, load balancers, CloudWatch, Systems Manager and the prices.
+"""AWS through aws: the account and its bill, EKS, EC2, load balancers, CloudWatch and the prices.
 
 AwsCli is the only class that builds aws commands. Every call names its region, so no region is taken from the
 environment or a profile. Each answer is parsed into the dataclasses below, with a field Optional only where AWS
@@ -13,7 +13,6 @@ from typing import Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple, Un
 from zoorik.cloud.cli import CloudCli, Host, Reason, Tool, Window, kubeconfig_file, parts, utc_text
 from zoorik.cloud.fields import Listed, Record, listed, parse_json, texts_of
 from zoorik.cloud.gpus import Gpus
-from zoorik.cloud.started import StartedCommands
 from zoorik.errors import (
     AccessDenied,
     AssessmentError,
@@ -25,9 +24,6 @@ from zoorik.errors import (
 )
 from zoorik.system.memo import Memo
 
-# Systems Manager answers so while a command it was sent is still on its way to the instance.
-NOT_DELIVERED = Reason(r"invocationdoesnotexist", CommandFailed, "the command has not reached the instance yet")
-
 # Rows are tried in order and the first match wins, so the specific rows come before the general ones. Throttling
 # comes first: a throttled call is tried again whatever else its error says.
 AWS_REASONS = (
@@ -36,16 +32,8 @@ AWS_REASONS = (
         Throttled,
         "AWS is throttling requests; try again later",
     ),
-    Reason(r"ssm:sendcommand", AccessDenied, "no permission to use Systems Manager Run Command (ssm:SendCommand)"),
-    Reason(
-        r"ssm:getcommandinvocation",
-        AccessDenied,
-        "no permission to read Run Command results (ssm:GetCommandInvocation)",
-    ),
-    NOT_DELIVERED,
-    # EC2's, for an id that names none; Systems Manager's has no more to its name.
+    # EC2's, for an id that names none.
     Reason(r"invalid(instanceid|volume)\.notfound", CommandFailed, "a machine or a volume no longer exists"),
-    Reason(r"invalidinstanceid", CommandFailed, "Systems Manager cannot reach this instance"),
     Reason(r"unable to locate credentials", NotSignedIn, "no AWS credentials; run aws configure or aws sso login"),
     Reason(r"token has expired", NotSignedIn, "AWS sign-in has expired; run aws sso login"),
     Reason(r"expiredtoken", NotSignedIn, "AWS credentials have expired"),
@@ -82,11 +70,6 @@ LIVE_STATES = "Name=instance-state-name,Values=pending,running,stopping,stopped"
 # How many instances and volumes one call asks for by their ids.
 INSTANCES_A_CALL = 100
 VOLUMES_A_CALL = 200
-SSM_DOCUMENT = "AWS-RunShellScript"
-SSM_COMMENT = "Zoorik disk assessment: reads disk usage"
-# How long the script may run on the instance, and how long Systems Manager may take to deliver it.
-SSM_EXECUTION_SECONDS = 120
-SSM_DELIVERY_SECONDS = 300
 # CloudWatch figures are read METRICS_A_CALL series in a call. On Windows a command line holds at most 32,767
 # characters, and each quote of the queries' JSON takes two.
 METRICS_A_CALL = 100
@@ -380,17 +363,6 @@ class InstanceType:
 
 
 @dataclass(frozen=True)
-class Invocation:
-    """Where a Systems Manager command stands on one instance, and what it printed."""
-
-    status: str
-    # The status in more detail; the status itself when Systems Manager gives no more.
-    details: str
-    # Empty while it has printed nothing.
-    stdout: str
-
-
-@dataclass(frozen=True)
 class CloudWatchSeries:
     """One series of a CloudWatch metric, the seconds each of its figures is of, and the statistic they are."""
 
@@ -552,11 +524,10 @@ class AwsCli:
 
     cloud = "AWS"
 
-    def __init__(self, host: Host, started: StartedCommands) -> None:
-        """Run aws on host; keep each Systems Manager start in started."""
+    def __init__(self, host: Host) -> None:
+        """Run aws on host."""
         self._cli = CloudCli(AWS, host)
         self._temp_root = host.temp_root
-        self._started = started
         self._cluster_names: Memo[str, Tuple[str, ...]] = Memo(self._read_cluster_names)
         self._instances: Memo[str, Listed[Ec2Instance]] = Memo(self._read_instances)
         self._volumes: Memo[str, Listed[EbsVolume]] = Memo(self._read_volumes)
@@ -673,59 +644,6 @@ class AwsCli:
     def type_zones(self, region: str) -> Mapping[str, Tuple[str, ...]]:
         """Read the zones of a region that offer each instance type; read once per run."""
         return self._type_zones.get(region)
-
-    def ssm_online(self, region: str) -> FrozenSet[str]:
-        """Name the instances of a region whose Systems Manager agent is online."""
-        argv = [
-            "aws",
-            "ssm",
-            "describe-instance-information",
-            "--filters",
-            "Key=PingStatus,Values=Online",
-            "Key=ResourceType,Values=EC2Instance",
-            "--region",
-            region,
-        ]
-        answer = Record(self._cli.read(argv), "aws ssm describe-instance-information")
-        instances = listed(answer.records("InstanceInformationList"), lambda record: record.text("InstanceId"))
-        return frozenset(instances.read)
-
-    def send_command(self, region: str, instance: str, script: str) -> str:
-        """Send script to run on the instance through Systems Manager Run Command, and give the command's id."""
-        self._started.ssm(instance)
-        parameters = {"commands": script.splitlines(), "executionTimeout": [str(SSM_EXECUTION_SECONDS)]}
-        argv = [
-            "aws",
-            "ssm",
-            "send-command",
-            "--instance-ids",
-            instance,
-            "--document-name",
-            SSM_DOCUMENT,
-            "--comment",
-            SSM_COMMENT,
-            "--timeout-seconds",
-            str(SSM_DELIVERY_SECONDS),
-            "--parameters",
-            json.dumps(parameters),
-            "--region",
-            region,
-        ]
-        return Record(self._cli.read(argv), "aws ssm send-command").record("Command").text("CommandId")
-
-    def command_invocation(self, region: str, command: str, instance: str) -> Optional[Invocation]:
-        """Read where a sent command stands on the instance; None while it has not reached the instance."""
-        argv = ["aws", "ssm", "get-command-invocation", "--command-id", command, "--instance-id", instance]
-        answer = self._cli.read_unless([*argv, "--region", region], NOT_DELIVERED)
-        if answer is None:
-            return None
-        record = Record(answer, "aws ssm get-command-invocation")
-        status = record.text("Status")
-        return Invocation(
-            status=status,
-            details=record.optional_text("StatusDetails") or status,
-            stdout=record.optional_text("StandardOutputContent") or "",
-        )
 
     def maxima(self, region: str, series: Sequence[CloudWatchSeries], window: Window) -> List[Maxima]:
         """Read the Maximum of each period of the window of each CloudWatch series, METRICS_A_CALL series at a time."""

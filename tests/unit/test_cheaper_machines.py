@@ -2,7 +2,7 @@
 
 import unittest
 from dataclasses import replace
-from typing import AbstractSet, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from tests.replay.fake_cloud import CapturingConsole
 from tests.unit.account import EASTUS, azure_prices
@@ -64,7 +64,6 @@ class Case:
         disks: Optional[Mapping[str, Union[Hourly, AssessmentError]]] = None,
         types: Optional[Types] = None,
         prices: Optional[Mapping[str, float]] = None,
-        pooled: AbstractSet[str] = frozenset(),
     ) -> None:
         """Count VMs that are busy and whose OS disk is too, unless a test says otherwise."""
         found: Dict[str, Union[MachineUse, AssessmentError]] = {each.name: BUSY for each in machines}
@@ -76,7 +75,7 @@ class Case:
         disk_prices = azure_prices()
         account = {EASTUS.cloud: CloudDisks(disk_prices, AzureDiskTypes(disk_prices, metrics), metrics)}
         loads = DiskLoads(account, (), WINDOW)
-        counted = CheaperMachines(clouds, loads, pooled, console).savings(machines, fleet)
+        counted = CheaperMachines(clouds, loads, console).savings(machines, fleet)
         self.metrics = metrics
         self.same: Saving = counted[0]
         self.arm: Saving = counted[1]
@@ -131,12 +130,6 @@ class OneVmTest(unittest.TestCase):
     def test_a_vm_that_a_scheduler_fills_keeps_its_size(self) -> None:
         """Nothing is said of it: its size is what is asked for. Its disks aren't read, and D8as is as large."""
         case = Case(machine(fixed=False), uses={"vm-one": replace(BUSY, memory_left=None)})
-        self.assertEqual(case.rows[0], [("vm-one", f"{D8S} to {D8AS}", 29.2)])
-        self.assertEqual((case.same.unread, case.metrics.disks_asked), ((), []))
-
-    def test_a_vm_whose_disks_are_in_a_pool_keeps_their_speed(self) -> None:
-        """12,800 IOPS, which D8as does and E4as doesn't: $29.20, however its id is written."""
-        case = Case(machine(id="/VMS/vm-one"), pooled={"/vms/VM-one"})
         self.assertEqual(case.rows[0], [("vm-one", f"{D8S} to {D8AS}", 29.2)])
         self.assertEqual((case.same.unread, case.metrics.disks_asked), ((), []))
 
